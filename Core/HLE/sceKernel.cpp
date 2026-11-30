@@ -312,6 +312,7 @@ void __KernelDoState(PointerWrap &p)
 		__UsbDoState(p);
 		__VaudioDoState(p);
 		__HeapDoState(p);
+		__HttpDoState(p);
 
 		__PPGeDoState(p);
 		__CheatDoState(p);

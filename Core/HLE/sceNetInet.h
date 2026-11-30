@@ -53,6 +53,16 @@ extern const char *const defaultNetSSID;
 
 void Register_sceNetInet();
 
+// Measured on hardware (2026-10): time the PSP net stack spends in the call itself.
+static const int NETINET_OP_PENDING = -2;
+static const int NETINET_SEND_BASE_US  = 80;  // + bytes/40
+static const int NETINET_SEND_PER_DIV  = 40;
+static const int NETINET_RECV_BASE_US  = 30;  // + bytes/70, only when data arrived
+static const int NETINET_RECV_PER_DIV  = 70;
+static const int NETINET_FAIL_US       = 4;   // error, EOF, or nothing available
+static const int NETINET_RESUME_POLL_US = 200;
+static const int NETINET_IDLE_POLL_US = 200;
+
 // P2P session table (firmware DAT_00035a94 registry equivalent). Owned by
 // sceNetInet as a module global. Higher layers (e.g. the signaling agent)
 // register peers DOWN into it; sceNetInet consults it to decide P2P routing.
@@ -70,6 +80,9 @@ void __NetInetShutdown();
 void __NetInetRegisterEvents();
 void __NetInetRestoreEvents();
 void __NetInetWakeCheck(bool checkDeadlines);
+// One completion pass over blocking recv/send/connect ops; true if any still
+// pending. Lets sceHttp deliver ready command-stream recvs before HTTP responses.
+bool __NetInetDrainOps();
 
 // int UpdateErrnoFromHost(int threadID, int hostErrno, const char *func);
 int _sce_pspnet_set_thread_errno(int error, int thread_id);

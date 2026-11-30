@@ -34,42 +34,6 @@
 
 static std::map<int, int> g_inetLastErrno;
 
-// Functions should only call this on error, NOT on success.
-// Returns a PSP errno (ERROR_INET_*), in case it's needed.
-/*int UpdateErrnoFromHost(int threadID, int hostErrno, const char *func)
-{
-	int newErrno = convertInetErrnoHost2PSP(hostErrno);
-#if defined(_WIN32)
-	if (newErrno == ERROR_INET_EAGAIN && (func && strcmp(func, "sceNetInetConnect") == 0))
-		newErrno = ERROR_INET_EINPROGRESS;
-#endif
-
-	// This will do the right thing if not already present - insert a zero value.
-	int lastErrno = g_inetLastErrno[threadID];
-
-	if (lastErrno == 0 && newErrno == 0)
-	{
-		WARN_LOG(Log::sceNet, "BAD: errno set to 0 in %s. Functions should not clear errno.", func);
-	}
-	else if (lastErrno != 0 && newErrno == 0)
-	{
-		ERROR_LOG(Log::sceNet, "BAD: errno cleared (previously %s) in %s. Functions should not clear errno.", convertInetErrno2str(lastErrno), func);
-		lastErrno = 0;
-	}
-	else if (lastErrno == newErrno)
-	{
-		VERBOSE_LOG(Log::sceNet, "errno remained %s in %s (host: %d)", convertInetErrno2str(newErrno), func, hostErrno);
-	}
-	else
-	{
-		DEBUG_LOG(Log::sceNet, "errno set to %s in %s (host: %d)", convertInetErrno2str(newErrno), func, hostErrno);
-		lastErrno = newErrno;
-	}
-
-	g_inetLastErrno[threadID] = lastErrno;
-	return lastErrno;
-}*/
-
 
 /* Sets PSPError for the related PSP Thread ID
  * @param error PSP Inet Error Code
@@ -84,38 +48,17 @@ int _sce_pspnet_set_thread_errno(int error, int thread_id = -1) {
 	return error;
 }
 
-// ============================================================================
-// Emu-thread network op scheduler. Replaces the old per-socket std::thread
-// worker: every host socket call now runs ON the emu thread, in issue order,
-// paced by emulated time - so a blocking op can no longer complete on wall-
-// clock time and let sibling PSP threads race ahead of it (the cross-socket
-// reordering seen in PSP2i's load/lobby flow). This mirrors adhoc's fully-
-// simulated blocking (WaitBlockingAdhocSocket) and the sceNetInetPoll tick.
-//
-// A NON-blocking call runs inline (__NetInetRunInline) and never parks. A
-// BLOCKING call parks its PSP thread (WAITTYPE_NET) and registers a NetInetOp;
-// __NetInetOpTick re-attempts it every NETINET_RESUME_POLL_US of EMULATED time
-// (always as a non-blocking host call, so it can never stall the core) until it
-// completes, errors, or is canceled, then resumes the thread - on the emu
-// thread, the only context where touching kernel/scheduler state is safe.
-// ============================================================================
-static const int NETINET_RESUME_POLL_US = 200;
+enum class NetOpClass { Send, Recv, Other };
 
-// Emulated-time charged to a completed inline op (adhoc-matched pacing) vs an
-// inline non-blocking op that found nothing. The old worker model implicitly
-// put EVERY op on the 200us resume grid, which throttled busy-poll loops; the
-// inline path lost that, so a spinning recv/poll loop stormed host syscalls and
-// starved weak hardware (lobby-load and signaling deadlines overran). Charging
-// the idle 200us only on EWOULDBLOCK restores that throttle while keeping data
-// delivery immediate (50us), so packet ordering is unaffected. Tunable: raise
-// NETINET_IDLE_POLL_US if a weak device still storms.
-static const int NETINET_OP_PACING_US = 100;
-static const int NETINET_IDLE_POLL_US = 200;
-
-// Sentinel a park op's run() returns to mean "made progress but not done, keep
-// polling" (e.g. a MSG_WAITALL recv that got a partial chunk). The tick treats
-// it as not-ready without touching socket_errno; the PSP thread never sees it.
-static const int NETINET_OP_PENDING = -2;
+static int __NetInetCostUs(NetOpClass cls, int retval) {
+    if (retval <= 0)
+        return NETINET_FAIL_US;            // error or "received nothing" (0 = EOF)
+    switch (cls) {
+    case NetOpClass::Send: return NETINET_SEND_BASE_US + retval / NETINET_SEND_PER_DIV;
+    case NetOpClass::Recv: return NETINET_RECV_BASE_US + retval / NETINET_RECV_PER_DIV;
+    default:               return NETINET_FAIL_US;   // unmeasured ops
+    }
+}
 
 struct NetInetOp {
 	SceUID threadID = -1;
@@ -165,7 +108,12 @@ static inline bool __NetInetWouldBlock(int pspErrno) {
 	       pspErrno == ERROR_INET_EINPROGRESS || pspErrno == ERROR_INET_EALREADY;
 }
 
-static void __NetInetOpTick(u64 userdata, int cyclesLate) {
+// One completion pass over the blocking recv/send/connect ops. Returns true if
+// any op is still pending (caller should keep the retry grid armed). Exposed so
+// sceHttp can flush ready command-stream recv completions *before* delivering an
+// HTTP response in the same emulated-time window - a command must never be
+// delivered after a response it is meant to precede (ComStream frame ordering).
+bool __NetInetDrainOps() {
 	bool anyActive = false;
 	// FIFO: a socket's op completes in the order it was issued, so simultaneous
 	// completions resume their PSP threads in single-core issue order.
@@ -199,29 +147,29 @@ static void __NetInetOpTick(u64 userdata, int cyclesLate) {
 			_sce_pspnet_set_thread_errno(pspErrno, tid);
 		__KernelResumeThreadFromWait(tid, retval);
 	}
-	if (anyActive)
+	return anyActive;
+}
+
+static void __NetInetOpTick(u64 userdata, int cyclesLate) {
+	if (__NetInetDrainOps())
 		CoreTiming::ScheduleEvent(usToCycles(NETINET_RESUME_POLL_US), netInetOpEvent, 0);
 }
 
 // Run a non-blocking op inline on the emu thread (HW-faithful: no park, no
 // thread switch), paced like adhoc. Returns the host retval; sets PSP errno.
-static int __NetInetRunInline(const std::function<int()> &run) {
+static int __NetInetRunInline(NetOpClass cls, const std::function<int()> &run) {
+	u64 start = CoreTiming::GetGlobalTimeUs();
 	const double t0 = g_netProfile ? time_now_d() : 0.0;
 	int retval = run();
 	if (g_netProfile) __NetProfileAccount(__KernelGetCurThread(), (time_now_d() - t0) * 1.0e6);
-	int pace = NETINET_OP_PACING_US;
 	if (retval < 0) {
 		int pe = convertInetErrnoHost2PSP(socket_errno);
 		_sce_pspnet_set_thread_errno(pe);
-		if (__NetInetWouldBlock(pe))
-			pace = NETINET_IDLE_POLL_US; // nothing there - throttle the spin like the old resume grid
 	}
-	hleEatMicro(pace);
-	// Balance this HLE call's func-desc push with a single guarded pop. The
-	// socket method may itself have logged (and popped); hleNoLog's pop then
-	// no-ops. Using hleNoLog (not hleLogDebug) avoids a spurious "stack
-	// mismatch" line when the inner method already logged.
-	return hleNoLog(retval);
+	int diff = CoreTiming::GetGlobalTimeUs() - start;
+	
+	hleEatMicro(__NetInetCostUs(cls, retval) - diff);
+	return retval;
 }
 
 // Park the calling PSP thread and queue a blocking op for the retry tick. The
@@ -1032,7 +980,7 @@ static int sceNetInetRecv(int socket, u32 bufPtr, u32 bufLen, u32 flags)
 		return inetSock->recv((char*)Memory::GetPointerOrException(bufPtr), bufLen, hostFlags);
 	};
 	if (!blocking)
-		return __NetInetRunInline(run);
+		return __NetInetRunInline(NetOpClass::Recv, run);
 
 	// A BLOCKING MSG_WAITALL recv must return the FULL requested length - that's
 	// how a length-framed reader (PSP2i's HTTPS/ComSize thread) pulls an exact
@@ -1094,7 +1042,7 @@ static int sceNetInetSend(int socket, u32 bufPtr, u32 bufLen, u32 flags)
 		return inetSock->send((char*)Memory::GetPointerOrException(bufPtr), bufLen, hostFlags);
 	};
 	if (!blocking)
-		return __NetInetRunInline(run);
+		return __NetInetRunInline(NetOpClass::Send, run);
 	return __NetInetParkOp(inetSock, socket, std::move(run), "sceNetInetSend");
 }
 
@@ -1563,7 +1511,7 @@ static int sceNetInetRecvfrom(int socket, u32 bufferPtr, int len, int flags, u32
 		return inetSock->recvfrom((char *)Memory::GetPointerOrException(bufferPtr), len, hostFlags, src, srclen);
 	};
 	if (!blocking)
-		return __NetInetRunInline(run);
+		return __NetInetRunInline(NetOpClass::Recv, run);
 	return __NetInetParkOp(inetSock, socket, std::move(run), "sceNetInetRecvfrom");
 }
 
@@ -1595,7 +1543,7 @@ static int sceNetInetSendto(int socket, u32 bufferPtr, int len, int flags, u32 t
 		return inetSock->sendto((char *)Memory::GetPointerOrException(bufferPtr), len, hostFlags, dst, tolen);
 	};
 	if (!blocking)
-		return __NetInetRunInline(run);
+		return __NetInetRunInline(NetOpClass::Send, run);
 	return __NetInetParkOp(inetSock, socket, std::move(run), "sceNetInetSendto");
 }
 

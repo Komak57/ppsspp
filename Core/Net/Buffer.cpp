@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
 
 #if _MSC_VER
 #pragma warning(disable:4267)
@@ -184,56 +185,77 @@ namespace core {
 	//	return ret;
 	//}
 
-	int Buffer::Read(int fd, size_t sz, HTTPS_Config* tls) {
+	int Buffer::Read(int fd, size_t sz, HTTPS_Config* tls, double timeout, bool *cancelled, bool waitAll) {
 		static constexpr float CANCEL_INTERVAL = 0.25f;
-		//char buf[4096];
-		char* buf = new char[sz];
+		if (sz == 0)
+			return 0;
+		std::unique_ptr<char[]> buf(new char[sz]);
 		int retval = 0;
 		size_t received = 0;
+		double waited = 0.0;
 
 		while (sz > 0) {
-			int toRead = (int)std::min(sz, sizeof(buf));
+			int toRead = (int)sz;
 			if (tls != nullptr) {
 				DEBUG_LOG(Log::sceNet, "mbedtls_ssl_read reading %i bytes", toRead);
-				retval = mbedtls_ssl_read(&tls->sslCtx, (unsigned char*)buf, toRead);
-				int ready = 0;
+				retval = mbedtls_ssl_read(&tls->sslCtx, (unsigned char*)buf.get(), toRead);
 				if (retval < 0) {
 					switch (retval) {
 					case MBEDTLS_ERR_NET_CONN_RESET:
 					case MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY:
 						DEBUG_LOG(Log::sceNet, "Read - Client closed connection gracefully");
-						return (int)received > 0 ? (int)received : 0;
+						return (int)received;
 					case MBEDTLS_ERR_SSL_TIMEOUT:
-						ERROR_LOG(Log::sceNet, "mbedtls_ssl_read returned TIMOUT");
-						return retval;
+						ERROR_LOG(Log::sceNet, "mbedtls_ssl_read returned TIMEOUT");
+						return received > 0 ? (int)received : READ_ERROR_TIMEOUT;
 					case MBEDTLS_ERR_SSL_WANT_WRITE:
 						ERROR_LOG(Log::sceNet, "mbedtls_ssl_read returned WANT_WRITE");
-						return retval;
+						return received > 0 ? (int)received : retval;
 					case MBEDTLS_ERR_SSL_WANT_READ:
-						DEBUG_LOG(Log::sceNet, "mbedtls_ssl_read returned WANT_READ");
-						while (!ready)
-							ready = fd_util::WaitUntilReady(fd, CANCEL_INTERVAL, false);
+						// Data already in hand is a valid short read - don't stall for more.
+						if (!waitAll && received > 0)
+							return (int)received;
+						while (!fd_util::WaitUntilReady(fd, CANCEL_INTERVAL, false)) {
+							if (cancelled && *cancelled)
+								return (int)received;
+							waited += CANCEL_INTERVAL;
+							if (timeout >= 0.0 && waited >= timeout)
+								return received > 0 ? (int)received : READ_ERROR_TIMEOUT;
+						}
 						// Read some more!
 						continue;
 					default:
 						char errbuf[128];
 						mbedtls_strerror(retval, errbuf, sizeof(errbuf));
 						ERROR_LOG(Log::sceNet, "Read Failed: -0x%04x -> %s", -retval, errbuf);
-						return retval;
+						return received > 0 ? (int)received : retval;
 					}
 				}
-
+				if (retval == 0)
+					break;  // TLS stream ended cleanly.
 			}
 			else {
-				retval = recv(fd, buf, toRead, MSG_NOSIGNAL);
-
+				// The socket is blocking: gate on readability so timeout/cancel are
+				// honoured instead of hanging in recv() forever.
+				while (!fd_util::WaitUntilReady(fd, CANCEL_INTERVAL, false)) {
+					if (cancelled && *cancelled)
+						return (int)received;
+					waited += CANCEL_INTERVAL;
+					if (timeout >= 0.0 && waited >= timeout)
+						return received > 0 ? (int)received : READ_ERROR_TIMEOUT;
+				}
+				retval = recv(fd, buf.get(), toRead, MSG_NOSIGNAL);
 				if (retval < 0)
-					break;
+					break;  // Socket error - reported below unless data was already read.
+				if (retval == 0)
+					break;  // Peer closed the connection - returning 0 here previously looped forever.
 			}
 			char* p = Append((size_t)retval);
-			memcpy(p, buf, retval);
+			memcpy(p, buf.get(), retval);
 			sz -= retval;
 			received += retval;
+			if (!waitAll)
+				break;  // Short-read semantics: one successful read is enough.
 		}
 
 		return (int)received > 0 ? (int)received : retval;  // Return -1 or 0 for error, else bytes read

@@ -6,6 +6,7 @@
 #include <Common/CommonTypes.h>
 #include <Common/Net/Resolve.h>
 #include <Common/Net/SocketCompat.h>
+#include <atomic>
 
 // Just a holder for class names
 static const char* name_HTTPTemplate = "HTTPTemplate";
@@ -165,7 +166,16 @@ public:
 
 	int ThreadID;
 	std::thread handthread;
-	
+
+	// Completion handoff from the host sendRequest thread. The worker writes
+	// only these PODs - all kernel interaction happens on the emu thread
+	// (__HttpSendTick in sceHttp.cpp), keeping the resume instant deterministic
+	// in emulated time regardless of host/build speed.
+	std::atomic<bool> hostDone{false};
+	std::atomic<int> hostResult{0};
+	std::atomic<int> bytesSentOut{0};   // request line + headers + body flushed
+	std::atomic<int> headerBytesIn{0};  // status line + response headers received
+
 	int getResponseContentLength();
 	int abortRequest();
 	int getStatusCode();
