@@ -1,0 +1,78 @@
+# Fork-only (Komak57/ppsspp): attaches sideloadable Android APKs to pre-release tags.
+# Not meant for upstream.
+name: Fork pre-release APKs
+on:
+  push:
+    tags:
+      - "v*-rpcn-*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build and attach APKs to'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    if: github.repository == 'Komak57/ppsspp'
+    name: APK (${{ matrix.flavor }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [Normal, Legacy]
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Setup JDK
+        uses: actions/setup-java@v6.0.0
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      # Release build type (not debuggable). Signed with the keystore from the repo secrets if
+      # one is set, otherwise with the debug keystore in the repo, which is enough to sideload.
+      - name: Assemble APK
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            STORE_FILE="$RUNNER_TEMP/release.keystore"
+            echo "$KEYSTORE_B64" | base64 -d > "$STORE_FILE"
+          else
+            STORE_FILE="$GITHUB_WORKSPACE/android/debug.keystore"
+            STORE_PASSWORD=android
+            KEY_ALIAS=androiddebugkey
+            KEY_PASSWORD=android
+          fi
+          ./gradlew assemble${{ matrix.flavor }}Release --stacktrace \
+            -PRELEASE_STORE_FILE="$STORE_FILE" \
+            -PRELEASE_STORE_PASSWORD="$STORE_PASSWORD" \
+            -PRELEASE_KEY_ALIAS="$KEY_ALIAS" \
+            -PRELEASE_KEY_PASSWORD="$KEY_PASSWORD"
+
+      - name: Package
+        run: |
+          mkdir releases
+          apk=$(find android/build -name "*.apk" | head -n 1)
+          test -n "$apk"
+          cp "$apk" "releases/PPSSPP-${TAG}-Android-${{ matrix.flavor }}.apk"
+
+      - name: Upload release
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          tag_name: ${{ env.TAG }}
+          files: releases/*.apk
