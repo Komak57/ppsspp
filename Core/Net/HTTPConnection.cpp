@@ -407,24 +407,31 @@ int HTTPRequest::getAllResponseHeaders(u32 headerAddrPtr, u32 headerSizePtr) {
 }
 
 int HTTPRequest::readData(u32 destDataPtr, u32 size) {
-	// Minimize calls to readbuf->size() for performance
-	size_t readbufLength = readbuf.size();
-	u32 remainingLength = contentLength - progress.bytes_read;
+	// Content-Length may be absent (contentLength == 0, e.g. HEAD or no header) -
+	// never let this subtraction underflow into a ~4GB "remaining".
+	u32 remainingLength = 0;
+	if ((s64)contentLength > progress.bytes_read)
+		remainingLength = (u32)((s64)contentLength - progress.bytes_read);
 	progress.Update(0, contentLength, (remainingLength == 0));
-	int pack = std::min(remainingLength, size);
+	int pack = (int)std::min(remainingLength, size);
 	int obtained = 0;
-	// Only read if we're expecting more data
-	if (remainingLength > 0) {
+	// Top up only when the response has more data and we buffered less than
+	// requested. Short reads are fine (firmware returns partial data too);
+	// Read blocks only while zero bytes are available, bounded by dataTimeout_.
+	if (remainingLength > 0 && readbuf.size() < size) {
 		DEBUG_LOG(Log::sceNet, "ReadResponseEntity - Reading %i bytes of the %i bytes remaining", pack, remainingLength);
 		int ret;
 		if (tls.enabled)
-			ret = readbuf.Read(tls.netCtx.fd, pack, &tls);
+			ret = readbuf.Read(tls.netCtx.fd, pack, &tls, dataTimeout_, &cancelled, false);
 		else
-			ret = readbuf.Read(fd, pack, nullptr);
-		if (ret < 0) {
+			ret = readbuf.Read(fd, pack, nullptr, dataTimeout_, &cancelled, false);
+		if (ret < 0 && readbuf.size() == 0) {
 			ERROR_LOG(Log::sceNet, "Unable to read HTTP response entity: %d", ret);
+			// Don't fall through to a 0 return: the game treats 0 as EOF and would
+			// accept a truncated body. Matches firmware 0x80431068/0x80431063.
+			return ret == core::Buffer::READ_ERROR_TIMEOUT ? SCE_HTTP_ERROR_TIMEOUT : SCE_HTTP_ERROR_NETWORK;
 		}
-		obtained = ret;
+		obtained = ret > 0 ? ret : 0;
 	}
 	progress.Update(obtained, contentLength, (remainingLength == 0));
 
@@ -441,7 +448,6 @@ int HTTPRequest::readData(u32 destDataPtr, u32 size) {
 		DEBUG_LOG(Log::HTTP, "Buffer has %d bytes, writing %d bytes", entity.length(), sz);
 		Memory::MemcpyUnchecked(destDataPtr, entity.c_str(), sz);
 		NotifyMemInfo(MemBlockFlags::WRITE, destDataPtr, sz, "HttpReadData");
-		entity.erase(0, sz);
 	}
 	return sz;
 }
@@ -507,6 +513,7 @@ int HTTPRequest::sendRequest(u32 postDataPtr, u32 postDataSize) {
 		extra);
 	std::string data = std::string(postData ? postData : "", postData ? postDataSize : 0);
 	readbuf.Append(data);
+	bytesSentOut = (int)readbuf.size();  // request line + headers + body, for call-cost pacing
 	if (tls.enabled) {
 		bool flushed = readbuf.FlushSocketSSL(&tls, dataTimeout_, progress.cancelled);
 		if (!flushed) {
@@ -526,28 +533,37 @@ int HTTPRequest::sendRequest(u32 postDataPtr, u32 postDataSize) {
 	}
 
 	//responseCode_ = client.ReadResponseHeaders(&this->buffer_, responseHeaders_, &this->progress_, &httpLine_);
-	static constexpr float CANCEL_INTERVAL = 0.25f;
 	// Adjustable read size
 	size_t toRead = 64;
 	int code = 404;
 	int content_length = 0;
 	int eoh;
 	while (true) {
-		int retval = readbuf.Read(tls.netCtx.fd, toRead, &tls);
+		int retval;
+		if (tls.enabled)
+			retval = readbuf.Read(tls.netCtx.fd, toRead, &tls, dataTimeout_, &cancelled, false);
+		else
+			retval = readbuf.Read(fd, toRead, nullptr, dataTimeout_, &cancelled, false);
 		if (cancelled)
 			return SCE_HTTP_ERROR_ABORTED;
 		if (retval < 0)
-			return retval;
+			return retval == core::Buffer::READ_ERROR_TIMEOUT ? SCE_HTTP_ERROR_TIMEOUT : SCE_HTTP_ERROR_NETWORK;
 		// Check for header marker
 		eoh = readbuf.Contains("\r\n\r\n");
 		// Still no header eof? Try again!
 		if (eoh >= 0)
 			break;
+		if (retval == 0) {
+			// Connection closed before the header terminator arrived.
+			ERROR_LOG(Log::HTTP, "Connection closed with incomplete headers (%i bytes)", (int)readbuf.size());
+			return SCE_HTTP_ERROR_NETWORK;
+		}
 		DEBUG_LOG(Log::HTTP, "Headers not yet found in %i bytes", readbuf.size());
 	}
 
 	std::string header;
 	readbuf.Take(eoh + 4, &header);
+	headerBytesIn = eoh + 4;  // status line + headers, for call-cost pacing
 
 	// Split lines into responseHeaders
 	size_t start = 0;

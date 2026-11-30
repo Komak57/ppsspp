@@ -25,7 +25,12 @@
 #include "Core/HLE/sceHttp.h"
 #include "Core/Net/HTTPConnection.h"
 #include "Core/Core.h"
+#include "Common/Serialize/Serializer.h"
+#include "Common/Serialize/SerializeFuncs.h"
+#include "Core/CoreTiming.h"
+#include "Core/MemMap.h"
 #include "Core/HLE/HLE.h"
+#include "Core/HLE/KernelWaitHelpers.h"
 #include "Core/HLE/FunctionWrappers.h"
 #include "Core/HLE/sceKernelMemory.h"
 #include "Core/HLE/sceNet.h"
@@ -33,6 +38,7 @@
 #include "Common/StringUtils.h"
 #include "Common/LogReporting.h"
 #include "Common/Net/URL.h"
+#include "Core/HLE/sceNetInet.h"
 #include <Common/File/FileDescriptor.h>
 
 std::map<u32, std::shared_ptr<HTTPTemplate>> httpObjects;
@@ -61,7 +67,104 @@ u32 NextObjectID() {
 HTTPTemplate bufferTemplate;
 //static SSL_CTX* pspSslCtx = nullptr;
 
+// ============================================================================
+// SendRequest completion: the host worker thread only writes PODs on the
+// request (hostDone/hostResult/byte counters); this emu-thread tick observes
+// completion and schedules the resume with the hardware-measured call cost as
+// a delay. Resuming from the host thread (the old model) made the resume
+// instant wall-clock dependent - the source of the debug/release race.
+// ============================================================================
+static const int HTTP_SEND_TICK_US = 200;  // same grid as the netInet resume poll
+static int httpSendTickEvent = -1;
+static int httpResumeEvent = -1;
+static std::vector<int> g_httpPendingSends;  // requestIDs in flight; emu thread only
+
+static void __HttpResumeFinish(u64 userdata, int cyclesLate) {
+	SceUID tid = (SceUID)(u32)userdata;
+	int result = (int)(u32)(userdata >> 32);
+	if (HLEKernel::VerifyWait(tid, WAITTYPE_ASYNCIO, tid))
+		__KernelResumeThreadFromWait(tid, result);
+}
+
+static void __HttpSendTick(u64 userdata, int cyclesLate) {
+	// Deliver any ready sceNetInet command-stream recvs FIRST. sceHttp (host
+	// worker) and sceNetInet (emu-thread op grid) resume PSP threads through
+	// independent mechanisms with no shared order; on hardware the single
+	// cooperative scheduler serialized all of it. A command recv that became
+	// ready in this same window must reach the game before the HTTP response,
+	// or the ComStream frame parser desyncs. Draining netInet ops here gives
+	// commands that ordering, collapsing the two domains toward one order.
+	__NetInetDrainOps();
+
+	bool anyPending = false;
+	for (size_t i = 0; i < g_httpPendingSends.size(); ) {
+		int id = g_httpPendingSends[i];
+		HTTPRequest *req = nullptr;
+		{
+			std::lock_guard<std::mutex> guard(httpLock);
+			auto it = httpObjects.find(id);
+			if (it != httpObjects.end() && strcmp(it->second->className(), name_HTTPRequest) == 0)
+				req = static_cast<HTTPRequest *>(it->second.get());
+		}
+		if (!req) {
+			// Request deleted while in flight (sceHttpDeleteRequest releases the
+			// parked thread itself) - just drop the entry.
+			g_httpPendingSends.erase(g_httpPendingSends.begin() + i);
+			continue;
+		}
+		if (!req->hostDone) {
+			anyPending = true;
+			i++;
+			continue;
+		}
+		g_httpPendingSends.erase(g_httpPendingSends.begin() + i);
+		SceUID tid = req->ThreadID;
+		if (!HLEKernel::VerifyWait(tid, WAITTYPE_ASYNCIO, tid))
+			continue;  // thread was released some other way (terminate/delete)
+		int result = req->hostResult;
+		// Resume inline, in completion order, with NO per-request delay.
+		//
+		// The previous code scheduled each resume at +costUs, where costUs was a
+		// size-dependent formula (send bytes/40 + header bytes/70). Because every
+		// completion was scheduled independently, a smaller response could resume
+		// before a larger one that was issued/completed earlier - reordering the
+		// responses the game's ComStream framer expects in sequence. The costUs
+		// delta between two small commands is only tens of microseconds, which is
+		// exactly the ~30us window observed to flip the billboard race. Resuming
+		// here, in g_httpPendingSends (issue) order, cannot reorder responses; the
+		// park already spent >=1 tick-grid of emulated time, uniform per request.
+		__KernelResumeThreadFromWait(tid, result);
+	}
+	if (anyPending)
+		CoreTiming::ScheduleEvent(usToCycles(HTTP_SEND_TICK_US), httpSendTickEvent, 0);
+}
+
 void __HttpInit() {
+	httpSendTickEvent = CoreTiming::RegisterEvent("HttpSendTick", __HttpSendTick);
+	httpResumeEvent = CoreTiming::RegisterEvent("HttpSendResume", __HttpResumeFinish);
+	g_httpPendingSends.clear();
+}
+
+void __HttpDoState(PointerWrap &p) {
+	auto s = p.Section("sceHttp", 1);
+	if (!s) {
+		// State predates this section. CoreTiming's load has still wiped our
+		// event callbacks, so re-attach them or every later sceHttpSendRequest
+		// parks forever on a dead tick ("unregistered event" savestate error).
+		CoreTiming::RestoreRegisterEvent(httpSendTickEvent, "HttpSendTick", __HttpSendTick);
+		CoreTiming::RestoreRegisterEvent(httpResumeEvent, "HttpSendResume", __HttpResumeFinish);
+		g_httpPendingSends.clear();
+		return;
+	}
+	Do(p, httpSendTickEvent);
+	CoreTiming::RestoreRegisterEvent(httpSendTickEvent, "HttpSendTick", __HttpSendTick);
+	Do(p, httpResumeEvent);
+	CoreTiming::RestoreRegisterEvent(httpResumeEvent, "HttpSendResume", __HttpResumeFinish);
+	if (p.mode == p.MODE_READ) {
+		// In-flight host transfers don't survive savestates (net convention):
+		// the worker threads and completion flags belong to the old timeline.
+		g_httpPendingSends.clear();
+	}
 }
 
 void __HttpShutdown() {
@@ -69,6 +172,7 @@ void __HttpShutdown() {
 	httpInited = false;
 	httpsInited = false;
 	httpCacheInited = false;
+	g_httpPendingSends.clear();
 
 	for (const auto& it : httpObjects) {
 		if (strcmp(it.second->className(), name_HTTPRequest) == 0)
@@ -180,8 +284,10 @@ static int sceHttpReadData(int requestID, u32 dataPtr, u32 dataSize) {
 	//if (req->getResponseContentLength()) == 0)
 	//	return hleLogError(SCENET, SCE_HTTP_ERROR_NO_CONTENT_LENGTH, "no content length");
 	int retval = req->readData(dataPtr, dataSize);
-	if (retval < 0)
+	if (retval < 0) {
+		hleEatMicro(NETINET_FAIL_US);
 		return hleLogError(Log::sceNet, retval, "Invalid Data Response");
+	}
 
 	// Debug Print
 	if (retval > 0) {
@@ -192,10 +298,21 @@ static int sceHttpReadData(int requestID, u32 dataPtr, u32 dataSize) {
 		/*std::string datahex;
 		DataToHexString(10, 0, data, retval, &datahex);
 		DEBUG_LOG(Log::HTTP, "Data Dump (%d bytes):\n%s", retval, datahex.c_str());*/
+		// Pace each body chunk with the firmware recv cost AND yield while doing
+		// so. hleEatMicro only advances the clock - it never reschedules, so the
+		// thread runs every chunk back-to-back and finishes the whole transfer
+		// without letting other PSP threads (e.g. the matching2 RoomMessage
+		// handler) run in between. On hardware each recv blocks and yields, so
+		// those threads interleave and finish first. hleDelayResult parks this
+		// thread for the chunk's cost and lets the scheduler run them, restoring
+		// the hardware ordering. Deterministic (emulated-time, not host-time).
+		// TEMP: 2x the recv cost to probe whether delivery duration is the lever.
+		return hleDelayResult(hleLogDebug(Log::HTTP, retval), "http recv pacing",
+		                      2 * (NETINET_RECV_BASE_US + retval / NETINET_RECV_PER_DIV));
 	}
 
-	// Faking latency to slow down download progressbar, since we currently downloading the full content at once instead of in chunk per sceHttpReadData's dataSize
-	return hleDelayResult(hleLogDebug(Log::HTTP, retval), "fake read data latency", 5000);
+	// retval == 0 is clean EOF; no body delivered, so no recv pacing / yield.
+	return hleLogDebug(Log::HTTP, retval);
 }
 
 static int sceHttpSendRequest(int requestID, u32 dataPtr, u32 dataSize) {
@@ -210,26 +327,37 @@ static int sceHttpSendRequest(int requestID, u32 dataPtr, u32 dataSize) {
 		return hleLogError(Log::HTTP, -1, "invalid arg"); // SCE_HTTP_ERROR_INVALID_VALUE
 
 	const auto& req = (HTTPRequest*)httpObjects.find(requestID)->second.get();
-	int retval = -1;
 
-	// Get current PSP thread
-	req->ThreadID = sceKernelGetThreadId();
+	// Firmware rejects a request that's already in flight (conn in-use guard).
+	if (std::find(g_httpPendingSends.begin(), g_httpPendingSends.end(), requestID) != g_httpPendingSends.end())
+		return hleLogError(Log::HTTP, SCE_HTTP_ERROR_BUSY, "request already in flight");
 
-	// Run the actual sendRequest on the host asynchronously
-	req->handthread = std::thread([req, retval, dataPtr, dataSize]() mutable {
+	req->ThreadID = __KernelGetCurThread();
+	// A previous completed transaction may still own the worker thread object;
+	// assigning over a joinable std::thread would call std::terminate.
+	if (req->handthread.joinable())
+		req->handthread.join();
+	req->hostDone = false;
+	req->hostResult = 0;
+
+	// Run the actual sendRequest on the host asynchronously. The worker writes
+	// only POD state; __HttpSendTick (emu thread) observes hostDone and resumes.
+	req->handthread = std::thread([req, dataPtr, dataSize]() {
 		req->connecting = true;
-		retval = req->sendRequest(dataPtr, dataSize);
+		int result = req->sendRequest(dataPtr, dataSize);
+		req->connecting = false;
+		req->hostResult = result;
+		req->hostDone = true;  // last write - published to the tick
+	});
 
-		// Store the result and resume the PSP thread
-		__KernelResumeThreadFromWait(req->ThreadID, retval);
-		});
+	g_httpPendingSends.push_back(requestID);
+	if (g_httpPendingSends.size() == 1)
+		CoreTiming::ScheduleEvent(usToCycles(HTTP_SEND_TICK_US), httpSendTickEvent, 0);
 
-	// Put the PSP thread into a wait state until sendRequest finishes
+	// Park until the tick observes completion. The game sees the resume value
+	// (scheduled with the measured call cost); this return value is discarded.
 	__KernelWaitCurThread(WAITTYPE_ASYNCIO, req->ThreadID, 0, 0, false, "sceHttpSendRequest");
-	req->connecting = false;
-
-
-	return hleLogDebug(Log::HTTP, retval);
+	return hleNoLog(0);
 }
 
 static int sceHttpDeleteRequest(int requestID) {
@@ -243,6 +371,14 @@ static int sceHttpDeleteRequest(int requestID) {
 		return hleLogError(Log::HTTP, SCE_HTTP_ERROR_INVALID_ID, "httpObjects[%d]%s is not a %s", requestID, http_object->className(), name_HTTPRequest);
 
 	const auto& req = (HTTPRequest*)http_object.get();
+	// If a SendRequest is still in flight on this request, release its parked
+	// thread so it doesn't wait forever on an object that's going away.
+	auto pending = std::find(g_httpPendingSends.begin(), g_httpPendingSends.end(), requestID);
+	if (pending != g_httpPendingSends.end()) {
+		g_httpPendingSends.erase(pending);
+		if (HLEKernel::VerifyWait(req->ThreadID, WAITTYPE_ASYNCIO, req->ThreadID))
+			__KernelResumeThreadFromWait(req->ThreadID, SCE_HTTP_ERROR_ABORTED);
+	}
 	if (req->handthread.joinable()) {
 		req->handthread.join();
 	}

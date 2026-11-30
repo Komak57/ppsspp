@@ -21,7 +21,12 @@
 #include <condition_variable>
 #include "Core/HLE/HttpTypes.h"
 
+#define HTTP_RECV_BASE_US 30
+
+class PointerWrap;
+
 void __HttpInit();
 void __HttpShutdown();
+void __HttpDoState(PointerWrap &p);
 
 void Register_sceHttp();
