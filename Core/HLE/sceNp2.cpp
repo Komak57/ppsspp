@@ -139,6 +139,7 @@ void __Np2Shutdown() {
 
 	if (npServer && npServer->IsConnected()) {
 		sceNpSignalingStop();
+		sceNpSignalingTerm();
 		npServer->Disconnect();
 	}
 
@@ -726,6 +727,7 @@ static int sceNpMatching2Term()
 	if (npServer && npServer->IsConnected()) {
 		// sigServer->stop("NpMatching2 Terminating");
 		sceNpSignalingStop();
+		sceNpSignalingTerm();
 		npServer->Disconnect();
 
 		// sigServer->initialized = false;

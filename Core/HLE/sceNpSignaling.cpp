@@ -38,6 +38,8 @@ void __NpSignalingInit() {
 }
 
 void __NpSignalingShutdown() {
+	sceNpSignalingStop();
+	sceNpSignalingTerm();
 }
 
 // Peer Information Generator, PSN starts this after receiving a message from EchoThread, and should only run on-demand (currently a loop)
@@ -96,9 +98,9 @@ int __StartSignalingThread(int threadStackSize, u32 priority) {
 	ret = hleCall(ThreadManForUser, int, sceKernelStartThread, signalingThreadId, 0, 0);
 	// ret = sceKernelStartThread(signalingThreadId, 0, 0); // ret = hleCall(ThreadManForUser, int, sceKernelStartThread, signalingThreadId, 0, 0);
 	if (ret < 0) {
-		sceKernelTerminateThread(signalingThreadId);
-		sceKernelDeleteThread(signalingThreadId);
-		sceNetFreeThreadinfo(signalingThreadId);
+		hleCall(ThreadManForUser, int, sceKernelTerminateThread, signalingThreadId);
+		hleCall(ThreadManForUser, int, sceKernelDeleteThread, signalingThreadId);
+		hleCall(ThreadManForUser, int, sceNetFreeThreadinfo, signalingThreadId);
 		signalingThreadId = 0;
 	}
 	return ret;
@@ -122,9 +124,9 @@ int __StartSignalingEchoThread(int threadStackSize, u32 priority) {
 		// ret = sceKernelStartThread(signalingEchoThreadId, 0, 0); // ret = hleCall(ThreadManForUser, int, sceKernelStartThread, signalingEchoThreadId, 0, 0);
 		ret = hleCall(ThreadManForUser, int, sceKernelStartThread, signalingEchoThreadId, 0, 0);
 		if (ret < 0) {
-			sceKernelTerminateThread(signalingEchoThreadId);
-			sceKernelDeleteThread(signalingEchoThreadId);
-			sceNetFreeThreadinfo(signalingEchoThreadId);
+			hleCall(ThreadManForUser, int, sceKernelTerminateThread, signalingEchoThreadId);
+			hleCall(ThreadManForUser, int, sceKernelDeleteThread, signalingEchoThreadId);
+			hleCall(ThreadManForUser, int, sceNetFreeThreadinfo, signalingEchoThreadId);
 			signalingEchoThreadId = 0;
 		}
 		else {
@@ -169,7 +171,7 @@ int sceNpSignalingStop() {
 		// TODO: retire packets
 	}
 	if (ret < 0)
-		return hleLogError(Log::sceNet, ret, "Error stopping Signagling Threads");
+		return hleLogError(Log::sceNet, ret, "Error stopping Signaling Threads");
 	return hleLogWarning(Log::sceNet, ret);
 }
 
@@ -178,9 +180,9 @@ int sceNpSignalingTerm() {
 	int ret = SCE_NP_MATCHING2_SIGNALING_ERROR_NOT_INITIALIZED;
 
 	if (signalingInit) {
-		if ((ret = sceKernelTerminateThread(signalingThreadId), -1 < ret) && (ret = sceKernelTerminateThread(signalingEchoThreadId), -1 < ret)) {
-			if ((ret = sceKernelDeleteThread(signalingThreadId), -1 < ret) && (ret = sceKernelDeleteThread(signalingEchoThreadId), -1 < ret)) {
-				if ((ret = sceNetFreeThreadinfo(signalingThreadId), -1 < ret) && (ret = sceNetFreeThreadinfo(signalingEchoThreadId), -1 < ret)) {
+		if ((ret = hleCall(ThreadManForUser, int, sceKernelTerminateThread, signalingThreadId), -1 < ret) && (ret = hleCall(ThreadManForUser, int, sceKernelTerminateThread, signalingEchoThreadId), -1 < ret)) {
+			if ((ret = hleCall(ThreadManForUser, int, sceKernelDeleteThread, signalingThreadId), -1 < ret) && (ret = hleCall(ThreadManForUser, int, sceKernelDeleteThread, signalingEchoThreadId), -1 < ret)) {
+				if ((ret = hleCall(ThreadManForUser, int, sceNetFreeThreadinfo, signalingThreadId), -1 < ret) && (ret = hleCall(ThreadManForUser, int, sceNetFreeThreadinfo, signalingEchoThreadId), -1 < ret)) {
 					signalingThreadId = 0;
 					signalingEchoThreadId = 0;
 				}

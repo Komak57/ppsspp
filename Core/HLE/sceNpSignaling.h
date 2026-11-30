@@ -171,6 +171,7 @@ struct PipePacket {
 
 int sceNpSignalingInit(int threadStackSize, u32 theadPriority);
 int sceNpSignalingStop();
+int sceNpSignalingTerm();
 
 int sceNpSignalingGetConnectionFromNpId(u32 ctxId, SceNpId npId, u32 conn_id);
 InetSocket* CreateSignalingSocket(u16 port, u16 vport, int domain, int type, int protocol);
