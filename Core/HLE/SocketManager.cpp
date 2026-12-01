@@ -590,6 +590,17 @@ const char *SocketStateToString(SocketState state) {
 // ============================================================================
 // P2P routing / dispatch (replaces the sendP2P/recvP2P/processP2P pointers)
 // ============================================================================
+
+// The game addresses a peer by its public UDP port (SCE_SIGN_PORT, or whatever a NAT remapped
+// it to). That port is only the physical destination (GetSessionPeerPort); the peer itself is
+// bound to SCE_SIGN_PORT, so that is the vport the wire header must carry. Network order.
+static u16 WireVport(u32 peerAddr, u16 vport) {
+	const u16 publicPort = GetSessionPeerPort(peerAddr);
+	if (publicPort != 0 && vport == publicPort)
+		return htons(SCE_SIGN_PORT);
+	return vport;
+}
+
 bool InetSocket::IsP2P(int flags, u32 destAddr) const {
 	// Traffic-driven: the destination is a known peer (session registry), OR the
 	// call carries a per-packet crypto flag, OR the socket is a permanent crypto
@@ -1237,7 +1248,7 @@ int InetSocket::Send_Reliable(const char* buf, int len, int flags, const SceNetI
 		dest.host.sin_family = AF_INET;
 		dest.host.sin_addr.s_addr = _to->sin_addr.s_addr;
 		dest.virt.port = _to->sin_port;
-		dest.virt.vport = htons(_vport);
+		dest.virt.vport = WireVport(_to->sin_addr.s_addr, htons(_vport));
 	}
 
 	// A data push (PSH) needs an established connection - the sceNetInetSend path used to gate
@@ -1405,16 +1416,18 @@ int InetSocket::Connect_Reliable(SceNetInetSockaddr* name, int namelen) {
 	dst.host.sin_family = AF_INET;
 	dst.host.sin_addr.s_addr = _dest->sin_addr.s_addr;
 	dst.virt.port = _dest->sin_port;
-	dst.virt.vport = htons(_vport);
+	dst.virt.vport = WireVport(_dest->sin_addr.s_addr, htons(_vport));
 
 	// Set state to SynSent (waiting for ACK)
 	tcp_state = TCPState::SynSent;
 	rx_seq = 0;
 	tx_seq = 0;
 	
+	// Where the peer addresses its replies to.
 	src.virt.addr.s_addr = INADDR_ANY;
 	src.virt.port = htons(g_socketManager.generateEphemeralPort());
-	src.virt.vport = htons(_vport);
+	if (src.virt.vport == 0)
+		src.virt.vport = htons(SCE_SIGN_PORT);
 
 	auto data = std::make_unique<char[]>(2);
 	memcpy(data.get(), &src.virt.vport, 2);
@@ -1637,7 +1650,7 @@ bool InetSocket::Process_Reliable(VirtualPacket&& vpkt, VirtualSockAddr dest) {
 				if (p2p_sock != INVALID_SOCKET) {
 					auto [_len, _data] = ack.Pack(dst);
 					sockaddr_in phys = dst.host;
-					phys.sin_port = dst.virt.vport;
+					phys.sin_port = GetSessionPeerPort(dst.host.sin_addr.s_addr);
 					int ret = ::sendto(p2p_sock, _data.get(), _len, 0, (struct sockaddr*)&phys, sizeof(phys));
 					if (ret < 0) {
 						ERROR_LOG(Log::sceNet, "process::RELIABLE: Failed to send PSH|ACK");
