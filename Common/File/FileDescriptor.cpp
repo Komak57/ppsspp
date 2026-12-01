@@ -13,6 +13,13 @@
 namespace fd_util {
 
 bool WaitUntilReady(int fd, double timeout, bool for_write) {
+#ifndef _WIN32
+	// FD_SET on a descriptor outside the fd_set corrupts the stack.
+	if (fd < 0 || fd >= FD_SETSIZE) {
+		ERROR_LOG(Log::IO, "WaitUntilReady: fd %d out of range for select()", fd);
+		return false;
+	}
+#endif
 	struct timeval tv;
 	tv.tv_sec = (long)floor(timeout);
 	tv.tv_usec = (long)((timeout - floor(timeout)) * 1000000.0);

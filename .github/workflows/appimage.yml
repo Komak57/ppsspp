@@ -1,8 +1,9 @@
 name: Generate Linux AppImage
 on:
   push:
-    branches:
-    - master
+    # Fork: no builds on pushes to master, only on tags and pull requests.
+    #branches:
+    #- master
     # For testing.
     #- test_arch
     tags:

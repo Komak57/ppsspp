@@ -36,7 +36,6 @@ namespace net {
     static constexpr auto REPEAT_PING_DELAY = std::chrono::milliseconds(500);
     static constexpr auto REPEAT_FINISHED_DELAY = std::chrono::milliseconds(500);
     static constexpr auto REPEAT_INFO_DELAY = std::chrono::milliseconds(200);
-    //static constexpr be_t<u32> SIGNALING_SIGNATURE = (static_cast<u32>('S') << 24 | static_cast<u32>('I') << 16 | static_cast<u32>('G') << 8 | static_cast<u32>('N'));
 
     InetSocket* UPNP_SUBSET_SOCK = nullptr;
     InetSocket* P2P_SUBSET_SOCK = nullptr;
@@ -317,25 +316,44 @@ namespace net {
                 // hleCall(ThreadManForUser, int, sceKernelDelayThread, 100000);
                 continue;
             }
-            int pkt_size = sizeof(SignalingPacket);
-            for (int i = 0; i + pkt_size <= (size_t)n; i+= pkt_size) {
-                std::vector<u8> data;
-                std::copy(std::begin(buf) + i, std::begin(buf) + i + pkt_size, std::back_inserter(data));
+            // A datagram can carry several signaling packets back to back. Each must start
+            // with SIGNALING_SIGNATURE and be exactly one SignalingPacket long; anything else
+            // is skipped until the next signature.
+            const size_t pkt_size = sizeof(SignalingPacket);
+            const u8* p = buf;
+            const u8* const end = buf + n;
+            int accepted = 0;
+            size_t discarded = 0;
+
+            SockAddrIN4 saddr{};
+            memcpy(saddr.addr.sa_data, src.sa_data, sizeof(src.sa_data));
+            auto header = "recv_loop::SIGN " + ip2str(saddr.in.sin_addr) + ":" + std::to_string(SCE_INTERNAL_PORT) + "{1}";
+            DEBUG_HEXLOG(Log::Signaling, header.c_str(), reinterpret_cast<const char*>(buf), n, 386);
+
+            while ((size_t)(end - p) >= pkt_size) {
+                u32_be sig;
+                memcpy(&sig, p, sizeof(sig));
+                if (sig != SIGNALING_SIGNATURE) {
+                    p++;
+                    discarded++;
+                    continue;
+                }
 
                 SignalingMessage msg;
-                SockAddrIN4 saddr{};
-                memcpy(saddr.addr.sa_data, src.sa_data, sizeof(src.sa_data));
                 msg.src_addr = saddr.in.sin_addr.s_addr;
                 msg.src_port = ntohs(saddr.in.sin_port);
-                msg.data = std::move(data);
-                auto header = "recv_loop::SIGN " + ip2str(saddr.in.sin_addr) + ":" + std::to_string(SCE_INTERNAL_PORT) + "{1}";
-                DEBUG_HEXLOG(Log::Signaling, header.c_str(), reinterpret_cast<const char*>(buf), n, 386);
-
+                msg.data.assign(p, p + pkt_size);
                 {
                     std::lock_guard lock(sign_mtx_);
                     sign_msgs.push_back(std::move(msg));
                 }
+                accepted++;
+                p += pkt_size;
             }
+            // Whatever is left is too short to be a packet.
+            discarded += end - p;
+            if (discarded > 0)
+                WARN_LOG(Log::Signaling, "SIGSERV: discarded %d of %d bytes (%d packets kept)", (int)discarded, n, accepted);
             sign_msg_cv.notify_all();
             // Wake the Main thread immediately (replaces the fragile resume-from-delay hack).
             if (sigWakeEvent >= 0)

@@ -286,6 +286,9 @@ HTTPRequest::~HTTPRequest() {
 	abortRequest();
 	if (handthread.joinable())
 		handthread.join();
+	// The request owns the socket SSLConnect() opened in sendRequest().
+	if (tls.enabled)
+		mbedtls_net_free(&tls.netCtx);
 	if (Memory::IsValidRange(headerAddr_, 36))
 		userMemory.Free(headerAddr_);
 }

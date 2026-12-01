@@ -2,8 +2,9 @@ name: Generate Docker Layer
 
 on:
   push:
-    branches:
-      - master
+    # Fork: no builds on pushes to master, only on tags.
+    #branches:
+    #  - master
     tags:
       - "v*.*"
 

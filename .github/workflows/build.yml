@@ -3,7 +3,8 @@ name: Build
 on:
   push:
     branches:
-    - master
+    # Fork: no builds on pushes to master, only on tags and pull requests.
+    #- master
     # For testing.
     - actions
     tags:
