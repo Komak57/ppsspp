@@ -35,25 +35,24 @@ namespace net {
 
 	RPCNAgent::~RPCNAgent() {
 		NOTICE_LOG(Log::sceNet, "~NPAgent");
-		if (connected)
-			Disconnect();
+		// Always: the read thread has to be joined even if the server already closed on us.
+		Disconnect();
 	}
 
 	void RPCNAgent::Disconnect() {
 		NOTICE_LOG(Log::sceNet, "NPAgent::Disconnect()");
 		cancelled = true;
-		if (running)
-			stop_read_thread();
-		if (connected) {
-			if (tls.enabled) {
-				// First shut down network I/O so ssl_read unblocks
-				ResetSSL();
-			}
-			else {
-				if ((intptr_t)sock_ != -1) {
-					closesocket(sock_);
-					sock_ = -1;
-				}
+		// Also when the loop already ended by itself, so its thread gets joined.
+		stop_read_thread();
+		// Not only while `connected`: the read loop clears that when the server closes on us.
+		if (tls.enabled) {
+			// First shut down network I/O so ssl_read unblocks
+			ResetSSL();
+		}
+		else {
+			if ((intptr_t)sock_ != -1) {
+				closesocket(sock_);
+				sock_ = -1;
 			}
 		}
 		connected = false;
@@ -69,6 +68,9 @@ namespace net {
 
 	void RPCNAgent::start_read_thread() {
 		if (running) return;
+		// A loop that ended by itself (the server closed the connection) still has to be joined.
+		if (read_thread.joinable())
+			read_thread.join();
 		running = true;
 		read_thread = std::thread(&RPCNAgent::read_loop, this);
 	}
@@ -76,7 +78,9 @@ namespace net {
 	void RPCNAgent::stop_read_thread() {
 		cancelled = true;
 		running = false;
-		if (read_thread.joinable())
+		// Reply callbacks run on the read thread and may disconnect. It can't join itself: the
+		// loop sees `running` and ends, and the next start or stop from outside joins it.
+		if (read_thread.joinable() && read_thread.get_id() != std::this_thread::get_id())
 			read_thread.join();
 	}
 
@@ -101,8 +105,9 @@ namespace net {
 			if (cancelled)
 				return;
 			if (ret <= 0) {
-				running = false;
-				break;
+				ERROR_LOG(Log::sceNet, "RPCN connection lost");
+				Disconnect();
+				return;
 			}
 
 			//int i;
@@ -116,7 +121,7 @@ namespace net {
 
 			if (packet.Length() < RPCN_HEADER_SIZE) {
 				ERROR_LOG(Log::sceNet, "RPCN Malformed Packet Length (%d)", packet.Length());
-				running = false;
+				Disconnect();
 				return;
 			}
 
@@ -181,6 +186,13 @@ namespace net {
 					}
 					pending.erase(header.uid);
 				}
+				// The server treats this one as fatal too. The request's own handler has
+				// already told the game about the failure.
+				if ((ErrorType)buf.error == ErrorType::Malformed) {
+					ERROR_LOG(Log::sceNet, "RPCN rejected a request as malformed, disconnecting");
+					Disconnect();
+					return;
+				}
 				break;
 				case PacketType::Notification:
 				switch ((NotificationType)header.command) {
@@ -226,6 +238,9 @@ namespace net {
 	}
 
 	bool RPCNAgent::Connect(int maxTries, double timeout, bool* cancelConnect) {
+		// Finish off any previous connection first.
+		Disconnect();
+
 		std::string certPem = ""; // No cert, obtain through handshake
 		auto cert_path = GetSysDirectory(DIRECTORY_CACHE) / (host_ + ".pem");
 		if (File::Exists(cert_path)) {

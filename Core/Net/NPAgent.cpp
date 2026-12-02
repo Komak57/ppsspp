@@ -235,6 +235,19 @@ namespace net {
 	}
 
 	bool NPAgent::Send(Packet* packet, double timeout, bool* cancelled) {
+		if (!connected) {
+			ERROR_LOG(Log::IO, "Send Failed - Not connected");
+			return false;
+		}
+		if (!SendRaw(packet, timeout, cancelled)) {
+			ERROR_LOG(Log::IO, "Send Failed - Disconnecting");
+			Disconnect();
+			return false;
+		}
+		return true;
+	}
+
+	bool NPAgent::SendRaw(Packet* packet, double timeout, bool* cancelled) {
 		if (sock() <= 0) {
 			ERROR_LOG(Log::IO, "Send Failed - Invalid Socket");
 			return false;
@@ -521,6 +534,19 @@ namespace net {
 	}
 
 	bool NPAuthAgent::Send(Packet* packet, double timeout, bool* cancelled) {
+		if (!connected) {
+			ERROR_LOG(Log::IO, "Send Failed - Not connected");
+			return false;
+		}
+		if (!SendRaw(packet, timeout, cancelled)) {
+			ERROR_LOG(Log::IO, "Send Failed - Disconnecting");
+			Disconnect();
+			return false;
+		}
+		return true;
+	}
+
+	bool NPAuthAgent::SendRaw(Packet* packet, double timeout, bool* cancelled) {
 		if (sock() <= 0) {
 			ERROR_LOG(Log::IO, "Send Failed - Invalid Socket");
 			return false;

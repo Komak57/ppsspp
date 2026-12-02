@@ -382,6 +382,9 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 							}
 							Transition(SigninStage::FAIL);
 						} else {
+							// The account exists now, but this connection is not signed in to it.
+							// Close it; signing in opens a new one.
+							server->Disconnect();
 							Transition(SigninStage::LOGIN_FORM);
 						}
 					}, 10});

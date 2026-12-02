@@ -531,7 +531,10 @@ namespace net {
 		// Inits the sockaddr_in.
 		bool Resolve(DNSType type = DNSType::ANY);
 		int Select(fd_set* readFds, fd_set* writeFds, fd_set* exceptFds, timeval* timeout);
+		// Fails at once when not connected, and disconnects when the send itself fails: after
+		// any error the agent stays down until the player signs in again.
 		bool Send(Packet* packet, double timeout, bool* cancelled);
+		bool SendRaw(Packet* packet, double timeout, bool* cancelled);
 		int Recv(Packet* packet, bool* cancelled);
 		
 		bool SelectServer(SceNpMatching2ServerId ServerID) {
@@ -715,7 +718,10 @@ namespace net {
 		virtual NPAgentType GetAuthType() const { return (NPAgentType)g_Config.proInfraServerType; }
 
 		int Select(fd_set* readFds, fd_set* writeFds, fd_set* exceptFds, timeval* timeout);
+		// Fails at once when not connected, and disconnects when the send itself fails: after
+		// any error the agent stays down until the player signs in again.
 		bool Send(Packet* packet, double timeout, bool* cancelled);
+		bool SendRaw(Packet* packet, double timeout, bool* cancelled);
 		int Recv(Packet* packet, bool* cancelled);
 
 		//int GetID() { return ID; }

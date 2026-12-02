@@ -30,8 +30,8 @@ namespace net {
 	void RPCNAuthAgent::Disconnect() {
 		NOTICE_LOG(Log::sceNet, "NPAuthAgent::Disconnect()");
 		cancelled = true;
-		if (running)
-			stop_read_thread();
+		// Also when the loop already ended by itself, so its thread gets joined.
+		stop_read_thread();
 		if (tls.enabled) {
 			// First shut down network I/O so ssl_read unblocks
 			ResetSSL();
@@ -76,13 +76,18 @@ namespace net {
 
 	void RPCNAuthAgent::start_read_thread() {
 		if (running) return;
+		// A loop that ended by itself (the server closed the connection) still has to be joined.
+		if (read_thread.joinable())
+			read_thread.join();
 		running = true;
 		read_thread = std::thread(&RPCNAuthAgent::read_loop, this);
 	}
 
 	void RPCNAuthAgent::stop_read_thread() {
 		running = false;
-		if (read_thread.joinable()) {
+		// Reply callbacks run on the read thread and may disconnect. It can't join itself: the
+		// loop sees `running` and ends, and the next start or stop from outside joins it.
+		if (read_thread.joinable() && read_thread.get_id() != std::this_thread::get_id()) {
 			read_thread.join();
 		}
 	}
@@ -94,8 +99,10 @@ namespace net {
 			if (cancelled)
 				return;
 			if (ret <= 0) {
-				running = false;
-				break;
+				// Also how the server ends things after creating an account.
+				NOTICE_LOG(Log::sceNet, "RPCN auth connection lost");
+				Disconnect();
+				return;
 			}
 
 			//int i;
@@ -109,7 +116,7 @@ namespace net {
 
 			if (packet.Length() < RPCN_HEADER_SIZE) {
 				ERROR_LOG(Log::sceNet, "RPCN Malformed Packet Length (%d)", packet.Length());
-				running = false;
+				Disconnect();
 				return;
 			}
 
@@ -162,6 +169,13 @@ namespace net {
 					}
 					pending.erase(header.uid);
 				}
+				// The server treats this one as fatal too. The request's own callback has
+				// already been told about the failure.
+				if ((ErrorType)buf.error == ErrorType::Malformed) {
+					ERROR_LOG(Log::sceNet, "RPCN rejected a request as malformed, disconnecting");
+					Disconnect();
+					return;
+				}
 				break;
 			case PacketType::Notification:
 				NOTICE_LOG(Log::sceNet, "RPCN Unknown Notification: %d", header.command);
@@ -193,6 +207,11 @@ namespace net {
 	}
 	
 	bool RPCNAuthAgent::Connect(int maxTries, double timeout, bool* cancelConnect) {
+		// Finish off any previous connection first, and clear the cancel flag Disconnect() sets,
+		// or this agent could never be used again.
+		Disconnect();
+		cancelled = false;
+
 		std::string certPem = ""; // No cert, obtain through handshake
 		auto cert_path = GetSysDirectory(DIRECTORY_CACHE) / (host_ + ".pem");
 		if (File::Exists(cert_path)) {
