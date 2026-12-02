@@ -133,6 +133,10 @@ struct SceSignalingPeer
 	// Matching2
 	SceNpMatching2RoomId room_id = 0;
 	SceNpMatching2RoomMemberId member_id = 0;
+	// Room and member the game was last told Established for, so a quick reconnect in the
+	// same room doesn't tell it twice.
+	SceNpMatching2RoomId established_room_id = 0;
+	SceNpMatching2RoomMemberId established_member_id = 0;
 
 	// Stats
 	u64 last_rtts[6] = {};
