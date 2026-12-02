@@ -137,7 +137,8 @@ void __Np2Init() {
 void __Np2Shutdown() {
 	npMatching2Inited = false;
 
-	if (npServer && npServer->IsConnected()) {
+	// Not only while connected: the agent disconnects itself on an error.
+	if (npServer) {
 		sceNpSignalingStop();
 		sceNpSignalingTerm();
 		npServer->Disconnect();
@@ -724,7 +725,8 @@ static int sceNpMatching2Term()
 {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s() at %08x", __FUNCTION__, currentMIPS->pc);
 
-	if (npServer && npServer->IsConnected()) {
+	// Not only while connected: the agent disconnects itself on an error.
+	if (npServer) {
 		// sigServer->stop("NpMatching2 Terminating");
 		sceNpSignalingStop();
 		sceNpSignalingTerm();

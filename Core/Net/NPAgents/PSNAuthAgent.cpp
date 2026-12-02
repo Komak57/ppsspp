@@ -24,6 +24,98 @@ namespace net {
 		return false;
 	}
 
+	// Tickets data are in big-endian based on captured packets
+	static int writeTicketParam(u8* buffer, const u16_be type, const char* data = nullptr, const u16_be size = 0) {
+		if (buffer == nullptr) return 0;
+
+		u16_be sz = (data == nullptr)? static_cast<u16_be>(0): size;
+		memcpy(buffer, &type, 2);
+		memcpy(buffer + 2, &sz, 2);
+		if (sz > 0 && data != nullptr) 
+			memcpy(buffer + 4, data, sz);
+
+		return sz + 4;
+	}
+
+	static int writeTicketStringParam(u8* buffer, const u16_be type, const char* data = nullptr, const u16_be size = 0) {
+		if (buffer == nullptr) return 0;
+
+		u16_be sz = (data == nullptr) ? static_cast<u16_be>(0) : size;
+		memcpy(buffer, &type, 2);
+		memcpy(buffer + 2, &sz, 2);
+		if (sz > 0) {
+			// Yes, we want to use strncpy. Do not change to truncate_cpy.
+			if (data)
+				strncpy((char *)buffer + 4, data, sz);
+			else
+				memset(buffer + 4, 0, sz);
+		}
+		return sz + 4;
+	}
+
+	static int writeTicketU32Param(u8* buffer, const u16_be type, const u32_be data) {
+		if (buffer == nullptr) return 0;
+	
+		u16_be sz = 4;
+		memcpy(buffer, &type, 2);
+		memcpy(buffer + 2, &sz, 2);
+		memcpy(buffer + 4, &data, 4);
+
+		return sz + 4;
+	}
+
+	static int writeTicketU64Param(u8* buffer, const u16_be type, const u64_be data) {
+		if (buffer == nullptr) return 0;
+
+		u16_be sz = 8;
+		memcpy(buffer, &type, 2);
+		memcpy(buffer + 2, &sz, 2);
+		memcpy(buffer + 4, &data, sz);
+
+		return sz + 4;
+	}
+
+	// Dummy contents were taken from https://www.psdevwiki.com/ps3/X-I-5-Ticket
+	std::vector<u8> PSNAuthAgent::BuildTicket(const NpTicketRequest& request) {
+		std::vector<u8> out(512, 0);
+		SceNpTicket ticket = {};
+		ticket.header.version = TICKET_VER_2_1;
+		ticket.header.size = 0xF0; // size excluding the header
+		u8* buf = out.data() + sizeof(ticket);
+		int ofs = 0;
+		ofs += writeTicketParam(buf, PARAM_TYPE_STRING_ASCII, "\x4c\x47\x56\x3b\x81\x39\x4a\x22\xd8\x6b\xc1\x57\x71\x6e\xfd\xb8\xab\x63\xcc\x51", 20); // 20 random letters, token key or SceNpSignature?
+		ofs += writeTicketU32Param(buf + ofs, PARAM_TYPE_INT, 0x0100); // a flags?
+		const u64 now = request.issuedMs;
+		ofs += writeTicketU64Param(buf + ofs, PARAM_TYPE_DATE, now);
+		ofs += writeTicketU64Param(buf + ofs, PARAM_TYPE_DATE, now + 10 * 60 * 1000); // now + 10 minutes, expired time?
+		ofs += writeTicketU64Param(buf + ofs, PARAM_TYPE_LONG, 0x592e71c546e86859); // seems to be consistent, 8-bytes password hash may be? or related to entitlement? or console id?
+		ofs += writeTicketStringParam(buf + ofs, PARAM_TYPE_STRING, request.onlineId.c_str(), 32); // username (pre-cut to 16 chars)
+		ofs += writeTicketParam(buf + ofs, PARAM_TYPE_STRING_ASCII, request.countryCode, 4); // SceNpCountryCode ? ie. "fr" + 00 02
+		ofs += writeTicketStringParam(buf + ofs, PARAM_TYPE_STRING, request.regionCode, 4); // 2-char code? related to country/lang code? ie. "c9" + 00 00
+		ofs += writeTicketParam(buf + ofs, PARAM_TYPE_STRING_ASCII, request.serviceId.c_str(), 24);
+		ofs += writeTicketU32Param(buf + ofs, PARAM_TYPE_INT, request.status);
+		ofs += writeTicketParam(buf + ofs, PARAM_TYPE_NULL);
+		ofs += writeTicketParam(buf + ofs, PARAM_TYPE_NULL);
+		ticket.section.type = SECTION_TYPE_BODY;
+		ticket.section.size = ofs;
+		memcpy(out.data(), &ticket, sizeof(SceNpTicket));
+		SceNpTicketSection footer = { SECTION_TYPE_FOOTER, 32 }; // footer section? ie. 32-bytes on version 2.1 containing 4-chars ASCII + 20-chars ASCII
+		memcpy(buf + ofs, &footer, sizeof(SceNpTicketSection));
+		ofs += sizeof(footer);
+		ofs += writeTicketParam(buf + ofs, PARAM_TYPE_STRING_ASCII, "\x34\xcd\x3c\xa9", 4);
+		ofs += writeTicketParam(buf + ofs, PARAM_TYPE_STRING_ASCII, "\x3a\x4b\x42\x66\x92\xda\x6b\x7c\xb7\x4c\xe8\xd9\x4f\x2b\x77\x15\x91\xb8\xa4\xa9", 20); // 20 random letters, token key or SceNpSignature?
+
+		out.resize(ticket.header.size + sizeof(ticket.header)); // 248 bytes
+		return out;
+	}
+
+	bool PSNAuthAgent::RequestTicket(const NpTicketRequest& request, NpTicketCallback cb) {
+		if (!cb)
+			return false;
+		cb(0, BuildTicket(request));
+		return true;
+	}
+
 	void PSNAuthAgent::Disconnect() {
 		NOTICE_LOG(Log::sceNet, "NPAuthAgent::Disconnect()");
 		cancelled = true;
@@ -78,8 +170,11 @@ namespace net {
 				/*
 				 * 1. Start the connection
 				 */
-				char* ip_address = new char[128];
-				inet_ntop(possible->ai_family, &((sockaddr_in*)possible->ai_addr)->sin_addr, ip_address, 128);
+				char ip_address[INET6_ADDRSTRLEN]{};
+				const void* host_addr = possible->ai_family == AF_INET6
+					? (const void*)&((sockaddr_in6*)possible->ai_addr)->sin6_addr
+					: (const void*)&((sockaddr_in*)possible->ai_addr)->sin_addr;
+				inet_ntop(possible->ai_family, host_addr, ip_address, sizeof(ip_address));
 				char portStr[8]{};
 				memcpy(portStr, std::to_string(port_).c_str(), std::to_string(port_).length());
 				if ((ret = mbedtls_net_connect(&tls.netCtx, ip_address, portStr, MBEDTLS_NET_PROTO_TCP)) != 0) {
@@ -144,16 +239,21 @@ namespace net {
 				return true;
 			sslretry:
 				INFO_LOG(Log::sceNet, "Connect - Connection Failed, retrying");
-				mbedtls_ssl_session_reset(&tls.sslCtx);
-				mbedtls_ssl_config_free(&tls.sslConfig);
-
-				mbedtls_ssl_free(&tls.sslCtx);
+				// Drop this attempt only. The TLS config has to survive for the next address, and
+				// ResetSSL() must not run twice on one context.
 				mbedtls_net_free(&tls.netCtx);
-
+				mbedtls_ssl_free(&tls.sslCtx);
+				mbedtls_ssl_init(&tls.sslCtx);
 				continue;
 			}
 			sleep_ms(1, "connect");
 		}
+		// Every address failed. Release the TLS state so the next Connect() starts clean.
+		mbedtls_net_free(&tls.netCtx);
+		mbedtls_ssl_free(&tls.sslCtx);
+		mbedtls_ssl_init(&tls.sslCtx);
+		mbedtls_ssl_config_free(&tls.sslConfig);
+		tls.enabled = false;
 		return false;
 	}
 

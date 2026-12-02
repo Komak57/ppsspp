@@ -100,8 +100,11 @@ namespace net {
 				/*
 				 * 1. Start the connection
 				 */
-				char* ip_address = new char[128];
-				inet_ntop(possible->ai_family, &((sockaddr_in*)possible->ai_addr)->sin_addr, ip_address, 128);
+				char ip_address[INET6_ADDRSTRLEN]{};
+				const void* host_addr = possible->ai_family == AF_INET6
+					? (const void*)&((sockaddr_in6*)possible->ai_addr)->sin6_addr
+					: (const void*)&((sockaddr_in*)possible->ai_addr)->sin_addr;
+				inet_ntop(possible->ai_family, host_addr, ip_address, sizeof(ip_address));
 				char portStr[8]{};
 				memcpy(portStr, std::to_string(port_).c_str(), std::to_string(port_).length());
 				if ((ret = mbedtls_net_connect(&tls.netCtx, ip_address, portStr, MBEDTLS_NET_PROTO_TCP)) != 0) {

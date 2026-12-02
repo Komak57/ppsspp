@@ -32,8 +32,15 @@
 using namespace std::chrono_literals;
 
 namespace net {
-    static constexpr auto REPEAT_CONNECT_DELAY = std::chrono::milliseconds(200);
-    static constexpr auto REPEAT_PING_DELAY = std::chrono::milliseconds(500);
+    // Timings from firmware 6.60 np_matching2.prx. FUN_0002b690 probes a peer every 500ms while
+    // connecting and pings it every 10s once established; FUN_00023944 and FUN_00022ac8 arm a
+    // 60s dead timer at Established and re-arm it on every packet received.
+    static constexpr auto REPEAT_CONNECT_DELAY = std::chrono::milliseconds(500);
+    static constexpr auto REPEAT_PING_DELAY = std::chrono::seconds(10);
+    static constexpr auto PEER_SILENCE_TIMEOUT = std::chrono::seconds(60);
+    // Not from the firmware: a peer heard from this recently is reconnected to without a new
+    // handshake.
+    static constexpr auto QUICK_RECONNECT_WINDOW = std::chrono::seconds(15);
     static constexpr auto REPEAT_FINISHED_DELAY = std::chrono::milliseconds(500);
     static constexpr auto REPEAT_INFO_DELAY = std::chrono::milliseconds(200);
 
@@ -194,9 +201,9 @@ namespace net {
 
             SceNpSignalingCommand cmd = (SceNpSignalingCommand)sig.packet.command;
 
-            if (sig.sig_info->time_last_msg_recvd < now - 60s && cmd != SceNpSignalingCommand::Info)
+            if (sig.sig_info->time_last_msg_recvd < now - PEER_SILENCE_TIMEOUT && cmd != SceNpSignalingCommand::Info)
             {
-                // We had no connection to peer for 60 seconds, consider the connection dead
+                // Nothing from the peer for that long, consider the connection dead
                 ERROR_LOG(Log::Signaling, "Timeout disconnection");
                 update_si_status(sig.sig_info, SCE_NP_SIGNALING_CONN_STATUS_INACTIVE, SCE_NP_SIGNALING_ERROR_TIMEOUT);
                 retire_all_packets(sig.sig_info); // Retire every queued packet for this peer, not just Ping
@@ -417,6 +424,9 @@ namespace net {
             const auto now = std::chrono::steady_clock::now();
             if (si)
                 si->time_last_msg_recvd = now;
+            // A router can remap a peer mid-session. Its pings say where it is now.
+            if (si && (sp->command == SceNpSignalingCommand::Ping || sp->command == SceNpSignalingCommand::Pong))
+                update_si_addr(si, op_addr, op_port);
 
             switch (sp->command) {
             case SceNpSignalingCommand::Ping:        handle_ping(sp, sent_packet, op_addr, op_port); break;
@@ -528,6 +538,16 @@ namespace net {
             }
         }
 
+        // RPCN only records a ping for a user who is signed in, and it hands that address to
+        // other players when we enter a room. A ping sent between sessions is thrown away, and
+        // its pong pushes the next one back 5s, by which time the game may already be in a room.
+        // So: no pings while signed out, and one straight away when the matching agent signs in.
+        const bool matching_signed_in = npServer && npServer->IsLoggedIn();
+        const bool signed_in = matching_signed_in || (npAuthServer && npAuthServer->IsLoggedIn());
+        if (!signed_in || (matching_signed_in && !matching_signed_in_))
+            last_pong_time_ipv4 = {};
+        matching_signed_in_ = matching_signed_in;
+
         const std::chrono::nanoseconds time_since_last_ipv4_ping = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_ping_time_ipv4);
         const std::chrono::nanoseconds time_since_last_ipv4_pong = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_pong_time_ipv4);
         auto forge_ping_packet = [&]() -> std::vector<u8>
@@ -544,16 +564,25 @@ namespace net {
         // Send a packet every 5 seconds and then every 500 ms until reply is received
         if (time_since_last_ipv4_pong >= 5s && time_since_last_ipv4_ping > 500ms)
         {
-            const auto ping = forge_ping_packet();
-
-            struct sockaddr_in* addr = reinterpret_cast<struct sockaddr_in*>(STUN_addr->ai_addr);
-            addr->sin_port = htons(SCE_RPCN_PORT);
-
-            INFO_LOG(Log::Signaling, "PING -> RPCN");
-            if (!send_upnp_packet(ping, addr))
-                ERROR_LOG(Log::Signaling, "Failed to send IPv4 PING to RPCN");
-
+            // Counts as an attempt either way, so a ping held back below is retried in 500ms.
             last_ping_time_ipv4 = std::chrono::steady_clock::now();
+
+            // Sent without a signed-in user or a local address it registers nothing useful.
+            if (!signed_in) {
+                VERBOSE_LOG(Log::Signaling, "Holding the RPCN ping: not signed in");
+            } else if (user_id.load() == 0 || netInfo.localAddr.load() == 0 || !STUN_addr || !STUN_addr->ai_addr) {
+                WARN_LOG(Log::Signaling, "Holding the RPCN ping: user id %lld, local address %s, server %s",
+                    (long long)user_id.load(), ip2str(netInfo.localAddr.load()).c_str(), STUN_addr ? "resolved" : "unresolved");
+            } else {
+                const auto ping = forge_ping_packet();
+
+                struct sockaddr_in* addr = reinterpret_cast<struct sockaddr_in*>(STUN_addr->ai_addr);
+                addr->sin_port = htons(SCE_RPCN_PORT);
+
+                INFO_LOG(Log::Signaling, "PING -> RPCN");
+                if (!send_upnp_packet(ping, addr))
+                    ERROR_LOG(Log::Signaling, "Failed to send IPv4 PING to RPCN");
+            }
             //return std::chrono::duration_cast<std::chrono::microseconds>(500ms);
         }
 
@@ -641,6 +670,9 @@ namespace net {
         const auto now = std::chrono::steady_clock::now();
         if (si)
             si->time_last_msg_recvd = now;
+        // A router can remap a peer mid-session. Its pings say where it is now.
+        if (si && (sp->command == SceNpSignalingCommand::Ping || sp->command == SceNpSignalingCommand::Pong))
+            update_si_addr(si, op_addr, op_port);
 
         switch (sp->command) {
         case SceNpSignalingCommand::Ping:        handle_ping(sp, sent_packet, op_addr, op_port); break;
@@ -694,7 +726,7 @@ namespace net {
         };
 
         update_rtt(sp->timestamp_sender);
-        reschedule_packet(si, SceNpSignalingCommand::Ping, std::chrono::steady_clock::now() + 10s);
+        reschedule_packet(si, SceNpSignalingCommand::Ping, std::chrono::steady_clock::now() + REPEAT_PING_DELAY);
         // Don't Reply
         // Don't Schedule Repeat
     }
@@ -846,12 +878,33 @@ namespace net {
         sent_packet.timestamp_sender = get_micro_timestamp(std::chrono::steady_clock::now());
 
         std::shared_ptr<SceSignalingPeer> si = sig_peers.at(conn_id);
-        si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_PENDING;
         const auto now = std::chrono::steady_clock::now();
+
+        // Quick reconnect, as RPCS3's init_sig does for an active peer: someone we are already
+        // connected to needs no new handshake, only the Established event for this room.
+        if (si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE && si->time_last_msg_recvd > now - QUICK_RECONNECT_WINDOW) {
+            INFO_LOG(Log::Signaling, "Quick reconnect to %s, already connected", si->npid.ToString().c_str());
+            if (si->established_room_id != si->room_id || si->established_member_id != si->member_id) {
+                si->established_room_id = si->room_id;
+                si->established_member_id = si->member_id;
+                notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_Established, SCE_NP_MATCHING2_OKAY);
+            }
+            return;
+        }
+
+        // Peer records outlive a session. One that is inactive, or active on paper but silent,
+        // may hold an address from last time, and whatever was queued for it is obsolete.
+        const bool stale = si->conn_status != SCE_NP_SIGNALING_CONN_STATUS_PENDING;
+        if (si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) {
+            NOTICE_LOG(Log::Signaling, "%s is marked connected but silent, starting over", si->npid.ToString().c_str());
+            UnregisterSessionPeer(si->addr);
+            retire_all_packets(si);
+        }
+        si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_PENDING;
         si->time_last_msg_recvd = now;
 
         // Only update if those haven't been set before(possible we received a signal_info before)
-        if (si->addr == 0 || si->port == 0)
+        if (si->addr == 0 || si->port == 0 || stale)
         {
             si->addr = addr;
             si->port = port;
@@ -1018,6 +1071,18 @@ namespace net {
             ERROR_LOG(Log::sceNet, "Socket not found");
             return false;
         }
+        // Never send from or to nowhere. A zero destination is the server saying it doesn't know
+        // that peer's address; a zero local address or port means our own side isn't up.
+        if (dest.sin_addr.s_addr == 0 || dest.sin_port == 0) {
+            ERROR_LOG(Log::Signaling, "Not sending: destination %s:%d is not set", ip2str(dest.sin_addr).c_str(), ntohs(dest.sin_port));
+            return false;
+        }
+        sockaddr_in local{};
+        socklen_t local_len = sizeof(local);
+        if (netInfo.localAddr.load() == 0 || getsockname(p2p_sock, reinterpret_cast<sockaddr*>(&local), &local_len) != 0 || local.sin_port == 0) {
+            ERROR_LOG(Log::Signaling, "Not sending: no local address or port (%s:%d)", ip2str(netInfo.localAddr.load()).c_str(), ntohs(local.sin_port));
+            return false;
+        }
         int ret = ::sendto(p2p_sock, reinterpret_cast<const char*>(data.data()), data.size(), 0, reinterpret_cast<const sockaddr*>(&dest), sizeof(dest));
         if (ret < 0)
         {
@@ -1164,6 +1229,13 @@ namespace net {
             si->addr = new_addr;
             si->port = new_port;
 
+            // Keep sceNetInet's session table pointing at where the peer is now.
+            if (si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) {
+                if (addr_old.s_addr != new_addr)
+                    UnregisterSessionPeer(addr_old.s_addr);
+                RegisterSessionPeer(si->addr, htons(si->port));
+            }
+
             // If we get here, and it's not a TYPE3, we are communicating, making it a Type 2
             if (si->nat_type < SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2)
                 si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2;
@@ -1208,6 +1280,8 @@ namespace net {
         if (si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_PENDING && new_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE)
         {
             si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_ACTIVE;
+            si->established_room_id = si->room_id;
+            si->established_member_id = si->member_id;
 
             // Register the peer DOWN into sceNetInet's session table so its socket
             // layer routes traffic to this address as P2P - without sceNetInet ever
@@ -1232,6 +1306,8 @@ namespace net {
         else if ((si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_PENDING || si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) && new_status == SCE_NP_SIGNALING_CONN_STATUS_INACTIVE)
         {
             si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_INACTIVE;
+            si->established_room_id = 0;
+            si->established_member_id = 0;
             // Peer no longer active: drop it from sceNetInet's session table.
             UnregisterSessionPeer(si->addr);
             // si->sig_status = SCE_NP_SIGNALING_EVENT_DEAD;

@@ -30,8 +30,9 @@ namespace net {
 	void RPCNAuthAgent::Disconnect() {
 		NOTICE_LOG(Log::sceNet, "NPAuthAgent::Disconnect()");
 		cancelled = true;
-		if (running)
-			stop_read_thread();
+		loggedIn = false;
+		// Also when the loop already ended by itself, so its thread gets joined.
+		stop_read_thread();
 		if (tls.enabled) {
 			// First shut down network I/O so ssl_read unblocks
 			ResetSSL();
@@ -76,13 +77,18 @@ namespace net {
 
 	void RPCNAuthAgent::start_read_thread() {
 		if (running) return;
+		// A loop that ended by itself (the server closed the connection) still has to be joined.
+		if (read_thread.joinable())
+			read_thread.join();
 		running = true;
 		read_thread = std::thread(&RPCNAuthAgent::read_loop, this);
 	}
 
 	void RPCNAuthAgent::stop_read_thread() {
 		running = false;
-		if (read_thread.joinable()) {
+		// Reply callbacks run on the read thread and may disconnect. It can't join itself: the
+		// loop sees `running` and ends, and the next start or stop from outside joins it.
+		if (read_thread.joinable() && read_thread.get_id() != std::this_thread::get_id()) {
 			read_thread.join();
 		}
 	}
@@ -94,8 +100,10 @@ namespace net {
 			if (cancelled)
 				return;
 			if (ret <= 0) {
-				running = false;
-				break;
+				// Also how the server ends things after creating an account.
+				NOTICE_LOG(Log::sceNet, "RPCN auth connection lost");
+				Disconnect();
+				return;
 			}
 
 			//int i;
@@ -109,7 +117,7 @@ namespace net {
 
 			if (packet.Length() < RPCN_HEADER_SIZE) {
 				ERROR_LOG(Log::sceNet, "RPCN Malformed Packet Length (%d)", packet.Length());
-				running = false;
+				Disconnect();
 				return;
 			}
 
@@ -148,6 +156,7 @@ namespace net {
 				case CommandType::SendToken: retval = SendResetToken_Reply(ctxId, reqId, buf); break;
 				case CommandType::ResetPassword: retval = ResetPassword_Reply(ctxId, reqId, buf); break;
 				case CommandType::GetNetworkTime: retval = GetNetworkTime_Reply(ctxId, reqId, buf); break;
+				case CommandType::RequestTicket: retval = RequestTicket_Reply(header.uid, buf); break;
 				default: break;
 				}
 
@@ -160,6 +169,13 @@ namespace net {
 						pending[header.uid].callback(resp);
 					}
 					pending.erase(header.uid);
+				}
+				// The server treats this one as fatal too. The request's own callback has
+				// already been told about the failure.
+				if ((ErrorType)buf.error == ErrorType::Malformed) {
+					ERROR_LOG(Log::sceNet, "RPCN rejected a request as malformed, disconnecting");
+					Disconnect();
+					return;
 				}
 				break;
 			case PacketType::Notification:
@@ -192,6 +208,11 @@ namespace net {
 	}
 	
 	bool RPCNAuthAgent::Connect(int maxTries, double timeout, bool* cancelConnect) {
+		// Finish off any previous connection first, and clear the cancel flag Disconnect() sets,
+		// or this agent could never be used again.
+		Disconnect();
+		cancelled = false;
+
 		std::string certPem = ""; // No cert, obtain through handshake
 		auto cert_path = GetSysDirectory(DIRECTORY_CACHE) / (host_ + ".pem");
 		if (File::Exists(cert_path)) {
@@ -231,8 +252,11 @@ namespace net {
 				/*
 				 * 1. Start the connection
 				 */
-				char* ip_address = new char[128];
-				inet_ntop(possible->ai_family, &((sockaddr_in*)possible->ai_addr)->sin_addr, ip_address, 128);
+				char ip_address[INET6_ADDRSTRLEN]{};
+				const void* host_addr = possible->ai_family == AF_INET6
+					? (const void*)&((sockaddr_in6*)possible->ai_addr)->sin6_addr
+					: (const void*)&((sockaddr_in*)possible->ai_addr)->sin_addr;
+				inet_ntop(possible->ai_family, host_addr, ip_address, sizeof(ip_address));
 				char portStr[8]{};
 				memcpy(portStr, std::to_string(port_).c_str(), std::to_string(port_).length());
 				if ((ret = mbedtls_net_connect(&tls.netCtx, ip_address, portStr, MBEDTLS_NET_PROTO_TCP)) != 0) {
@@ -354,11 +378,21 @@ namespace net {
 				return true;
 			sslretry:
 				INFO_LOG(Log::sceNet, "Connect - Connection Failed, retrying");
-				ResetSSL();
+				// Drop this attempt only. The TLS config has to survive for the next address, and
+				// ResetSSL() must not run twice on one context.
+				mbedtls_net_free(&tls.netCtx);
+				mbedtls_ssl_free(&tls.sslCtx);
+				mbedtls_ssl_init(&tls.sslCtx);
 				continue;
 			}
 			sleep_ms(1, "connect");
 		}
+		// Every address failed. Release the TLS state so the next Connect() starts clean.
+		mbedtls_net_free(&tls.netCtx);
+		mbedtls_ssl_free(&tls.sslCtx);
+		mbedtls_ssl_init(&tls.sslCtx);
+		mbedtls_ssl_config_free(&tls.sslConfig);
+		tls.enabled = false;
 		return false;
 	}
 
@@ -447,6 +481,7 @@ namespace net {
 			}, 
 			10*1000*1000
 		});
+		loggedIn = true;
 		return true;
 	}
 
@@ -673,6 +708,70 @@ namespace net {
 		//resp.stream = new vec_stream(resp.data, 1);
 		DEBUG_LOG(Log::sceNet, "Password has successfully been reset!");
 		return true;
+	}
+
+	// RPCN RequestTicket: service id (NUL-terminated), then the cookie as a u32 LE length + bytes.
+	// The reply is the error byte followed by the ticket as a u32 LE length + bytes.
+	bool RPCNAuthAgent::RequestTicket(const NpTicketRequest& request, NpTicketCallback cb) {
+		if (!connected || !cb)
+			return false;
+		const std::string& serviceId = request.serviceId;
+		const std::vector<u8>& cookie = request.cookie;
+		if (RPCN_HEADER_SIZE + serviceId.size() + 1 + 4 + cookie.size() > MAX_PACKET_SIZE) {
+			ERROR_LOG(Log::sceNet, "Ticket request too large (cookie is %d bytes)", (int)cookie.size());
+			return false;
+		}
+
+		Packet packet = Packet();
+		packet.Write(serviceId);
+		packet.Write((u8)0);
+		// Packet::Write(u32) is big-endian, this length is not.
+		const u32 cookieSize = (u32)cookie.size();
+		for (int i = 0; i < 4; i++) {
+			packet.Write((u8)(cookieSize >> (8 * i)));
+		}
+		packet.Write(cookie);
+
+		const u64 uid = generate_uid();
+		packet.Pack(CommandType::RequestTicket, uid);
+		{
+			std::lock_guard<std::mutex> lock(buffer_mutex);
+			pendingTickets[uid] = std::move(cb);
+		}
+
+		INFO_LOG(Log::sceNet, "Sending Ticket Request for '%s'", serviceId.c_str());
+
+		if (!Send(&packet, 5.0, &cancelled)) {
+			ERROR_LOG(Log::sceNet, "Unable to send the ticket request");
+			std::lock_guard<std::mutex> lock(buffer_mutex);
+			// If the reply somehow got in first, the callback already ran.
+			return pendingTickets.erase(uid) == 0;
+		}
+		return true;
+	}
+	// Called from read_loop with buffer_mutex held.
+	bool RPCNAuthAgent::RequestTicket_Reply(u64 uid, RPCNResponse resp) {
+		auto it = pendingTickets.find(uid);
+		if (it == pendingTickets.end()) {
+			return false;
+		}
+		NpTicketCallback cb = std::move(it->second);
+		pendingTickets.erase(it);
+
+		int error = resp.error;
+		std::vector<u8> ticket;
+		if (error == (u8)ErrorType::NoError) {
+			vec_stream stream(resp.data, 1);
+			ticket = stream.get_rawdata();
+			if (stream.is_error() || ticket.empty()) {
+				ERROR_LOG(Log::sceNet, "Malformed reply to RequestTicket command");
+				error = (u8)ErrorType::Malformed;
+				ticket.clear();
+			}
+		}
+		INFO_LOG(Log::sceNet, "Ticket reply: error %d, %d bytes", error, (int)ticket.size());
+		cb(error, std::move(ticket));
+		return error == (u8)ErrorType::NoError;
 	}
 
 	u64 RPCNAuthAgent::GetNetworkTime(std::optional<NpCallback> cb) {

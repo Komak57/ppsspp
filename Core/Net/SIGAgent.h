@@ -312,6 +312,8 @@ namespace net {
 
 		std::mutex sig_mutex;
 		std::chrono::steady_clock::time_point last_ping_time_ipv4{}, last_pong_time_ipv4{};
+		// Whether the matching agent was signed in at the last RPCN ping check.
+		bool matching_signed_in_ = false;
 		std::chrono::steady_clock::time_point last_ping_time_ipv6{}, last_pong_time_ipv6{};
 		bool sendto(const std::vector<u8>& data, sockaddr_in dest);
 	};

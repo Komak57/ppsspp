@@ -132,8 +132,8 @@ void Packet::AddCommId(flatbuffers::FlatBufferBuilder* builder, uint8_t* commId)
 namespace net {
 	// Helper Functions
 	bool NPAuthAgent::Resolve(DNSType type) {
-		if (!host_.c_str() || port_ < 1 || port_ > 65535) {
-			ERROR_LOG(Log::IO, "Resolve: Unable to resolve %s:%d", host_.c_str(), port_);
+		if (host_.empty() || port_ < 1 || port_ > 65535) {
+			ERROR_LOG(Log::IO, "Resolve: Unable to resolve '%s':%d", host_.c_str(), port_);
 			return false;
 		}
 
@@ -161,8 +161,8 @@ namespace net {
 	}
 
 	bool NPAgent::Resolve(DNSType type) {
-		if (!host_.c_str() || port_ < 1 || port_ > 65535) {
-			ERROR_LOG(Log::IO, "Resolve: Unable to resolve %s:%d", host_.c_str(), port_);
+		if (host_.empty() || port_ < 1 || port_ > 65535) {
+			ERROR_LOG(Log::IO, "Resolve: Unable to resolve '%s':%d", host_.c_str(), port_);
 			return false;
 		}
 
@@ -235,6 +235,19 @@ namespace net {
 	}
 
 	bool NPAgent::Send(Packet* packet, double timeout, bool* cancelled) {
+		if (!connected) {
+			ERROR_LOG(Log::IO, "Send Failed - Not connected");
+			return false;
+		}
+		if (!SendRaw(packet, timeout, cancelled)) {
+			ERROR_LOG(Log::IO, "Send Failed - Disconnecting");
+			Disconnect();
+			return false;
+		}
+		return true;
+	}
+
+	bool NPAgent::SendRaw(Packet* packet, double timeout, bool* cancelled) {
 		if (sock() <= 0) {
 			ERROR_LOG(Log::IO, "Send Failed - Invalid Socket");
 			return false;
@@ -521,6 +534,19 @@ namespace net {
 	}
 
 	bool NPAuthAgent::Send(Packet* packet, double timeout, bool* cancelled) {
+		if (!connected) {
+			ERROR_LOG(Log::IO, "Send Failed - Not connected");
+			return false;
+		}
+		if (!SendRaw(packet, timeout, cancelled)) {
+			ERROR_LOG(Log::IO, "Send Failed - Disconnecting");
+			Disconnect();
+			return false;
+		}
+		return true;
+	}
+
+	bool NPAuthAgent::SendRaw(Packet* packet, double timeout, bool* cancelled) {
 		if (sock() <= 0) {
 			ERROR_LOG(Log::IO, "Send Failed - Invalid Socket");
 			return false;
