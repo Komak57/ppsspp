@@ -849,9 +849,19 @@ int InetSocket::dequeue_packet(char* buf, int len, sockaddr_in* out_addr, bool s
 	const u64 MAX_PACKET_AGE_US = 30000000;  // 30 seconds
 	
     int total_copied = 0;
+	bool have_src = false;
+	sockaddr_in first_src{};
 	while (((seq && (rx_buffer.find(rx_seq + 1) != rx_buffer.end())) || !seq) && !rx_buffer.empty()) {
 
 		u32 seq_id = (seq? rx_seq + 1 : rx_buffer.begin()->first);
+		// One call only ever returns one peer's data, stream or datagram: the caller gets a
+		// single source address for all of it. Another peer's packets wait for the next call.
+		const sockaddr_in &next_src = rx_buffer.find(seq_id)->second.src.host;
+		if (have_src && (next_src.sin_addr.s_addr != first_src.sin_addr.s_addr || next_src.sin_port != first_src.sin_port)) {
+			break;
+		}
+		first_src = next_src;
+		have_src = true;
 		rx_seq++;
 		VirtualPacket packet = std::move(rx_buffer.find(seq_id)->second);
 		rx_buffer.erase(seq_id);
