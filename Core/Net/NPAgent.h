@@ -508,6 +508,22 @@ namespace net {
 		NpCallbackAddr callback; // void(NpResponse response)
 		u64 timeout; // microseconds
 	};
+	// What sceNpAuth wants a ticket for. Only serviceId and cookie go to a real server; the rest
+	// is what a locally made ticket is filled in from.
+	struct NpTicketRequest {
+		std::string serviceId;
+		std::vector<u8> cookie;
+		std::string onlineId;
+		char countryCode[4] = {};
+		char regionCode[4] = {};
+		u64 issuedMs = 0;  // PSP RTC time in milliseconds
+		u32 status = 0;
+	};
+
+	// error is the RPCN ErrorType of the reply (0 = ok). Runs on the agent's read thread, or
+	// before RequestTicket returns when the agent makes the ticket itself.
+	using NpTicketCallback = std::function<void(int error, std::vector<u8> ticket)>;
+
 	class NPAgent : public HTTPS {
 	public:
 		virtual ~NPAgent() = default;
@@ -713,6 +729,9 @@ namespace net {
 		virtual u64 GetNetworkTime(std::optional<NpCallback> cb = std::nullopt);
 		virtual int GetServers(SceNpCommunicationId npTitleId, std::optional<NpCallback> cb = std::nullopt);
 		virtual int GetWorldInfo(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, int server_id, SceNpCommunicationId npTitleId);
+		// Gets a ticket for the request. Returns false if that could not be started, in which
+		// case cb is never called.
+		virtual bool RequestTicket(const NpTicketRequest& request, NpTicketCallback cb) { return false; }
 
 		// Only to be used for bring-up and debugging.
 		uintptr_t sock() const { if (tls.enabled) return tls.netCtx.fd; else return sock_; }
@@ -766,6 +785,10 @@ namespace net {
 		bool Login(const char* npid, const char* token, const char* password, std::optional<NpCallback> cb = std::nullopt) override;
 		NPAgentType GetAuthType() const override { return NPAgentType::PSN; }
 		int GetServers(SceNpCommunicationId npTitleId, std::optional<NpCallback> cb = std::nullopt) override;
+		bool RequestTicket(const NpTicketRequest& request, NpTicketCallback cb) override;
+		// The unsigned ticket this agent hands out. Also what sceNpAuth falls back to when a
+		// real server gives none.
+		static std::vector<u8> BuildTicket(const NpTicketRequest& request);
 	};
 	class RPCNAuthAgent : public NPAuthAgent {
 	public:
@@ -790,6 +813,8 @@ namespace net {
 		int GetServers(SceNpCommunicationId npTitleId, std::optional<NpCallback> cb = std::nullopt) override;
 		int GetWorldInfo(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, int server_id, SceNpCommunicationId npTitleId) override;
 		int GetWorldInfo_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp);
+		bool RequestTicket(const NpTicketRequest& request, NpTicketCallback cb) override;
+		bool RequestTicket_Reply(u64 uid, RPCNResponse resp);
 
 		NPAgentType GetAuthType() const override { return NPAgentType::RPCN; }
 		void start_read_thread();
@@ -813,6 +838,7 @@ namespace net {
 		std::condition_variable buffer_cv;
 
 		std::map<u64, NpCallback> pending;
+		std::map<u64, NpTicketCallback> pendingTickets;  // guarded by buffer_mutex
 		std::unordered_map<u64, RPCNResponse> notifications;
 	};
 

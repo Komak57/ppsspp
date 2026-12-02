@@ -24,6 +24,7 @@
 #include "Common/System/OSD.h"
 #include "Common/Data/Text/I18n.h"
 #include "Common/StringUtils.h"
+#include "Common/TimeUtil.h"
 #include "Core/MemMapHelpers.h"
 #include "Core/CoreTiming.h"
 #include "Core/Config.h"
@@ -71,6 +72,28 @@ std::recursive_mutex npAuthEvtMtx;
 std::deque<NpAuthArgs> npAuthEvents;
 std::map<int, NpAuthHandler> npAuthHandlers;
 
+// The state byte np_auth.prx keeps at request+8.
+enum NpAuthRequestState : u8 {
+	NPAUTH_REQUEST_RUNNING = 2,  // waiting for the server
+	NPAUTH_REQUEST_ABORTED = 3,
+	NPAUTH_REQUEST_DONE = 4,
+};
+
+struct NpAuthRequest {
+	u64 serial = 0;         // tells a late server reply apart from a newer request reusing the id
+	u8 state = NPAUTH_REQUEST_RUNNING;
+	u32 cbArgAddr = 0;
+	double deadline = 0.0;  // time_now_d() after which a request still waiting gets the local ticket
+	net::NpTicketRequest info;
+	std::vector<u8> ticket;
+	size_t readPos = 0;
+};
+
+// By request id, guarded by npAuthEvtMtx.
+static std::map<int, NpAuthRequest> npAuthRequests;
+static u64 npAuthNextSerial = 1;
+static const double NPAUTH_SERVER_TIMEOUT = 10.0;
+
 void __NpInit() {
 	npAuthInited = false;
 	npSigninState = NP_SIGNIN_STATUS_NONE;
@@ -85,57 +108,8 @@ void __NpInit() {
 void __NpShutdown() {
 	if (npAuthServer && npAuthServer->IsConnected())
 		npAuthServer->Disconnect();
-}
-
-// Tickets data are in big-endian based on captured packets
-static int writeTicketParam(u8* buffer, const u16_be type, const char* data = nullptr, const u16_be size = 0) {
-	if (buffer == nullptr) return 0;
-
-	u16_be sz = (data == nullptr)? static_cast<u16_be>(0): size;
-	memcpy(buffer, &type, 2);
-	memcpy(buffer + 2, &sz, 2);
-	if (sz > 0 && data != nullptr) 
-		memcpy(buffer + 4, data, sz);
-
-	return sz + 4;
-}
-
-static int writeTicketStringParam(u8* buffer, const u16_be type, const char* data = nullptr, const u16_be size = 0) {
-	if (buffer == nullptr) return 0;
-
-	u16_be sz = (data == nullptr) ? static_cast<u16_be>(0) : size;
-	memcpy(buffer, &type, 2);
-	memcpy(buffer + 2, &sz, 2);
-	if (sz > 0) {
-		// Yes, we want to use strncpy. Do not change to truncate_cpy.
-		if (data)
-			strncpy((char *)buffer + 4, data, sz);
-		else
-			memset(buffer + 4, 0, sz);
-	}
-	return sz + 4;
-}
-
-static int writeTicketU32Param(u8* buffer, const u16_be type, const u32_be data) {
-	if (buffer == nullptr) return 0;
-	
-	u16_be sz = 4;
-	memcpy(buffer, &type, 2);
-	memcpy(buffer + 2, &sz, 2);
-	memcpy(buffer + 4, &data, 4);
-
-	return sz + 4;
-}
-
-static int writeTicketU64Param(u8* buffer, const u16_be type, const u64_be data) {
-	if (buffer == nullptr) return 0;
-
-	u16_be sz = 8;
-	memcpy(buffer, &type, 2);
-	memcpy(buffer + 2, &sz, 2);
-	memcpy(buffer + 4, &data, sz);
-
-	return sz + 4;
+	std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
+	npAuthRequests.clear();
 }
 
 static void notifyNpAuthHandlers(u32 id, u32 result, u32 argAddr) {
@@ -143,7 +117,32 @@ static void notifyNpAuthHandlers(u32 id, u32 result, u32 argAddr) {
 	npAuthEvents.push_back({ { id, result, argAddr } });
 }
 
+// Stores the ticket and queues the game's callback, cb(requestId, ticket size or error, arg) as
+// np_auth.prx calls it (FUN_000015ec). An aborted request gets SCE_NP_AUTH_ERROR_ABORTED there.
+// Caller holds npAuthEvtMtx.
+static void finishNpAuthRequest(int requestId, NpAuthRequest &req, std::vector<u8> ticket) {
+	const bool aborted = req.state == NPAUTH_REQUEST_ABORTED;
+	req.state = NPAUTH_REQUEST_DONE;
+	req.readPos = 0;
+	if (aborted) {
+		req.ticket.clear();
+		notifyNpAuthHandlers(requestId, SCE_NP_AUTH_ERROR_ABORTED, req.cbArgAddr);
+		return;
+	}
+	req.ticket = std::move(ticket);
+	notifyNpAuthHandlers(requestId, (u32)req.ticket.size(), req.cbArgAddr);
+}
+
 bool NpAuthProcessEvents() {
+	// Requests the server never answered (or refused) get the local ticket.
+	const double now = time_now_d();
+	for (auto &[requestId, req] : npAuthRequests) {
+		if (req.state != NPAUTH_REQUEST_DONE && now >= req.deadline) {
+			WARN_LOG(Log::sceNet, "NpAuth request %d: no ticket from the server, using a local one", requestId);
+			finishNpAuthRequest(requestId, req, net::PSNAuthAgent::BuildTicket(req.info));
+		}
+	}
+
 	if (npAuthEvents.empty()) {
 		return false;
 	}
@@ -367,6 +366,10 @@ static int sceNpAuthTerm()
 		npAuthServer->Disconnect();
 	// No parameters
 	npAuthInited = false;
+	{
+		std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
+		npAuthRequests.clear();
+	}
 	return hleLogWarning(Log::sceNet, 0, "UNIMPL");
 }
 
@@ -375,7 +378,11 @@ static int sceNpAuthInit(u32 poolSize, u32 stackSize, u32 threadPrio)
 	npAuthMemStat.npMemSize = poolSize - 0x20;
 	npAuthMemStat.npMaxMemSize = 0x4050; // Dummy maximum foot print
 	npAuthMemStat.npFreeMemSize = npAuthMemStat.npMemSize;
-	npAuthEvents.clear();
+	{
+		std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
+		npAuthEvents.clear();
+		npAuthRequests.clear();
+	}
 
 	npAuthInited = true;
 	return hleLogWarning(Log::sceNet, 0);
@@ -452,12 +459,66 @@ int sceNpAuthCreateStartRequest(u32 paramAddr) {
 		// Patapon 3 will only Abort & Destroy AuthRequest if the ID is larger than 0. Is 0 a valid request id?
 		retval++;
 
-		// 1st Arg usually either an ID returned from Create/AddHandler function or an Event ID if the game is expecting a sequence of events.
-		// 2nd Arg seems to be used if not a negative number and exits the handler if it's negative (error code?)
-		// 3rd Arg seems to be a data (ie. 92 bytes of data?) pointer and tested for null within callback handler (optional callback args?)
+		// The callback gets (request id, ticket size or error, cbArg) once the ticket is in.
+		const int requestId = (int)retval;
 
-		u32 ticketLength = 248; // default ticket length? should be updated using the ticket length returned from login
-		notifyNpAuthHandlers(retval, ticketLength, (params.size >= 36) ? params.cbArgAddr : 0);
+		net::NpTicketRequest info;
+		info.serviceId = npServiceId;
+		if (params.cookieSize > 0 && Memory::IsValidRange(params.cookieAddr, params.cookieSize)) {
+			const u8 *cookiePtr = Memory::GetPointerUnchecked(params.cookieAddr);
+			info.cookie.assign(cookiePtr, cookiePtr + params.cookieSize);
+		}
+		info.onlineId = g_Config.sInfraNpId;
+		memcpy(info.countryCode, npCountryCode, sizeof(info.countryCode));
+		memcpy(info.regionCode, npRegionCode, sizeof(info.regionCode));
+		PSPTimeval tv; //npSigninTimestamp
+		__RtcTimeOfDay(&tv);
+		info.issuedMs = 1000ULL*tv.tv_sec + tv.tv_usec/1000ULL; // in milliseconds, since 1900?
+		if (npParentalControl == PARENTAL_CONTROL_ENABLED) {
+			info.status |= STATUS_ACCOUNT_PARENTAL_CONTROL_ENABLED;
+		}
+		info.status |= (npUserAge & 0x7F) << 24;
+
+		u64 serial;
+		{
+			std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
+			serial = npAuthNextSerial++;
+			NpAuthRequest &req = npAuthRequests[requestId];
+			req = NpAuthRequest();
+			req.serial = serial;
+			req.cbArgAddr = (params.size >= 36) ? params.cbArgAddr : 0;
+			req.deadline = time_now_d() + NPAUTH_SERVER_TIMEOUT;
+			req.info = info;
+		}
+
+		// The agent supplies the ticket: RPCN's comes from the server, signed, so the game's own
+		// server can tell who vouches for this user; the PSN agent makes one up. npAuthEvtMtx must
+		// not be held here: an RPCN reply takes it on the agent's read thread while holding the
+		// agent's own lock.
+		bool requested = false;
+		if (npAuthServer && (npAuthServer->GetAuthType() != net::NPAgentType::RPCN || npAuthServer->IsConnected())) {
+			requested = npAuthServer->RequestTicket(info, [requestId, serial](int error, std::vector<u8> ticket) {
+				std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
+				auto it = npAuthRequests.find(requestId);
+				if (it == npAuthRequests.end() || it->second.serial != serial || it->second.state == NPAUTH_REQUEST_DONE) {
+					return;
+				}
+				if (error != 0 || ticket.empty()) {
+					ERROR_LOG(Log::sceNet, "NpAuth request %d: the server refused the ticket (error %d)", requestId, error);
+					// NpAuthProcessEvents picks it up from here.
+					it->second.deadline = 0.0;
+					return;
+				}
+				finishNpAuthRequest(requestId, it->second, std::move(ticket));
+			});
+		}
+		if (!requested) {
+			std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
+			auto it = npAuthRequests.find(requestId);
+			if (it != npAuthRequests.end() && it->second.serial == serial && it->second.state != NPAUTH_REQUEST_DONE) {
+				finishNpAuthRequest(requestId, it->second, net::PSNAuthAgent::BuildTicket(info));
+			}
+		}
 	}
 
 	//hleDelayResult(0, "give time", 500000);
@@ -485,48 +546,30 @@ int sceNpAuthGetTicket(u32 requestId, u32 bufferAddr, u32 length) {
 	// Forced Ticket Failure for testing purposes
 	//return hleLogError(Log::sceNet, SCE_NP_AUTH_ERROR_INVALID_TICKET_VERSION);
 
-	int result = length;
-	Memory::Memset(bufferAddr, 0, length, "NpAuthGetTicket");
-	SceNpTicket ticket = {};
-	// Dummy Login ticket returned as Login response. Dummy ticket contents were taken from https://www.psdevwiki.com/ps3/X-I-5-Ticket
-	ticket.header.version = TICKET_VER_2_1;
-	ticket.header.size = 0xF0; // size excluding the header
-	u8* buf = Memory::GetPointerWriteOrException(bufferAddr + sizeof(ticket));
-	int ofs = 0;
-	ofs += writeTicketParam(buf, PARAM_TYPE_STRING_ASCII, "\x4c\x47\x56\x3b\x81\x39\x4a\x22\xd8\x6b\xc1\x57\x71\x6e\xfd\xb8\xab\x63\xcc\x51", 20); // 20 random letters, token key or SceNpSignature?
-	ofs += writeTicketU32Param(buf + ofs, PARAM_TYPE_INT, 0x0100); // a flags?
-	PSPTimeval tv; //npSigninTimestamp
-	__RtcTimeOfDay(&tv);
-	u64 now = 1000ULL*tv.tv_sec + tv.tv_usec/1000ULL; // in milliseconds, since 1900?	 
-	ofs += writeTicketU64Param(buf + ofs, PARAM_TYPE_DATE, now);
-	ofs += writeTicketU64Param(buf + ofs, PARAM_TYPE_DATE, now + 10 * 60 * 1000); // now + 10 minutes, expired time?
-	ofs += writeTicketU64Param(buf + ofs, PARAM_TYPE_LONG, 0x592e71c546e86859); // seems to be consistent, 8-bytes password hash may be? or related to entitlement? or console id?
-	ofs += writeTicketStringParam(buf + ofs, PARAM_TYPE_STRING, g_Config.sInfraNpId.c_str(), 32); // username (pre-cut to 16 chars)
-	ofs += writeTicketParam(buf + ofs, PARAM_TYPE_STRING_ASCII, npCountryCode, 4); // SceNpCountryCode ? ie. "fr" + 00 02
-	ofs += writeTicketStringParam(buf + ofs, PARAM_TYPE_STRING, npRegionCode, 4); // 2-char code? related to country/lang code? ie. "c9" + 00 00
-	ofs += writeTicketParam(buf + ofs, PARAM_TYPE_STRING_ASCII, npServiceId.c_str(), 24);
-	int status = 0;
-	if (npParentalControl == PARENTAL_CONTROL_ENABLED) {
-		status |= STATUS_ACCOUNT_PARENTAL_CONTROL_ENABLED;
+	if (!Memory::IsValidRange(bufferAddr, length)) {
+		return hleLogError(Log::sceNet, SCE_NP_AUTH_ERROR_INVALID_ARGUMENT, "invalid arg");
 	}
-	status |= (npUserAge & 0x7F) << 24;
-	ofs += writeTicketU32Param(buf + ofs, PARAM_TYPE_INT, status);
-	ofs += writeTicketParam(buf + ofs, PARAM_TYPE_NULL);
-	ofs += writeTicketParam(buf + ofs, PARAM_TYPE_NULL);
-	ticket.section.type = SECTION_TYPE_BODY;
-	ticket.section.size = ofs;
-	Memory::Memcpy(bufferAddr, &ticket, sizeof(SceNpTicket), "NpAuthGetTicket");
-	SceNpTicketSection footer = { SECTION_TYPE_FOOTER, 32 }; // footer section? ie. 32-bytes on version 2.1 containing 4-chars ASCII + 20-chars ASCII
-	Memory::Memcpy(bufferAddr + sizeof(ticket) + ofs, &footer, sizeof(SceNpTicketSection), "NpAuthGetTicket");
-	ofs += sizeof(footer);
-	ofs += writeTicketParam(buf + ofs, PARAM_TYPE_STRING_ASCII, "\x34\xcd\x3c\xa9", 4);
-	ofs += writeTicketParam(buf + ofs, PARAM_TYPE_STRING_ASCII, "\x3a\x4b\x42\x66\x92\xda\x6b\x7c\xb7\x4c\xe8\xd9\x4f\x2b\x77\x15\x91\xb8\xa4\xa9", 20); // 20 random letters, token key or SceNpSignature?
-	// includes Language list?
-	Memory::Memset(bufferAddr + sizeof(ticket) + ofs, 0, 36);
 
-	result = ticket.header.size + sizeof(ticket.header); // dummy ticket is 248 bytes
+	std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
+	auto it = npAuthRequests.find((int)requestId);
+	if (it == npAuthRequests.end()) {
+		return hleLogError(Log::sceNet, SCE_NP_AUTH_ERROR_ESRCH, "unknown request");
+	}
+	NpAuthRequest &req = it->second;
+	if (req.state != NPAUTH_REQUEST_DONE || req.ticket.empty()) {
+		return hleLogError(Log::sceNet, SCE_NP_AUTH_ERROR_EINVAL, "no ticket yet");
+	}
 
-	return hleLogWarning(Log::sceNet, result);
+	// The firmware reads the ticket out of the HTTP response as a stream, so a second call
+	// continues where the first stopped (np_auth.prx FUN_00001bf8). It fails with 0x80550384
+	// if fewer than `length` bytes are left; we hand over what there is.
+	Memory::Memset(bufferAddr, 0, length, "NpAuthGetTicket");
+	const u32 count = (u32)std::min<size_t>(length, req.ticket.size() - req.readPos);
+	if (count > 0) {
+		Memory::Memcpy(bufferAddr, req.ticket.data() + req.readPos, count, "NpAuthGetTicket");
+		req.readPos += count;
+	}
+	return hleLogWarning(Log::sceNet, (int)count);
 }
 
 // Used within callback of sceNpAuthCreateStartRequest (arg1 = structPtr?, arg2 = callback's args[1], arg3 = DLCcode? ie. "EP9000-UCES01421_00-DLL001", arg4 = Patapon 3 always set to 0?)
@@ -543,6 +586,10 @@ int sceNpAuthAbortRequest(int requestId)
 {
 	// TODO: Disconnect HTTPS connection & cancel the callback event
 	std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
+	auto req = npAuthRequests.find(requestId);
+	if (req != npAuthRequests.end() && req->second.state < NPAUTH_REQUEST_DONE) {
+		req->second.state = NPAUTH_REQUEST_ABORTED;
+	}
 	for (auto it = npAuthEvents.begin(); it != npAuthEvents.end(); ) {
 		(it->data[0] == requestId) ? it = npAuthEvents.erase(it) : ++it;
 	}
@@ -553,6 +600,10 @@ int sceNpAuthAbortRequest(int requestId)
 int sceNpAuthDestroyRequest(int requestId)
 {
 	WARN_LOG(Log::sceNet, "UNTESTED %s(%i)", __FUNCTION__, requestId);
+	{
+		std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
+		npAuthRequests.erase(requestId);
+	}
 	// Remove callback handler
 	int handlerID = requestId - 1;
 	if (npAuthHandlers.find(handlerID) != npAuthHandlers.end()) {

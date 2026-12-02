@@ -148,6 +148,7 @@ namespace net {
 				case CommandType::SendToken: retval = SendResetToken_Reply(ctxId, reqId, buf); break;
 				case CommandType::ResetPassword: retval = ResetPassword_Reply(ctxId, reqId, buf); break;
 				case CommandType::GetNetworkTime: retval = GetNetworkTime_Reply(ctxId, reqId, buf); break;
+				case CommandType::RequestTicket: retval = RequestTicket_Reply(header.uid, buf); break;
 				default: break;
 				}
 
@@ -673,6 +674,70 @@ namespace net {
 		//resp.stream = new vec_stream(resp.data, 1);
 		DEBUG_LOG(Log::sceNet, "Password has successfully been reset!");
 		return true;
+	}
+
+	// RPCN RequestTicket: service id (NUL-terminated), then the cookie as a u32 LE length + bytes.
+	// The reply is the error byte followed by the ticket as a u32 LE length + bytes.
+	bool RPCNAuthAgent::RequestTicket(const NpTicketRequest& request, NpTicketCallback cb) {
+		if (!connected || !cb)
+			return false;
+		const std::string& serviceId = request.serviceId;
+		const std::vector<u8>& cookie = request.cookie;
+		if (RPCN_HEADER_SIZE + serviceId.size() + 1 + 4 + cookie.size() > MAX_PACKET_SIZE) {
+			ERROR_LOG(Log::sceNet, "Ticket request too large (cookie is %d bytes)", (int)cookie.size());
+			return false;
+		}
+
+		Packet packet = Packet();
+		packet.Write(serviceId);
+		packet.Write((u8)0);
+		// Packet::Write(u32) is big-endian, this length is not.
+		const u32 cookieSize = (u32)cookie.size();
+		for (int i = 0; i < 4; i++) {
+			packet.Write((u8)(cookieSize >> (8 * i)));
+		}
+		packet.Write(cookie);
+
+		const u64 uid = generate_uid();
+		packet.Pack(CommandType::RequestTicket, uid);
+		{
+			std::lock_guard<std::mutex> lock(buffer_mutex);
+			pendingTickets[uid] = std::move(cb);
+		}
+
+		INFO_LOG(Log::sceNet, "Sending Ticket Request for '%s'", serviceId.c_str());
+
+		if (!Send(&packet, 5.0, &cancelled)) {
+			ERROR_LOG(Log::sceNet, "Unable to send the ticket request");
+			std::lock_guard<std::mutex> lock(buffer_mutex);
+			// If the reply somehow got in first, the callback already ran.
+			return pendingTickets.erase(uid) == 0;
+		}
+		return true;
+	}
+	// Called from read_loop with buffer_mutex held.
+	bool RPCNAuthAgent::RequestTicket_Reply(u64 uid, RPCNResponse resp) {
+		auto it = pendingTickets.find(uid);
+		if (it == pendingTickets.end()) {
+			return false;
+		}
+		NpTicketCallback cb = std::move(it->second);
+		pendingTickets.erase(it);
+
+		int error = resp.error;
+		std::vector<u8> ticket;
+		if (error == (u8)ErrorType::NoError) {
+			vec_stream stream(resp.data, 1);
+			ticket = stream.get_rawdata();
+			if (stream.is_error() || ticket.empty()) {
+				ERROR_LOG(Log::sceNet, "Malformed reply to RequestTicket command");
+				error = (u8)ErrorType::Malformed;
+				ticket.clear();
+			}
+		}
+		INFO_LOG(Log::sceNet, "Ticket reply: error %d, %d bytes", error, (int)ticket.size());
+		cb(error, std::move(ticket));
+		return error == (u8)ErrorType::NoError;
 	}
 
 	u64 RPCNAuthAgent::GetNetworkTime(std::optional<NpCallback> cb) {
