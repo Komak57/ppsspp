@@ -179,10 +179,11 @@ void HTTPS::ResetSSL() {
 	// Nothing to free, and resetting a context that was already freed crashes.
 	if (!tls.enabled)
 		return;
-	mbedtls_ssl_session_reset(&tls.sslCtx);
-	mbedtls_ssl_config_free(&tls.sslConfig);
-
+	// No mbedtls_ssl_session_reset() first: it writes to the context's buffers, which don't
+	// exist if the connection never got as far as mbedtls_ssl_setup().
 	mbedtls_ssl_free(&tls.sslCtx);
+	mbedtls_ssl_init(&tls.sslCtx);
+	mbedtls_ssl_config_free(&tls.sslConfig);
 	mbedtls_net_free(&tls.netCtx);
 	tls.enabled = false;
 }
