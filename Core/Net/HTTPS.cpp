@@ -176,6 +176,9 @@ int HTTPS::InitializeSSL(std::string certPEM) {
 }
 
 void HTTPS::ResetSSL() {
+	// Nothing to free, and resetting a context that was already freed crashes.
+	if (!tls.enabled)
+		return;
 	mbedtls_ssl_session_reset(&tls.sslCtx);
 	mbedtls_ssl_config_free(&tls.sslConfig);
 

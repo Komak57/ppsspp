@@ -132,8 +132,8 @@ void Packet::AddCommId(flatbuffers::FlatBufferBuilder* builder, uint8_t* commId)
 namespace net {
 	// Helper Functions
 	bool NPAuthAgent::Resolve(DNSType type) {
-		if (!host_.c_str() || port_ < 1 || port_ > 65535) {
-			ERROR_LOG(Log::IO, "Resolve: Unable to resolve %s:%d", host_.c_str(), port_);
+		if (host_.empty() || port_ < 1 || port_ > 65535) {
+			ERROR_LOG(Log::IO, "Resolve: Unable to resolve '%s':%d", host_.c_str(), port_);
 			return false;
 		}
 
@@ -161,8 +161,8 @@ namespace net {
 	}
 
 	bool NPAgent::Resolve(DNSType type) {
-		if (!host_.c_str() || port_ < 1 || port_ > 65535) {
-			ERROR_LOG(Log::IO, "Resolve: Unable to resolve %s:%d", host_.c_str(), port_);
+		if (host_.empty() || port_ < 1 || port_ > 65535) {
+			ERROR_LOG(Log::IO, "Resolve: Unable to resolve '%s':%d", host_.c_str(), port_);
 			return false;
 		}
 
