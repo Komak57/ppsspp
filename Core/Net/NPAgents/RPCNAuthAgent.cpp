@@ -30,6 +30,7 @@ namespace net {
 	void RPCNAuthAgent::Disconnect() {
 		NOTICE_LOG(Log::sceNet, "NPAuthAgent::Disconnect()");
 		cancelled = true;
+		loggedIn = false;
 		// Also when the loop already ended by itself, so its thread gets joined.
 		stop_read_thread();
 		if (tls.enabled) {
@@ -480,6 +481,7 @@ namespace net {
 			}, 
 			10*1000*1000
 		});
+		loggedIn = true;
 		return true;
 	}
 

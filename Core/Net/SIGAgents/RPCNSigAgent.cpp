@@ -538,6 +538,16 @@ namespace net {
             }
         }
 
+        // RPCN only records a ping for a user who is signed in, and it hands that address to
+        // other players when we enter a room. A ping sent between sessions is thrown away, and
+        // its pong pushes the next one back 5s, by which time the game may already be in a room.
+        // So: no pings while signed out, and one straight away when the matching agent signs in.
+        const bool matching_signed_in = npServer && npServer->IsLoggedIn();
+        const bool signed_in = matching_signed_in || (npAuthServer && npAuthServer->IsLoggedIn());
+        if (!signed_in || (matching_signed_in && !matching_signed_in_))
+            last_pong_time_ipv4 = {};
+        matching_signed_in_ = matching_signed_in;
+
         const std::chrono::nanoseconds time_since_last_ipv4_ping = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_ping_time_ipv4);
         const std::chrono::nanoseconds time_since_last_ipv4_pong = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_pong_time_ipv4);
         auto forge_ping_packet = [&]() -> std::vector<u8>
@@ -554,16 +564,25 @@ namespace net {
         // Send a packet every 5 seconds and then every 500 ms until reply is received
         if (time_since_last_ipv4_pong >= 5s && time_since_last_ipv4_ping > 500ms)
         {
-            const auto ping = forge_ping_packet();
-
-            struct sockaddr_in* addr = reinterpret_cast<struct sockaddr_in*>(STUN_addr->ai_addr);
-            addr->sin_port = htons(SCE_RPCN_PORT);
-
-            INFO_LOG(Log::Signaling, "PING -> RPCN");
-            if (!send_upnp_packet(ping, addr))
-                ERROR_LOG(Log::Signaling, "Failed to send IPv4 PING to RPCN");
-
+            // Counts as an attempt either way, so a ping held back below is retried in 500ms.
             last_ping_time_ipv4 = std::chrono::steady_clock::now();
+
+            // Sent without a signed-in user or a local address it registers nothing useful.
+            if (!signed_in) {
+                VERBOSE_LOG(Log::Signaling, "Holding the RPCN ping: not signed in");
+            } else if (user_id.load() == 0 || netInfo.localAddr.load() == 0 || !STUN_addr || !STUN_addr->ai_addr) {
+                WARN_LOG(Log::Signaling, "Holding the RPCN ping: user id %lld, local address %s, server %s",
+                    (long long)user_id.load(), ip2str(netInfo.localAddr.load()).c_str(), STUN_addr ? "resolved" : "unresolved");
+            } else {
+                const auto ping = forge_ping_packet();
+
+                struct sockaddr_in* addr = reinterpret_cast<struct sockaddr_in*>(STUN_addr->ai_addr);
+                addr->sin_port = htons(SCE_RPCN_PORT);
+
+                INFO_LOG(Log::Signaling, "PING -> RPCN");
+                if (!send_upnp_packet(ping, addr))
+                    ERROR_LOG(Log::Signaling, "Failed to send IPv4 PING to RPCN");
+            }
             //return std::chrono::duration_cast<std::chrono::microseconds>(500ms);
         }
 
@@ -1050,6 +1069,18 @@ namespace net {
         SOCKET p2p_sock = g_socketManager.GetP2PSocket();
         if (p2p_sock == INVALID_SOCKET) {
             ERROR_LOG(Log::sceNet, "Socket not found");
+            return false;
+        }
+        // Never send from or to nowhere. A zero destination is the server saying it doesn't know
+        // that peer's address; a zero local address or port means our own side isn't up.
+        if (dest.sin_addr.s_addr == 0 || dest.sin_port == 0) {
+            ERROR_LOG(Log::Signaling, "Not sending: destination %s:%d is not set", ip2str(dest.sin_addr).c_str(), ntohs(dest.sin_port));
+            return false;
+        }
+        sockaddr_in local{};
+        socklen_t local_len = sizeof(local);
+        if (netInfo.localAddr.load() == 0 || getsockname(p2p_sock, reinterpret_cast<sockaddr*>(&local), &local_len) != 0 || local.sin_port == 0) {
+            ERROR_LOG(Log::Signaling, "Not sending: no local address or port (%s:%d)", ip2str(netInfo.localAddr.load()).c_str(), ntohs(local.sin_port));
             return false;
         }
         int ret = ::sendto(p2p_sock, reinterpret_cast<const char*>(data.data()), data.size(), 0, reinterpret_cast<const sockaddr*>(&dest), sizeof(dest));
