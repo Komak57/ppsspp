@@ -415,9 +415,13 @@ param seems to be a struct where offset:
 return value >= 0 and <0 seems to be stored at a different location by the game (valid result vs error code?)
 */
 int sceNpAuthCreateStartRequest(u32 paramAddr) {
+	int v = sceKernelCheckThreadStack();
+	if (0xfef >= v)
+		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
+
 	SceNpAuthRequestParameter params = {};
 	if (!ReadVariableSizedStruct(paramAddr, &params)) {
-		return hleLogError(Log::sceNet, SCE_NP_AUTH_ERROR_INVALID_ARGUMENT, "invalid arg");
+		return hleLogError(Log::sceNet, SCE_NP_AUTH_ERROR_EINVAL, "invalid arg");
 	}
 
 	npServiceId = Memory::GetCharPointer(params.serviceIdAddr);
@@ -496,7 +500,7 @@ int sceNpAuthCreateStartRequest(u32 paramAddr) {
 		// not be held here: an RPCN reply takes it on the agent's read thread while holding the
 		// agent's own lock.
 		bool requested = false;
-		if (npAuthServer && (npAuthServer->GetAuthType() != net::NPAgentType::RPCN || npAuthServer->IsConnected())) {
+		if (npAuthServer && npAuthServer->IsConnected()) {
 			requested = npAuthServer->RequestTicket(info, [requestId, serial](int error, std::vector<u8> ticket) {
 				std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
 				auto it = npAuthRequests.find(requestId);

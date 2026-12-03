@@ -248,6 +248,8 @@ InetSocket* CreateSignalingSocket(u16 port, u16 vport, int domain, int type, int
 
 	// Bind socket for listening
 	inetSocket->src.host.sin_family = AF_INET;
+	if (netInfo.localAddr == INADDR_ANY)
+		WARN_LOG(Log::sceNet, "null-ip detected");
 	inetSocket->src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	inetSocket->src.virt.port = htons(port); // P2P Socket
 	inetSocket->src.virt.vport = htons(vport); // Reachable Socket

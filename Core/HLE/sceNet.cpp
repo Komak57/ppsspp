@@ -1710,6 +1710,8 @@ void NetApctlInfo::UpdateFromApctl(const SceNetApctlInfoInternal &info) {
 	sockaddr_in sockAddr{};
 	if (::inet_pton(AF_INET, info.ip, &sockAddr.sin_addr) == 1)
 		localAddr.store(sockAddr.sin_addr.s_addr);
+	if (netInfo.localAddr == INADDR_ANY)
+		WARN_LOG(Log::sceNet, "null-ip detected");
 	localPort.store(SCE_SIGN_PORT);
 	
 	if (::inet_pton(AF_INET, info.subNetMask, &sockAddr.sin_addr) == 1)

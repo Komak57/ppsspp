@@ -554,6 +554,8 @@ namespace net {
                 //ping.emplace(ping.begin() + 1, _user_id);
                 //ping.emplace(ping.begin() + 9, +local_addr);
                 write_to_ptr<s64_le>(ping, 1, user_id.load());
+                if (netInfo.localAddr == INADDR_ANY)
+                    WARN_LOG(Log::sceNet, "null-ip detected");
                 write_to_ptr<u32_le>(ping, 9, +netInfo.localAddr.load());
                 return ping;
             };
