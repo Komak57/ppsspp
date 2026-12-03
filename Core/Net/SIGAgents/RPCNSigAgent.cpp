@@ -424,9 +424,6 @@ namespace net {
             const auto now = std::chrono::steady_clock::now();
             if (si)
                 si->time_last_msg_recvd = now;
-            // A router can remap a peer mid-session. Its pings say where it is now.
-            if (si && (sp->command == SceNpSignalingCommand::Ping || sp->command == SceNpSignalingCommand::Pong))
-                update_si_addr(si, op_addr, op_port);
 
             switch (sp->command) {
             case SceNpSignalingCommand::Ping:        handle_ping(sp, sent_packet, op_addr, op_port); break;
@@ -670,9 +667,6 @@ namespace net {
         const auto now = std::chrono::steady_clock::now();
         if (si)
             si->time_last_msg_recvd = now;
-        // A router can remap a peer mid-session. Its pings say where it is now.
-        if (si && (sp->command == SceNpSignalingCommand::Ping || sp->command == SceNpSignalingCommand::Pong))
-            update_si_addr(si, op_addr, op_port);
 
         switch (sp->command) {
         case SceNpSignalingCommand::Ping:        handle_ping(sp, sent_packet, op_addr, op_port); break;
@@ -879,32 +873,10 @@ namespace net {
 
         std::shared_ptr<SceSignalingPeer> si = sig_peers.at(conn_id);
         const auto now = std::chrono::steady_clock::now();
-
-        // Quick reconnect, as RPCS3's init_sig does for an active peer: someone we are already
-        // connected to needs no new handshake, only the Established event for this room.
-        if (si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE && si->time_last_msg_recvd > now - QUICK_RECONNECT_WINDOW) {
-            INFO_LOG(Log::Signaling, "Quick reconnect to %s, already connected", si->npid.ToString().c_str());
-            if (si->established_room_id != si->room_id || si->established_member_id != si->member_id) {
-                si->established_room_id = si->room_id;
-                si->established_member_id = si->member_id;
-                notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_Established, SCE_NP_MATCHING2_OKAY);
-            }
-            return;
-        }
-
-        // Peer records outlive a session. One that is inactive, or active on paper but silent,
-        // may hold an address from last time, and whatever was queued for it is obsolete.
-        const bool stale = si->conn_status != SCE_NP_SIGNALING_CONN_STATUS_PENDING;
-        if (si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) {
-            NOTICE_LOG(Log::Signaling, "%s is marked connected but silent, starting over", si->npid.ToString().c_str());
-            UnregisterSessionPeer(si->addr);
-            retire_all_packets(si);
-        }
-        si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_PENDING;
         si->time_last_msg_recvd = now;
 
         // Only update if those haven't been set before(possible we received a signal_info before)
-        if (si->addr == 0 || si->port == 0 || stale)
+        if (si->addr == 0 || si->port == 0)
         {
             si->addr = addr;
             si->port = port;
