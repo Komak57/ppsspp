@@ -482,7 +482,7 @@ bool SocketManager::P2PRecv() {
 bool SocketManager::Close(InetSocket *inetSocket) {
 	_dbg_assert_(inetSocket->state != SocketState::Unused);
 
-	int ret = inetSocket->closesocket();
+	int ret = closesocket(inetSocket->sock);
 	if (ret != 0) {
 		ERROR_LOG(Log::sceNet, "closesocket(%d) failed", inetSocket->sock);
 		return false;
@@ -521,10 +521,7 @@ void SocketManager::CloseAll() {
 		if (sock.state != SocketState::Unused) {
 			if (sock.thread.joinable())
         		sock.thread.join();
-			if (sock.type == PSP_NET_INET_SOCK_CONN_DGRAM)
-				sock.closesocket();
-			else
-				closesocket(sock.sock);
+			closesocket(sock.sock);
 		}
 		sock.state = SocketState::Unused;
 		sock.sock = 0;
@@ -533,7 +530,7 @@ void SocketManager::CloseAll() {
 	// assert and inherits a socket bound under the previous session.
 	if (p2p_sock != INVALID_SOCKET) {
 		::shutdown(p2p_sock, SHUT_RDWR);
-		::close(p2p_sock);
+		closesocket(p2p_sock);
 		p2p_sock = INVALID_SOCKET;
 	}
 }
@@ -1790,11 +1787,6 @@ bool InetSocket::Process_Reliable(VirtualPacket&& vpkt, VirtualSockAddr dest) {
     }
 
 	return true;
-}
-
-// Close a virtual socket
-int InetSocket::closesocket() {
-	return ::closesocket(sock);
 }
 
 // ============================================================================
