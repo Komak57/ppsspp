@@ -343,3 +343,5 @@ void System_AudioPushSamples(const int32_t *audio, int numSamples, float volume)
 inline void System_AudioResetStatCounters() {
 	return System_AudioGetDebugStats(nullptr, 0);
 }
+
+extern bool g_fileLoggingWasEnabled;

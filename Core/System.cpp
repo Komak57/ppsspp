@@ -104,7 +104,7 @@ static volatile CPUThreadState cpuThreadState = CPU_THREAD_NOT_RUNNING;
 
 static GPUBackend gpuBackend;
 static std::string gpuBackendDevice;
-static bool g_fileLoggingWasEnabled;
+bool g_fileLoggingWasEnabled;
 
 // Atomic because it's read as a fast-fail from the WebSocket debugger's own thread while the
 // CPU and loader threads move it along.
