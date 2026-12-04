@@ -47,6 +47,7 @@ const u16 SCE_INTERNAL_PORT = 0;
 #define	SCE_NP_AUTH_ERROR_TICKET_PARAM_NOT_FOUND		0x8055030f
 #define	SCE_NP_AUTH_ERROR_INVALID_TICKET_VERSION		0x80550310
 #define	SCE_NP_AUTH_ERROR_INVALID_ARGUMENT				0x80550311
+#define SCP_NP_AUTH_ERROR_INVALID_HANDLE				0x80550381
 
 #define	SCE_NP_AUTH_ERROR_SERVICE_END					0x80550400
 #define	SCE_NP_AUTH_ERROR_SERVICE_DOWN					0x80550401
@@ -467,6 +468,7 @@ union NpAuthArgs {
 
 using SceNpAuthCallback = s32(s32 id, s32 result, PSPPointer<void> arg);
 
+// PSP OFW puts this at 0x24 (36) size
 struct SceNpAuthRequestParameter
 {
 	u32_le size; // Size of this struct
