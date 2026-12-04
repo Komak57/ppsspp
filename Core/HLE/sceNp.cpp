@@ -507,7 +507,7 @@ param seems to be a struct where offset:
 return value >= 0 and <0 seems to be stored at a different location by the game (valid result vs error code?)
 */
 int sceNpAuthCreateStartRequest(u32 paramAddr) {
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfef >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 

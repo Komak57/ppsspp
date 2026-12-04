@@ -1339,6 +1339,7 @@ static int sceNetInetAccept(int socket, u32 addrPtr, u32 addrLenPtr)
 	return hleLogInfo(Log::sceNet, newHostSocket);
 }
 
+// TODO: Drop all p2p packets related to this socket
 static int sceNetInetShutdown(int socket, int how)
 {
 	INFO_LOG(Log::sceNet, "%s(%i, %i) at %08x", __FUNCTION__, socket, how, currentMIPS->pc);
