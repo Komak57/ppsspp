@@ -343,7 +343,7 @@ void SocketManager::RetransmitSweep() {
 			if (!flags.empty()) flags.pop_back(); // strip trailing '|'
 
 			WARN_LOG(Log::sceNet, "NetworkDemultiplexer: Re-Sending %s from %s:%u|%u to %s:%u|%u",
-				flags.c_str(), inet_ntoa(vpkt.src.virt.addr), ntohs(vpkt.src.virt.port), ntohs(vpkt.src.virt.vport),
+				flags.c_str(), ip2str(vpkt.src.virt.addr), ntohs(vpkt.src.virt.port), ntohs(vpkt.src.virt.vport),
 				ip2str(vpkt.dst.virt.addr).c_str(), ntohs(vpkt.dst.virt.port), ntohs(vpkt.dst.virt.vport));
 
 			if (!IsSessionPeer(vpkt.dst.host.sin_addr.s_addr)) {
@@ -413,8 +413,8 @@ bool SocketManager::P2PRecv() {
 	
 	// Extract VPORT_HEADER (first 3 bytes: vport + flags)
 	if (ret < VPORT_HEADER_SIZE) {
-		WARN_LOG(Log::sceNet, "P2PRecv: Packet too small (%d bytes) from %s:%u, ignoring", 
-			ret, inet_ntoa(_from.sin_addr), ntohs(_from.sin_port));
+		ERROR_LOG(Log::sceNet, "P2PRecv: Packet too small (%d bytes) from %s:%u, ignoring", 
+			ret, ip2str(_from.sin_addr), ntohs(_from.sin_port));
 		return false; // Packet too small, ignore
 	}
 
@@ -940,9 +940,9 @@ int InetSocket::dequeue_stream(char* buf, int len, sockaddr_in* out_addr, bool s
                 peek_pkt.src.virt.port != target_addr.sin_port ||
 				(peek_pkt.src.host.sin_zero[0] != target_addr.sin_zero[0] || peek_pkt.src.host.sin_zero[1] != target_addr.sin_zero[1])) {
                 
-                DEBUG_LOG(Log::sceNet, "dequeue_stream: Source mismatch detected. Halting coalescing. (Expected %s:%u, got %s:%u)",
-                    inet_ntoa(target_addr.sin_addr), ntohs(target_addr.sin_port),
-                    inet_ntoa(peek_pkt.src.virt.addr), ntohs(peek_pkt.src.virt.port));
+                ERROR_LOG(Log::sceNet, "dequeue_stream: Source mismatch detected. Halting coalescing. (Expected %s:%u, got %s:%u)",
+                    ip2str(target_addr.sin_addr), ntohs(target_addr.sin_port),
+                    ip2str(peek_pkt.src.virt.addr), ntohs(peek_pkt.src.virt.port));
                 break; // Stop coalescing and leave this packet in the queue
             }
         }
@@ -1164,7 +1164,7 @@ int InetSocket::Recv_Unrealiable(char* buf, int len, int flags, SceNetInetSockad
 	_dbg_assert_msg_(copy_len > 0, "Impossibly empty virtual queue");
 
 	VERBOSE_LOG(Log::sceNet, "%d bytes received from (%s:%u); [tx=%d/rx=%d]",
-		copy_len, inet_ntoa(source_addr.sin_addr), ntohs(source_addr.sin_port),
+		copy_len, ip2str(source_addr.sin_addr), ntohs(source_addr.sin_port),
 		tx_seq, rx_seq);
 		
 	if (copy_len == 0) {
@@ -1374,7 +1374,7 @@ int InetSocket::Recv_Reliable(char* buf, int len, int flags, SceNetInetSockaddr*
 	// int copy_len = dequeue_packet(buf, len, &source_addr, true);
 
 	VERBOSE_LOG(Log::sceNet, "%d bytes received from (%s:%u); [tx=%d/rx=%d]",
-		copy_len, inet_ntoa(source_addr.sin_addr), ntohs(source_addr.sin_port),
+		copy_len, ip2str(source_addr.sin_addr), ntohs(source_addr.sin_port),
 		tx_seq, rx_seq);
 
 	if (copy_len == 0 && tcp_state != TCPState::CloseWait) {
