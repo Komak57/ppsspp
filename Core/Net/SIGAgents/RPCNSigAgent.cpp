@@ -63,6 +63,8 @@ namespace net {
             sceKernelDeleteEventFlag(sigWakeEvent);
             sigWakeEvent = -1;
         }
+        qpackets.clear();
+        sig_peers.clear();
     }
     
     RPCNSigAgent::RPCNSigAgent() {
