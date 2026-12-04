@@ -295,6 +295,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 							break;
 						}
 					}
+					// FIXME: Reset Password doesn't really work
 					int ret = server->ResetPassword(tmp.npid.c_str(), tmp.token.c_str(), tmp.password.c_str(), net::NpCallback{ [this](net::NpResponse resp) {
 						if ((ErrorType)resp.error != ErrorType::NoError) {
 							switch ((ErrorType)resp.error) {
@@ -530,9 +531,10 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 	}
 
 	if (ReadStatus() == SCE_UTILITY_STATUS_FINISHED || pendingStatus == SCE_UTILITY_STATUS_FINISHED) {
-		npSigninState = NP_SIGNIN_STATUS_SUCCESS;
+		npSigninState = request.npSigninStatus;
 		__RtcTimeOfDay(&npSigninTimestamp);
-		request.npSigninStatus = npSigninState;
+		if (npSigninState == NP_SIGNIN_STATUS_SUCCESS)
+			request.npSigninStatus = npSigninState;
 	}
 	return 0;
 }
