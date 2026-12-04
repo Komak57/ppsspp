@@ -428,8 +428,6 @@ bool SocketManager::P2PRecv() {
 	vpkt.src.host = _from;
 	vpkt.src.host.sin_family = AF_INET;
 	vpkt.header_flags = header.flags;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	vpkt.dst.virt.addr.s_addr = netInfo.localAddr.load();
 	vpkt.dst.virt.port = header.dest;
 	// Fix for RPCN related packets
@@ -466,8 +464,6 @@ bool SocketManager::P2PRecv() {
 		ret, ip2str(vpkt.src.virt.addr).c_str(), ntohs(vpkt.src.virt.port), ntohs(vpkt.src.virt.vport), ntohs(vpkt.dst.virt.port), ntohs(vpkt.dst.virt.vport), FlagsToStr(vpkt.header_flags).c_str(), vpkt.sockType);
 
 	VirtualSockAddr dest{};
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	dest.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (has_vpkt) {
 		// Flip back to game-space: the datagram physically arrived on our real UDP
@@ -2181,8 +2177,6 @@ int RawSocket::bind(SceNetInetSockaddr* name, int namelen) {
 
 	// Update socket debug metadata
 	src.host = saddr.in;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(user_id.load());
@@ -2314,8 +2308,6 @@ int RdmSocket::bind(SceNetInetSockaddr* name, int namelen) {
 
 	// Update socket debug metadata
 	src.host = saddr.in;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(user_id.load());
@@ -2538,8 +2530,6 @@ int SeqpacketSocket::bind(SceNetInetSockaddr* name, int namelen) {
 
 	// Update socket debug metadata
 	src.host = saddr.in;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(user_id.load());
@@ -2638,8 +2628,6 @@ int DccpSocket::bind(SceNetInetSockaddr* name, int namelen) {
 
 	// Update socket debug metadata
 	src.host = saddr.in;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(user_id.load());
@@ -2737,8 +2725,6 @@ int ConnDgramSocket::bind(SceNetInetSockaddr* name, int namelen) {
 
 	// Update socket debug metadata
 	src.host = saddr.in;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(user_id.load());
@@ -2904,8 +2890,6 @@ int PacketSocket::bind(SceNetInetSockaddr* name, int namelen) {
 
 	// Update socket debug metadata
 	src.host = saddr.in;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(user_id.load());
