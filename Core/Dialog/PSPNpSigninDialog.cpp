@@ -125,19 +125,26 @@ void PSPNpSigninDialog::DrawFormBG() {
 	PPGeDrawRect(0, 0, 480, 272, CalcFadedColor(0xFF3D282C));
 }
 void PSPNpSigninDialog::Transition(SigninStage next, bool forced) {
+	{
+        std::lock_guard<std::mutex> guard(callbackMtx_);
+        ++requestSerial_;              // Invalidates any in-flight async callback
+        hasPendingTransition_ = false; // Drop any queued callback transition
+    }
+
 	lastTime = (u64)(time_now_d() * 1000000.0);
-	transitioning = true;	// Continues animating out and in for transition
-	transitionStage = next; // Will move here half way through the transition
+	transitioning = !forced;	// Continues animating out and in for transition
+	transitionStage = next; 	// Will move here half way through the transition
 	fadeTimer = 0;
-	runOnce = true; // Used for tasks that need to execute in the new stage
-	// Skip animation
+
 	if (forced) {
-		transitioning = false;
-		stage = next;
-	}
+        stage = next;
+        runOnce = true;
+    } else {
+        runOnce = false; // Set to true when fade-out reaches `stage = transitionStage`
+    }
 	// Safety Disconnect
-	if (next == SigninStage::FAIL || next == SigninStage::SHUTDOWN || next == SigninStage::CANCELLED)
-		server->Disconnect();
+	if (server && (next == SigninStage::FAIL || next == SigninStage::SHUTDOWN || next == SigninStage::CANCELLED))
+        server->Disconnect();
 }
 
 int PSPNpSigninDialog::Update(int animSpeed) {
@@ -156,6 +163,24 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 		UpdateFade(animSpeed);
 		StartDraw();
 
+		bool doTransition = false;
+		SigninStage nextStage = SigninStage::INIT;
+		{
+			std::lock_guard<std::mutex> guard(callbackMtx_);
+			if (hasPendingTransition_) {
+				hasPendingTransition_ = false;
+				doTransition = true;
+				nextStage = pendingStage_;
+				if (!pendingMessage_.empty()) {
+					failMessage = pendingMessage_;
+					pendingMessage_.clear();
+				}
+			}
+		}
+		if (doTransition) {
+			Transition(nextStage);
+		}
+		
 		// Transition between scenes
 		if (transitioning) {
 			if (stage != transitionStage) {
@@ -167,8 +192,8 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 				else {
 					fadeValue = 0;
 					fadeTimer = 0;
-					// Transition to new stage
 					stage = transitionStage;
+					runOnce = true;
 				}
 			}
 			else {
@@ -226,7 +251,15 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 							break;
 						}
 					}
-					int ret = server->SendResetToken(tmp.npid.c_str(), tmp.email.c_str(), net::NpCallback{ [this](net::NpResponse resp) {
+					u64 serial;
+					{
+						std::lock_guard<std::mutex> guard(callbackMtx_);
+						serial = requestSerial_;
+					}
+					int ret = server->SendResetToken(tmp.npid.c_str(), tmp.email.c_str(), net::NpCallback{ [this, serial](net::NpResponse resp) {
+						std::lock_guard<std::mutex> guard(callbackMtx_);
+						if (serial != requestSerial_)
+							return; // Cancelled or transitioned away; ignore stale reply
 						if ((ErrorType)resp.error != ErrorType::NoError) {
 							switch ((ErrorType)resp.error) {
 							case ErrorType::Blocked:
@@ -252,10 +285,12 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 								failMessage = "Unknown error sending the token. (" + std::to_string(resp.error) + ")";
 								break;
 							}
-							Transition(SigninStage::FAIL);
+            				pendingStage_ = SigninStage::FAIL;
 						} else {
-							Transition(SigninStage::PASSWORD_TOKEN_FORM);
+							NOTICE_LOG(Log::sceNet, " - Password Token Received");
+            				pendingStage_ = SigninStage::PASSWORD_TOKEN_FORM;
 						}
+						hasPendingTransition_ = true;
 					},
 					10});
 					break;
@@ -295,7 +330,16 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 							break;
 						}
 					}
-					int ret = server->ResetPassword(tmp.npid.c_str(), tmp.token.c_str(), tmp.password.c_str(), net::NpCallback{ [this](net::NpResponse resp) {
+					u64 serial;
+					{
+						std::lock_guard<std::mutex> guard(callbackMtx_);
+						serial = requestSerial_;
+					}
+					// FIXME: Reset Password doesn't really work
+					int ret = server->ResetPassword(tmp.npid.c_str(), tmp.token.c_str(), tmp.password.c_str(), net::NpCallback{ [this, serial](net::NpResponse resp) {
+						std::lock_guard<std::mutex> guard(callbackMtx_);
+						if (serial != requestSerial_)
+							return; // Cancelled or transitioned away; ignore stale reply
 						if ((ErrorType)resp.error != ErrorType::NoError) {
 							switch ((ErrorType)resp.error) {
 							case ErrorType::Invalid:
@@ -317,10 +361,12 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 								failMessage = "Failed to reset the password. (" + std::to_string(resp.error) + ")";
 								break;
 							}
-							Transition(SigninStage::FAIL);
+            				pendingStage_ = SigninStage::FAIL;
 						} else {
-							Transition(SigninStage::LOGIN_FORM);
+							NOTICE_LOG(Log::sceNet, " - Password Reset Successful");
+							pendingStage_ = SigninStage::LOGIN_FORM;
 						}
+						hasPendingTransition_ = true;
 					}, 10});
 				}
 			}
@@ -361,7 +407,15 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 							break;
 						}
 					}
-					int ret = server->CreateAccount(tmp.npid.c_str(), tmp.password.c_str(), tmp.online_name.c_str(), tmp.avatar_url.c_str(), tmp.email.c_str(), net::NpCallback{ [this](net::NpResponse resp) {
+					u64 serial;
+					{
+						std::lock_guard<std::mutex> guard(callbackMtx_);
+						serial = requestSerial_;
+					}
+					int ret = server->CreateAccount(tmp.npid.c_str(), tmp.password.c_str(), tmp.online_name.c_str(), tmp.avatar_url.c_str(), tmp.email.c_str(), net::NpCallback{ [this, serial](net::NpResponse resp) {
+						std::lock_guard<std::mutex> guard(callbackMtx_);
+						if (serial != requestSerial_)
+							return; // Cancelled or transitioned away; ignore stale reply
 						if ((ErrorType)resp.error != ErrorType::NoError) {
 							switch ((ErrorType)resp.error) {
 							case ErrorType::CreationExistingUsername:
@@ -380,13 +434,18 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 								failMessage = "Could not Create Account. (" + std::to_string(resp.error) + ")";
 								break;
 							}
-							Transition(SigninStage::FAIL);
+            				pendingStage_ = SigninStage::FAIL;
 						} else {
 							// The account exists now, but this connection is not signed in to it.
 							// Close it; signing in opens a new one.
+							NOTICE_LOG(Log::sceNet, " - Account Created Successfuly");
 							server->Disconnect();
-							Transition(SigninStage::LOGIN_FORM);
+							pendingMessage_ = "Account created! Check your email for your token, then sign in.";
+							noticeNextStage_ = SigninStage::LOGIN_FORM;
+							pendingStage_ = SigninStage::NOTICE;
+							hasPendingTransition_ = true;
 						}
+						hasPendingTransition_ = true;
 					}, 10});
 				}
 			}
@@ -452,7 +511,15 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 						}
 					}
 					std::string* creds = NpGetLogin();
-					server->Login(creds[0].c_str(), creds[2].c_str(), creds[1].c_str(), net::NpCallback{ [this](net::NpResponse resp) {
+					u64 serial;
+					{
+						std::lock_guard<std::mutex> guard(callbackMtx_);
+						serial = requestSerial_;
+					}
+					server->Login(creds[0].c_str(), creds[2].c_str(), creds[1].c_str(), net::NpCallback{ [this, serial](net::NpResponse resp) {
+						std::lock_guard<std::mutex> guard(callbackMtx_);
+						if (serial != requestSerial_)
+							return; // Cancelled or transitioned away; ignore stale reply
 						if ((ErrorType)resp.error != ErrorType::NoError) {
 							switch ((ErrorType)resp.error) {
 							case ErrorType::LoginError:
@@ -474,17 +541,33 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 								failMessage = "Unable to Log In (" + std::to_string(resp.error) + ")";
 							}
 							g_Config.sInfraToken = ""; // Reset the Token to force re-entry
-							Transition(SigninStage::FAIL);
+							pendingStage_ = SigninStage::FAIL;
 						} else {
 							NOTICE_LOG(Log::sceNet, " - Login Successful");
-							Transition(SigninStage::SUCCESS);
+							pendingStage_ = SigninStage::SUCCESS;
 						}
+						hasPendingTransition_ = true;
 					}, 10});
 				}
 			}
 			if (now - lastTime > NP_RUNNING_DELAY_US * 10 && !transitioning) {
 				failMessage = "Could not Login. (Request Timeout)";
 				Transition(SigninStage::FAIL);
+			}
+			break;
+		case SigninStage::NOTICE:
+			if (runOnce) {
+				runOnce = false;
+				InitForms();
+			}
+			PPGeDrawRect(0, 0, 480, 272, CalcFadedColor(0xC0C8B2AC));
+			DrawBanner();
+			DrawLogo();
+			DisplayMessage2(di->T("Notice", failMessage)); // or noticeMessage_
+			DisplayButtons(DS_BUTTON_OK, di->T("Confirm"));
+			if (IsButtonPressed(okButtonFlag)) {
+				Transition(noticeNextStage_);
+				break;
 			}
 			break;
 		case SigninStage::SUCCESS:
@@ -530,9 +613,10 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 	}
 
 	if (ReadStatus() == SCE_UTILITY_STATUS_FINISHED || pendingStatus == SCE_UTILITY_STATUS_FINISHED) {
-		npSigninState = NP_SIGNIN_STATUS_SUCCESS;
+		npSigninState = request.npSigninStatus;
 		__RtcTimeOfDay(&npSigninTimestamp);
-		request.npSigninStatus = npSigninState;
+		if (npSigninState == NP_SIGNIN_STATUS_SUCCESS)
+			request.npSigninStatus = npSigninState;
 	}
 	return 0;
 }

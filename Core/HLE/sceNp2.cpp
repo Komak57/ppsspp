@@ -1811,6 +1811,8 @@ static int sceNpMatching2SignalingGetLocalNetInfo(u32 netInfoPtr)
 	pspNetInfo->UPnPStatus = netInfo.upnpStatus.load();// (g_PortManager.GetInitState() == UPNP_INITSTATE_DONE ? SCE_NP_SIGNALING_NETINFO_UPNP_STATUS_VALID : SCE_NP_SIGNALING_NETINFO_UPNP_STATUS_INVALID);
 	pspNetInfo->portStatus = netInfo.npportStatus.load();
 	// Not actually set in the official firmware
+	if (netInfo.localAddr == INADDR_ANY)
+		WARN_LOG(Log::sceNet, "null-ip detected");
 	pspNetInfo->localAddr = netInfo.localAddr.load();
 
 	INFO_LOG(Log::sceNp2, "NetInfo.size =       %i", pspNetInfo->size);

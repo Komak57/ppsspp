@@ -41,6 +41,7 @@ enum class SigninStage {
 	REGISTRATION_REQUEST,
 	CONNECT_REQUEST,// "Signing in... Please wait"
 	AUTH_REQUEST,   // talk to RPCNAuthAgent/PSNAuthAgent
+	NOTICE,
 	SUCCESS,        // finished, result OK
 	FAIL,           // failed, show error + retry option
 	CANCELLED,      // user pressed cancel
@@ -137,17 +138,21 @@ private:
 	void UpdatePasswordRecoveryTokenForm(int animSpeed);
 	void UpdateRegistrationForm(int animSpeed);
 	void UpdateRegistrationInfoForm(int animSpeed);
-
+	
+	std::mutex callbackMtx_;
 	SceUtilityNpSigninParam request = {};
 	u32 requestAddr = 0;
-	//int npSigninResult = -1;
+	u64 requestSerial_ = 0;
 
 	u64 startTime = 0;
 	u64 lastTime = 0;
 	bool transitioning = false;
 	SigninStage stage = SigninStage::INIT;
 	SigninStage transitionStage = SigninStage::INIT;
-	//SigninSelected selected = SigninSelected::SIGNIN;
+	bool hasPendingTransition_ = false;
+	SigninStage pendingStage_ = SigninStage::INIT;
+	std::string pendingMessage_;
+	SigninStage noticeNextStage_ = SigninStage::INIT;
 
 	std::unique_ptr<net::NPAuthAgent> server;
 };

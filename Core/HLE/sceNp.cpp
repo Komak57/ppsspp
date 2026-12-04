@@ -138,8 +138,12 @@ bool NpAuthProcessEvents() {
 	const double now = time_now_d();
 	for (auto &[requestId, req] : npAuthRequests) {
 		if (req.state != NPAUTH_REQUEST_DONE && now >= req.deadline) {
-			WARN_LOG(Log::sceNet, "NpAuth request %d: no ticket from the server, using a local one", requestId);
-			finishNpAuthRequest(requestId, req, net::PSNAuthAgent::BuildTicket(req.info));
+			WARN_LOG(Log::sceNet, "NpAuth request %d: no ticket from the server, aborting", requestId);
+			req.state = NPAUTH_REQUEST_ABORTED;
+			std::vector<u8> out(512, 0);
+			finishNpAuthRequest(requestId, req, out);
+
+			return hleLogError(Log::sceNet, requestId, "Invalid Handle");
 		}
 	}
 
@@ -153,10 +157,10 @@ bool NpAuthProcessEvents() {
 	auto& argAddr = args.data[2];
 	npAuthEvents.pop_front();
 
-	int handlerID = id - 1;
+	int handlerID = id;
 	for (std::map<int, NpAuthHandler>::iterator it = npAuthHandlers.begin(); it != npAuthHandlers.end(); ++it) {
 		if (it->first == handlerID) {
-			DEBUG_LOG(Log::sceNet, "NpAuthCallback [HandlerID=%i][RequestID=%d][Result=%d][ArgsPtr=%08x]", it->first, id, result, it->second.argument);
+			WARN_LOG(Log::sceNet, "NpAuthCallback [HandlerID=%i][RequestID=%d][Result=%d][ArgsPtr=%08x]", it->first, id, result, it->second.argument);
 			// TODO: Update result / args.data[1] with the actual ticket length (or error code?)
 			hleEnqueueCall(it->second.entryPoint, 3, args.data);
 		}
@@ -402,6 +406,94 @@ int sceNpAuthGetMemoryStat(u32 memStatAddr)
 	return hleLogWarning(Log::sceNet, 0);
 }
 
+// Finds the given Request ID
+// Uses 0 requestPtr to find the next available request slot?
+// Returns the Request Slot
+int npAuthFindRequestSlot(int requestId, u32 requestPtr) {
+	for (std::map<int, NpAuthHandler>::iterator it = npAuthHandlers.begin(); it != npAuthHandlers.end(); it++) {
+		if (it->second.entryPoint == requestPtr) {
+			return it->first;
+		}
+	}
+	return SCP_NP_AUTH_ERROR_INVALID_HANDLE;
+}
+
+// Create Request (0x50) with onlineId (len <= 0x18) at offset 2
+// Throw SCE_NP_AUTH_ERROR_INVALID_SERVICE_ID when onlineId is too long
+// Throw SCE_NP_AUTH_ERROR_ENOMEM when 0x50 cannot be allocated
+// Throw SCP_NP_AUTH_ERROR_INVALID_HANDLE when we can't find the next Request slot
+// Outputs the slot in outHandle u32 at offset 0
+// Returns Request Slot # (requestId)
+int npAuthCreateRequest(SceNpAuthRequestParameter* params) {
+	u32 lastUsedSlot = 1;
+	// Allocate new Request 0x50
+	// Set Request.type
+	// Find next unused Request Slot that != 0x10?
+	u32 reqSlot = 0;
+	u32 lastSlot = -1;
+	u32 tgt = 1;
+	do {
+		u32 slot = npAuthFindRequestSlot(reqSlot, 0);
+		tgt = 1;
+		if (reqSlot != 0x10)
+			tgt = reqSlot + 1;
+		lastSlot = reqSlot;
+		if (slot == 0) goto LAB_00000dbc;
+	} while (tgt != lastUsedSlot);
+	reqSlot = SCP_NP_AUTH_ERROR_INVALID_HANDLE;
+	lastSlot = lastUsedSlot;
+LAB_00000dbc:
+	lastUsedSlot = lastSlot;
+	// TODO: Finished implementation
+	
+	return reqSlot;
+}
+
+// Populates the Request Parameters
+// Returns 0 on success
+// Patapon 3 will only Abort & Destroy AuthRequest if the ID is larger than 0. Is 0 a valid request id?
+int npAuthGetTicketHandle(NpAuthHandler* outHandler, SceNpAuthRequestParameter* params) {
+	// Finds the Request Slot
+	memset(&outHandler, 0, sizeof(NpAuthHandler));
+	u32 reqSlot = npAuthFindRequestSlot(0, 0);
+	if (reqSlot < 0)
+		return hleLogError(Log::sceNet, reqSlot, "No free handles");
+
+	outHandler->entryPoint = params->ticketCbAddr;
+	outHandler->argument = params->cbArgAddr;
+
+	for (std::map<int, NpAuthHandler>::iterator it = npAuthHandlers.begin(); it != npAuthHandlers.end(); it++) {
+		if (it->second.entryPoint == outHandler->entryPoint) {
+			u32 retval = it->first;
+
+			if (Memory::IsValidAddress(outHandler->entryPoint)) {
+				npAuthHandlers[retval] = *outHandler;
+				WARN_LOG(Log::sceNet, "%s - Added handler(%08x, %08x) : %d", __FUNCTION__, outHandler->entryPoint, outHandler->argument, retval);
+			}
+			else {
+				ERROR_LOG(Log::sceNet, "%s - Same handler(%08x, %08x) already exists", __FUNCTION__, outHandler->entryPoint, outHandler->argument);
+			}
+			return it->first;
+		}
+	}
+	return SCE_NP_AUTH_ERROR_EINVAL;
+}
+
+// Allocate or Creates Request, and returns the slot number and handle
+int sceNpAuth_CE85B3B8(u32 outHandlePtr) {
+	if (!npAuthInited)
+		return hleLogError(Log::sceNet, SCE_NP_AUTH_ERROR_NOT_INITIALIZED, "NpAuth not Initialized");
+
+	return 0; // FIXME: Only called internally by sceNpAuthCreateStartRequest, so I didn't implement correct handling
+}
+
+// Finds the Request at reqSlot and sets parameters
+int sceNpAuth_B714FBDD(u32 requestId, u32 param_2, u32 param_3) {
+	if (!npAuthInited)
+		return hleLogError(Log::sceNet, SCE_NP_AUTH_ERROR_NOT_INITIALIZED, "NpAuth not Initialized");
+
+	return 0; // FIXME: Only called internally by sceNpAuthCreateStartRequest, so I didn't implement correct handling
+}
 /* 
 "Authenticating matching server usage license" on Patapon 3. Could be waiting for a state change for eternity? probably need to trigger a callback handler?
 TODO: Login to "https://auth.np.ac.playstation.net/nav/auth" based on https://www.psdevwiki.com/ps3/Online_Connections
@@ -415,10 +507,20 @@ param seems to be a struct where offset:
 return value >= 0 and <0 seems to be stored at a different location by the game (valid result vs error code?)
 */
 int sceNpAuthCreateStartRequest(u32 paramAddr) {
+	int v = sceKernelCheckThreadStack();
+	if (0xfef >= v)
+		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
+
 	SceNpAuthRequestParameter params = {};
-	if (!ReadVariableSizedStruct(paramAddr, &params)) {
-		return hleLogError(Log::sceNet, SCE_NP_AUTH_ERROR_INVALID_ARGUMENT, "invalid arg");
-	}
+	// OFW checks not-null and first value not 0x24
+	if (!ReadVariableSizedStruct(paramAddr, &params))
+		return hleLogError(Log::sceNet, SCE_NP_AUTH_ERROR_EINVAL, "invalid arg");
+
+	if (!npAuthInited)
+		return hleLogError(Log::sceNet, SCE_NP_AUTH_ERROR_NOT_INITIALIZED, "NpAuth not Initialized");
+
+	if (!npAuthServer || !npAuthServer->IsConnected())
+		return hleLogError(Log::sceNet, SCE_NP_AUTH_ERROR_NOT_INITIALIZED, "NpAuth not Connected");
 
 	npServiceId = Memory::GetCharPointer(params.serviceIdAddr);
 
@@ -428,101 +530,98 @@ int sceNpAuthCreateStartRequest(u32 paramAddr) {
 	INFO_LOG(Log::sceNet, "%s - Consumed Count: %d", __FUNCTION__, params.consumedCount);
 	INFO_LOG(Log::sceNet, "%s - Cookie (size = %d): %s", __FUNCTION__, params.cookieSize, Memory::GetCharPointer(params.cookieAddr));
 
-	u32 retval = 0;
-	if (params.size >= 32 && params.ticketCbAddr != 0) {
-		bool foundHandler = false;
+	
+	if (params.size != 0x24 || params.ticketCbAddr == 0)
+		return hleLogError(Log::sceNet, SCE_NP_AUTH_ERROR_EINVAL, "invalid request");
 
-		struct NpAuthHandler handler;
-		memset(&handler, 0, sizeof(handler));
 
-		while (npAuthHandlers.find(retval) != npAuthHandlers.end())
-			++retval;
+	struct NpAuthHandler handler;
+	memset(&handler, 0, sizeof(handler));
 
-		handler.entryPoint = params.ticketCbAddr;
-		handler.argument = params.cbArgAddr;
+	u32 nextReqId = 0;
 
-		for (std::map<int, NpAuthHandler>::iterator it = npAuthHandlers.begin(); it != npAuthHandlers.end(); it++) {
-			if (it->second.entryPoint == handler.entryPoint) {
-				foundHandler = true;
-				retval = it->first;
-				break;
-			}
-		}
+	handler.entryPoint = params.ticketCbAddr;
+	handler.argument = params.cbArgAddr;
 
-		if (!foundHandler && Memory::IsValidAddress(handler.entryPoint)) {
-			npAuthHandlers[retval] = handler;
-			WARN_LOG(Log::sceNet, "%s - Added handler(%08x, %08x) : %d", __FUNCTION__, handler.entryPoint, handler.argument, retval);
-		}
-		else {
-			ERROR_LOG(Log::sceNet, "%s - Same handler(%08x, %08x) already exists", __FUNCTION__, handler.entryPoint, handler.argument);
-		}
-		// Patapon 3 will only Abort & Destroy AuthRequest if the ID is larger than 0. Is 0 a valid request id?
-		retval++;
-
-		// The callback gets (request id, ticket size or error, cbArg) once the ticket is in.
-		const int requestId = (int)retval;
-
-		net::NpTicketRequest info;
-		info.serviceId = npServiceId;
-		if (params.cookieSize > 0 && Memory::IsValidRange(params.cookieAddr, params.cookieSize)) {
-			const u8 *cookiePtr = Memory::GetPointerUnchecked(params.cookieAddr);
-			info.cookie.assign(cookiePtr, cookiePtr + params.cookieSize);
-		}
-		info.onlineId = g_Config.sInfraNpId;
-		memcpy(info.countryCode, npCountryCode, sizeof(info.countryCode));
-		memcpy(info.regionCode, npRegionCode, sizeof(info.regionCode));
-		PSPTimeval tv; //npSigninTimestamp
-		__RtcTimeOfDay(&tv);
-		info.issuedMs = 1000ULL*tv.tv_sec + tv.tv_usec/1000ULL; // in milliseconds, since 1900?
-		if (npParentalControl == PARENTAL_CONTROL_ENABLED) {
-			info.status |= STATUS_ACCOUNT_PARENTAL_CONTROL_ENABLED;
-		}
-		info.status |= (npUserAge & 0x7F) << 24;
-
-		u64 serial;
-		{
-			std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
-			serial = npAuthNextSerial++;
-			NpAuthRequest &req = npAuthRequests[requestId];
-			req = NpAuthRequest();
-			req.serial = serial;
-			req.cbArgAddr = (params.size >= 36) ? params.cbArgAddr : 0;
-			req.deadline = time_now_d() + NPAUTH_SERVER_TIMEOUT;
-			req.info = info;
-		}
-
-		// The agent supplies the ticket: RPCN's comes from the server, signed, so the game's own
-		// server can tell who vouches for this user; the PSN agent makes one up. npAuthEvtMtx must
-		// not be held here: an RPCN reply takes it on the agent's read thread while holding the
-		// agent's own lock.
-		bool requested = false;
-		if (npAuthServer && (npAuthServer->GetAuthType() != net::NPAgentType::RPCN || npAuthServer->IsConnected())) {
-			requested = npAuthServer->RequestTicket(info, [requestId, serial](int error, std::vector<u8> ticket) {
-				std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
-				auto it = npAuthRequests.find(requestId);
-				if (it == npAuthRequests.end() || it->second.serial != serial || it->second.state == NPAUTH_REQUEST_DONE) {
-					return;
-				}
-				if (error != 0 || ticket.empty()) {
-					ERROR_LOG(Log::sceNet, "NpAuth request %d: the server refused the ticket (error %d)", requestId, error);
-					// NpAuthProcessEvents picks it up from here.
-					it->second.deadline = 0.0;
-					return;
-				}
-				finishNpAuthRequest(requestId, it->second, std::move(ticket));
-			});
-		}
-		if (!requested) {
-			std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
-			auto it = npAuthRequests.find(requestId);
-			if (it != npAuthRequests.end() && it->second.serial == serial && it->second.state != NPAUTH_REQUEST_DONE) {
-				finishNpAuthRequest(requestId, it->second, net::PSNAuthAgent::BuildTicket(info));
-			}
+	// Check for existing handler
+	for (std::map<int, NpAuthHandler>::iterator it = npAuthHandlers.begin(); it != npAuthHandlers.end(); it++) {
+		if (it->second.entryPoint == handler.entryPoint) {
+			nextReqId = it->first;
+			break;
 		}
 	}
+	++nextReqId; // Set as next handler
+
+	// Patapon 3 will only Abort & Destroy AuthRequest if the ID is larger than 0. Is 0 a valid request id?
+	// retval++;
+
+	// The callback gets (request id, ticket size or error, cbArg) once the ticket is in.
+	const int requestId = (int)nextReqId;
+	npAuthHandlers[requestId] = handler;
+
+	net::NpTicketRequest info;
+	info.serviceId = npServiceId;
+	if (params.cookieSize > 0 && Memory::IsValidRange(params.cookieAddr, params.cookieSize)) {
+		const u8 *cookiePtr = Memory::GetPointerUnchecked(params.cookieAddr);
+		info.cookie.assign(cookiePtr, cookiePtr + params.cookieSize);
+	}
+	info.onlineId = g_Config.sInfraNpId;
+	memcpy(info.countryCode, npCountryCode, sizeof(info.countryCode));
+	memcpy(info.regionCode, npRegionCode, sizeof(info.regionCode));
+	PSPTimeval tv; //npSigninTimestamp
+	__RtcTimeOfDay(&tv);
+	info.issuedMs = 1000ULL*tv.tv_sec + tv.tv_usec/1000ULL; // in milliseconds, since 1900?
+	if (npParentalControl == PARENTAL_CONTROL_ENABLED) {
+		info.status |= STATUS_ACCOUNT_PARENTAL_CONTROL_ENABLED;
+	}
+	info.status |= (npUserAge & 0x7F) << 24;
+
+	u64 serial;
+	{
+		std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
+		serial = npAuthNextSerial++;
+		NpAuthRequest &req = npAuthRequests[requestId];
+		req = NpAuthRequest();
+		req.serial = serial;
+		req.cbArgAddr = (params.size >= 36) ? params.cbArgAddr : 0;
+		req.deadline = time_now_d() + NPAUTH_SERVER_TIMEOUT;
+		req.info = info;
+	}
+
+	WARN_LOG(Log::sceNet, "%s - Added handler(%08x, %08x) : %d", __FUNCTION__, handler.entryPoint, handler.argument, requestId);
+	if (!Memory::IsValidAddress(handler.entryPoint)) {
+		std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
+		auto it = npAuthRequests.find(requestId);
+		if (it != npAuthRequests.end()) {
+			it->second.state = NPAUTH_REQUEST_ABORTED;
+			std::vector<u8> out(512, 0);
+			finishNpAuthRequest(requestId, it->second, out);
+		}
+		return hleLogError(Log::sceNet, requestId, "Invalid Handle");
+		// ERROR_LOG(Log::sceNet, "%s - Same handler(%08x, %08x) already exists", __FUNCTION__, handler.entryPoint, handler.argument);
+	}
+
+	// The agent supplies the ticket: RPCN's comes from the server, signed, so the game's own
+	// server can tell who vouches for this user; the PSN agent makes one up. npAuthEvtMtx must
+	// not be held here: an RPCN reply takes it on the agent's read thread while holding the
+	// agent's own lock.
+	npAuthServer->RequestTicket(info, [requestId, serial](int error, std::vector<u8> ticket) {
+		std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
+		auto it = npAuthRequests.find(requestId);
+		if (it == npAuthRequests.end() || it->second.serial != serial || it->second.state == NPAUTH_REQUEST_DONE) {
+			return;
+		}
+		if (error != 0 || ticket.empty()) {
+			ERROR_LOG(Log::sceNet, "NpAuth request %d: the server refused the ticket (error %d)", requestId, error);
+			// NpAuthProcessEvents picks it up from here.
+			it->second.deadline = 0.0;
+			return;
+		}
+		finishNpAuthRequest(requestId, it->second, std::move(ticket));
+	});
 
 	//hleDelayResult(0, "give time", 500000);
-	return hleLogWarning(Log::sceNet, retval);
+	return hleLogWarning(Log::sceNet, requestId);
 }
 
 // Used within callback of sceNpAuthCreateStartRequest (arg1 = callback's args[0], arg2 = output structPtr?, arg3 = callback's args[1])

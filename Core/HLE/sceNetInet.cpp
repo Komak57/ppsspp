@@ -567,6 +567,15 @@ static u32 sceNetInetInetNtop(int af, u32 srcInAddrPtr, u32 dstBufPtr, u32 bufsi
 		return hleLogDebug(Log::sceNet, 0, "invalid arg?"); // Temporarily commented out in case it's allowed to have partial output
 	}
 
+	if (strcmp(temp, "0.0.0.0") == 0)
+	{
+		if (netInfo.localAddr == INADDR_ANY)
+			WARN_LOG(Log::sceNet, "null-ip detected");
+		u32 localAddr = netInfo.localAddr.load();
+		if (localAddr != INADDR_ANY)
+			inet_ntop(AF_INET, &localAddr, temp, sizeof(temp));
+	}
+
 	size_t copyLen = std::min<size_t>(strlen(temp), bufsize - 1);
 	memcpy((char *)Memory::GetCharPointer(dstBufPtr), temp, copyLen);
 	memset((char *)Memory::GetCharPointer(dstBufPtr) + copyLen, '\0', 1);
