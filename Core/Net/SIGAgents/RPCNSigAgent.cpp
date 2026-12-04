@@ -1203,13 +1203,6 @@ namespace net {
             si->addr = new_addr;
             si->port = new_port;
 
-            // Keep sceNetInet's session table pointing at where the peer is now.
-            if (si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) {
-                if (addr_old.s_addr != new_addr)
-                    UnregisterSessionPeer(addr_old.s_addr);
-                RegisterSessionPeer(si->addr, htons(si->port));
-            }
-
             // If we get here, and it's not a TYPE3, we are communicating, making it a Type 2
             if (si->nat_type < SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2)
                 si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2;
