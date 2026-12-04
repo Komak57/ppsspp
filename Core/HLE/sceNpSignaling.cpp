@@ -152,8 +152,10 @@ int sceNpSignalingInit(int threadStackSize, u32 theadPriority) {
 	if ((!signalingInit) && ((ret = __StartSignalingThread(threadStackSize, theadPriority)) >= 0) && ((ret = __StartSignalingEchoThread(threadStackSize, theadPriority)) >= 0)) {
 		signalingInit = true;
 	}
-	if (!signalingInit || ret < 0)
-		return hleLogError(Log::sceNet, ret, "Unable to initialize");
+	if (!signalingInit || ret < 0) {
+		ERROR_LOG(Log::sceNet, "Unable to initialize");
+		return ret;
+	}
 	return ret;
 }
 
@@ -170,8 +172,10 @@ int sceNpSignalingStop() {
 		__KernelStopThread(signalingEchoThreadId, SCE_KERNEL_ERROR_THREAD_TERMINATED, "thread terminated");
 		// TODO: retire packets
 	}
-	if (ret < 0)
-		return hleLogError(Log::sceNet, ret, "Error stopping Signaling Threads");
+	if (ret < 0) {
+		ERROR_LOG(Log::sceNet, "Error stopping Signaling Threads");
+		return ret;
+	}
 	return hleLogWarning(Log::sceNet, ret);
 }
 
@@ -190,8 +194,10 @@ int sceNpSignalingTerm() {
 		}
 	}
 	signalingInit = false;
-	if (ret < 0)
-		return hleLogError(Log::sceNet, ret, "Error terminating Signagling Threads");
+	if (ret < 0) {
+		ERROR_LOG(Log::sceNet, "Error terminating Signagling Threads");
+		return ret;
+	}
 	return hleLogWarning(Log::sceNet, ret);
 }
 
