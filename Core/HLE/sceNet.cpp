@@ -1139,12 +1139,12 @@ int __CreateCalloutThread(int priority, int stackSize) {
 	}
 	// Rollback
 	if (SceNetCalloutThreadID > 0) {
-		sceKernelTerminateThread(SceNetCalloutThreadID);
-		sceKernelDeleteThread(SceNetCalloutThreadID);
+		hleCall(ThreadManForUser, int, sceKernelTerminateThread, SceNetCalloutThreadID);
+		hleCall(ThreadManForUser, int, sceKernelDeleteThread, SceNetCalloutThreadID);
 	}
 	SceNetCalloutThreadID = -1;
 	if (SceNetCalloutEventFlagID > 0)
-		sceKernelDeleteEventFlag(SceNetCalloutEventFlagID);
+		hleCall(ThreadManForUser, int, sceKernelDeleteEventFlag, SceNetCalloutEventFlagID);
 	SceNetCalloutEventFlagID = -1;
 	return ret;
 }
@@ -1172,12 +1172,12 @@ int __CreateNetintrThread(int priority, int stackSize) {
 	}
 	// Rollback
 	if (SceNetNetintrThreadID > 0) {
-		sceKernelTerminateThread(SceNetNetintrThreadID);
-		sceKernelDeleteThread(SceNetNetintrThreadID);
+		hleCall(ThreadManForUser, int, sceKernelTerminateThread, SceNetNetintrThreadID);
+		hleCall(ThreadManForUser, int, sceKernelDeleteThread, SceNetNetintrThreadID);
 	}
 	SceNetNetintrThreadID = -1;
 	if (SceNetNetintrEventFlagID > 0)
-		sceKernelDeleteEventFlag(SceNetNetintrEventFlagID);
+		hleCall(ThreadManForUser, int, sceKernelDeleteEventFlag, SceNetNetintrEventFlagID);
 	SceNetNetintrEventFlagID = -1;
 	return ret;
 }
