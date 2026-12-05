@@ -380,7 +380,6 @@ struct InetSocket {
 	virtual bool is_broadcast_enabled() const;
 
 	virtual int bind(SceNetInetSockaddr* name, int namelen);
-	virtual int closesocket();
 	virtual int shutdown(int how);
 
 	virtual int send(const char* buf, int len, int flags);

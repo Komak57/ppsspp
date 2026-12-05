@@ -60,9 +60,11 @@ namespace net {
         UPNP_SUBSET_SOCK->shutdown(SHUT_RDWR);
         // g_socketManager.Close(UPNP_SUBSET_SOCK);
         if (sigWakeEvent >= 0) {
-            sceKernelDeleteEventFlag(sigWakeEvent);
+            hleCall(ThreadManForUser, int, sceKernelDeleteEventFlag, sigWakeEvent);
             sigWakeEvent = -1;
         }
+        qpackets.clear();
+        sig_peers.clear();
     }
     
     RPCNSigAgent::RPCNSigAgent() {
@@ -185,7 +187,7 @@ namespace net {
         // Lazily create the wake event flag on this (kernel) thread. Only the Main thread waits
         // on it; the Echo thread signals it. Bit 0 = "work pending".
         if (sigWakeEvent < 0)
-            sigWakeEvent = sceKernelCreateEventFlag("SceNpSignalingWake", 0, 0, 0);
+            sigWakeEvent = hleCall(ThreadManForUser, int, sceKernelCreateEventFlag, "SceNpSignalingWake", 0, 0, 0);
 
 	    HandleP2PPacket();
 
@@ -364,14 +366,14 @@ namespace net {
             sign_msg_cv.notify_all();
             // Wake the Main thread immediately (replaces the fragile resume-from-delay hack).
             if (sigWakeEvent >= 0)
-                sceKernelSetEventFlag(sigWakeEvent, 1);
+                hleCall(ThreadManForUser, int, sceKernelSetEventFlag, sigWakeEvent, 1);
         }
 
         // Also wake Main when a queued retransmit is due (it otherwise blocks until a packet
         // arrives). Safe without a lock: HLE threads run cooperatively - neither this nor the
         // Main thread is preempted between here and the next sceKernel* yield.
         if (sigWakeEvent >= 0 && !qpackets.empty() && qpackets.begin()->first <= std::chrono::steady_clock::now())
-            sceKernelSetEventFlag(sigWakeEvent, 1);
+            hleCall(ThreadManForUser, int, sceKernelSetEventFlag, sigWakeEvent, 1);
 
         // Poll fast while any peer is still handshaking so CONNECT/ACK/CONFIRM are picked up
         // within ~1ms (LAN RTT is ~200us); relax to a lazy cadence once every peer is established.
@@ -535,16 +537,6 @@ namespace net {
             }
         }
 
-        // RPCN only records a ping for a user who is signed in, and it hands that address to
-        // other players when we enter a room. A ping sent between sessions is thrown away, and
-        // its pong pushes the next one back 5s, by which time the game may already be in a room.
-        // So: no pings while signed out, and one straight away when the matching agent signs in.
-        const bool matching_signed_in = npServer && npServer->IsLoggedIn();
-        const bool signed_in = matching_signed_in || (npAuthServer && npAuthServer->IsLoggedIn());
-        if (!signed_in || (matching_signed_in && !matching_signed_in_))
-            last_pong_time_ipv4 = {};
-        matching_signed_in_ = matching_signed_in;
-
         const std::chrono::nanoseconds time_since_last_ipv4_ping = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_ping_time_ipv4);
         const std::chrono::nanoseconds time_since_last_ipv4_pong = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_pong_time_ipv4);
         auto forge_ping_packet = [&]() -> std::vector<u8>
@@ -566,10 +558,8 @@ namespace net {
             // Counts as an attempt either way, so a ping held back below is retried in 500ms.
             last_ping_time_ipv4 = std::chrono::steady_clock::now();
 
-            // Sent without a signed-in user or a local address it registers nothing useful.
-            if (!signed_in) {
-                VERBOSE_LOG(Log::Signaling, "Holding the RPCN ping: not signed in");
-            } else if (user_id.load() == 0 || netInfo.localAddr.load() == 0 || !STUN_addr || !STUN_addr->ai_addr) {
+            // NEVER send 0.0.0.0 as your localAddr
+            if (netInfo.localAddr == INADDR_ANY) {
                 WARN_LOG(Log::Signaling, "Holding the RPCN ping: user id %lld, local address %s, server %s",
                     (long long)user_id.load(), ip2str(netInfo.localAddr.load()).c_str(), STUN_addr ? "resolved" : "unresolved");
             } else {

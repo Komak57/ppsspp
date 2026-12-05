@@ -230,7 +230,8 @@ void SceNpMatching2Thread()
 	//     *timeout = 0; // infinite wait
 
 	PSPPointer<u32> result_bits = PSPPointer<u32>::Create(npMatching2Result);
-	int ret = sceKernelWaitEventFlag(npMatching2EventID, 0xffffffff, PspEventFlagWaitTypes::PSP_EVENT_WAITANY, result_bits.ptr, ((*timeout == 0)? 0 : timeout.ptr) /* Infinite, or Timeout */);
+	int ret = hleCall(ThreadManForUser, int, sceKernelWaitEventFlag, npMatching2EventID, 0xffffffff, PspEventFlagWaitTypes::PSP_EVENT_WAITANY, result_bits.ptr, ((*timeout == 0)? 0 : timeout.ptr) /* Infinite, or Timeout */);
+	// int ret = sceKernelWaitEventFlag(npMatching2EventID, 0xffffffff, PspEventFlagWaitTypes::PSP_EVENT_WAITANY, result_bits.ptr, ((*timeout == 0)? 0 : timeout.ptr) /* Infinite, or Timeout */);
 	if ((ret != SCE_KERNEL_ERROR_WAIT_TIMEOUT & ret >> 0x1f) != 0)
 		return;
 
@@ -603,7 +604,7 @@ int StartNpMatching2Thread(int threadStackSize, int threadPriority) {
 		return hleLogError(Log::sceNp2, SCE_KERNEL_ERROR_ILLEGAL_PRIORITY, "invalid init thread priority");
 
 	// Create Event Flag
-	npMatching2EventID = sceKernelCreateEventFlag("SceNpMatching2", 0, 0, 0);
+	npMatching2EventID = hleCall(ThreadManForUser, int, sceKernelCreateEventFlag,"SceNpMatching2", 0, 0, 0);
 	u32 s = sizeof(u32); npMatching2Result = np_memory.Alloc(s);
 
 	int ret = __KernelCreateThread("SceNpMatching2", __KernelGetCurThreadModuleId(), npMatching2ThreadHackAddr, threadPriority, threadStackSize, PSP_THREAD_ATTR_USER, 0, true);
@@ -663,7 +664,7 @@ int NP2Init(int poolSize, int threadStackSize, int threadPriority) {
 
 	// ret = sceKernelQueryMemoryInfo();
 	// vplUid = sceKernelCreateVpl("SceNet", npMatching2MemStat.npMemSize, 0x0, poolSize, 0x0);
-	sceKernelGetCompiledSdkVersion(); // return value ignored here?
+	hleCall(SysMemUserForUser, int, sceKernelGetCompiledSdkVersion); // return value ignored here?
 	// Initializes some memory                                     
     // UNK_088322d0 = 1;
     // UNK_088322b4 = 2;
@@ -692,7 +693,7 @@ static int sceNpMatching2Init(int poolSize, int matchingPriority, int threadStac
 	int threadStack = -1;
 
 	if (0x37ff < threadStackSize) {
-		threadStack = sceKernelCheckThreadStack();
+		threadStack = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 		ret = SCE_NP_ERROR_INVALID_THREAD;
 		if (0xfdf >= threadStack)
 			return hleLogError(Log::sceNp2, ret, "Invalid Thread Stack?");
@@ -762,7 +763,7 @@ static int sceNpMatching2CreateContext(u32 communicationIdPtr, u32 passPhrasePtr
 {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%08x[%s], %08x[%08x], %08x[%hu], %08x) at %08x", __FUNCTION__, communicationIdPtr, safe_string(Memory::GetCharPointer(communicationIdPtr)), passPhrasePtr, Memory::ReadUnchecked_U32(passPhrasePtr), ctxIdPtr, Memory::ReadUnchecked_U16(ctxIdPtr), optionFlags, currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfaf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -821,7 +822,7 @@ static int sceNpMatching2ContextStart(int ctxId)
 {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d) at %08x", __FUNCTION__, ctxId, currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfef >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -861,7 +862,7 @@ static int sceNpMatching2ContextStop(int ctxId)
 {
 	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d) at %08x", __FUNCTION__, ctxId, currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfef >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -897,7 +898,7 @@ static int sceNpMatching2DestroyContext(int ctxId)
 {
 	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d) at %08x", __FUNCTION__, ctxId, currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfef >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -923,7 +924,7 @@ static int sceNpMatching2GetMemoryStat(u32 memStatPtr)
 {
 	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%08x) at %08x", __FUNCTION__, memStatPtr, currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfef >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -950,7 +951,7 @@ static int sceNpMatching2RegisterSignalingCallback(int ctxId, u32 cbFuncPtr, u32
 {
 	ERROR_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x, %08x) at %08x", __FUNCTION__, ctxId, cbFuncPtr, cbArgsPtr, currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfef >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -987,7 +988,7 @@ static int sceNpMatching2GetServerIdListLocal(int ctxId, u32 serverIdsPtr, u32 m
 {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x, %d) at %08x", __FUNCTION__, ctxId, serverIdsPtr, maxServerIds, currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfef >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1032,7 +1033,7 @@ static int sceNpMatching2GetServerIdListLocal(int ctxId, u32 serverIdsPtr, u32 m
 static int sceNpMatching2GetServerInfo(int ctxId, u32 serverIdPtr, u32 optParamPtr, u32 assignedReqIdPtr) {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x[%d], %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, serverIdPtr, Memory::ReadUnchecked_U16(serverIdPtr), optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1094,7 +1095,7 @@ static int sceNpMatching2GetServerInfo(int ctxId, u32 serverIdPtr, u32 optParamP
 static int sceNpMatching2GetWorldInfoList(int ctxId, u32 serverIdPtr, u32 optParamPtr, u32 assignedReqIdPtr) {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x[%d], %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, serverIdPtr, Memory::ReadUnchecked_U16(serverIdPtr), optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1134,7 +1135,7 @@ static int sceNpMatching2SearchRoom(int ctxId, u32 reqParamPtr, u32 optParamPtr,
 {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x, %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1183,7 +1184,7 @@ static int sceNpMatching2CreateJoinRoom(int ctxId, u32 reqParamPtr, u32 optParam
 {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x, %08x, %08x, %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, roomEventCbPtr, roomMessageCbPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1245,7 +1246,7 @@ static int sceNpMatching2JoinRoom(int ctxId, u32 reqParamPtr, u32 optParamPtr, u
 {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x, %08x, %08x, %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, roomEventCbPtr, roomMessageCbPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1296,7 +1297,7 @@ static int sceNpMatching2LeaveRoom(int ctxId, u32 reqParamPtr, u32 optParamPtr, 
 {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x, %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1339,7 +1340,7 @@ static int sceNpMatching2GetRoomDataInternal(int ctxId, u32 reqParamPtr, u32 opt
 {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x, %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1381,7 +1382,7 @@ static int sceNpMatching2GetRoomDataInternal(int ctxId, u32 reqParamPtr, u32 opt
 static int sceNpMatching2GetRoomDataInternalLocal(int ctxId) {
 	ERROR_LOG(Log::sceNp2, "UNIMPLEMENTED %s(%d) at %08x", __FUNCTION__, ctxId, currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfcf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1401,7 +1402,7 @@ static int sceNpMatching2GetRoomDataInternalLocal(int ctxId) {
 static int sceNpMatching2SetRoomDataExternal(int ctxId, u32 reqParamPtr, u32 optParamPtr, u32 assignedReqIdPtr) {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x, %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1442,7 +1443,7 @@ static int sceNpMatching2SetRoomDataInternal(int ctxId, u32 reqParamPtr, u32 opt
 {
 	ERROR_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x, %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1486,7 +1487,7 @@ static int sceNpMatching2SendRoomChatMessage(int ctxId, u32 reqParamPtr, u32 opt
 {
 	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d, %08x, %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1520,7 +1521,7 @@ static int sceNpMatching2SetDefaultRequestOptParam(int ctxId, u32 optParamPtr)
 {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x) at %08x", __FUNCTION__, ctxId, optParamPtr, currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1555,7 +1556,7 @@ static int sceNpMatching2SetUserInfo(int ctxId, u32 reqParamPtr, u32 optParamPtr
 {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x, %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1596,7 +1597,7 @@ static int sceNpMatching2GetUserInfoList(int ctxId, u32 reqParamPtr, u32 optPara
 {
 	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d, %08x, %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1637,7 +1638,7 @@ static int sceNpMatching2AbortRequest(int ctxId, u32 reqId)
 {
 	ERROR_LOG(Log::sceNp2, "UNTESTED %s(%d, %d) at %08x", __FUNCTION__, ctxId, reqId, currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfef >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1788,7 +1789,7 @@ static int sceNpMatching2SignalingGetLocalNetInfo(u32 netInfoPtr)
 {
 	ERROR_LOG(Log::sceNp2, "UNTESTED %s(%08x) at %08x", __FUNCTION__, netInfoPtr, currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfef >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -1838,7 +1839,8 @@ static int sceNpMatching2SignalingGetPeerNetInfo(int ctxId, u32 conn_id, u32 roo
 {
 	SceNpMatching2RoomId room_id = (u64)room_id_lower | ((u64)room_id_upper << 32);
 	ERROR_LOG(Log::sceNp2, "UNTESTED %s(%i, %d, %llu, %d, %08x[%d]) at %08x", __FUNCTION__, ctxId, conn_id, room_id, peer_id, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
-	int v = sceKernelCheckThreadStack();
+	
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 	// ThreadStart
@@ -2042,7 +2044,7 @@ static int sceNpMatching2SignalingGetConnectionInfo(int ctxId, u32 connId, u32 r
 	SceNpMatching2RoomId room_id = (u64)room_id_lower | (u64)room_id_upper >> 32;
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %d, %d, %d, %d, %08x) at %08x", __FUNCTION__, ctxId, connId, room_id, peerMemberId, code, connInfoPtr, currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfef >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -2132,7 +2134,7 @@ static int sceNpMatching2GetRoomDataExternalList(int ctxId, u32 reqParamPtr, u32
 {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x, %08x, %08x[%08x]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -2305,7 +2307,7 @@ static int sceNpMatching2GetRoomMemberIdListLocal(int ctxId, u32 room_id_lower, 
 	SceNpMatching2RoomId room_id = (u64)room_id_lower | (u64)room_id_upper >> 32;
 	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d, %08x, %08x, %08x, %08x) at %08x", __FUNCTION__, ctxId, room_id, sortMethod, memberId, memberIdNum, currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 
@@ -2441,7 +2443,7 @@ static int sceNpMatching2GetRoomMemberDataExternalList(int ctxId, u32 reqParamPt
 {
 	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d, %08x, %08x, %08x[%08x]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
-	int v = sceKernelCheckThreadStack();
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
 

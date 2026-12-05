@@ -343,7 +343,7 @@ void SocketManager::RetransmitSweep() {
 			if (!flags.empty()) flags.pop_back(); // strip trailing '|'
 
 			WARN_LOG(Log::sceNet, "NetworkDemultiplexer: Re-Sending %s from %s:%u|%u to %s:%u|%u",
-				flags.c_str(), inet_ntoa(vpkt.src.virt.addr), ntohs(vpkt.src.virt.port), ntohs(vpkt.src.virt.vport),
+				flags.c_str(), ip2str(vpkt.src.virt.addr).c_str(), ntohs(vpkt.src.virt.port), ntohs(vpkt.src.virt.vport),
 				ip2str(vpkt.dst.virt.addr).c_str(), ntohs(vpkt.dst.virt.port), ntohs(vpkt.dst.virt.vport));
 
 			if (!IsSessionPeer(vpkt.dst.host.sin_addr.s_addr)) {
@@ -413,8 +413,8 @@ bool SocketManager::P2PRecv() {
 	
 	// Extract VPORT_HEADER (first 3 bytes: vport + flags)
 	if (ret < VPORT_HEADER_SIZE) {
-		WARN_LOG(Log::sceNet, "P2PRecv: Packet too small (%d bytes) from %s:%u, ignoring", 
-			ret, inet_ntoa(_from.sin_addr), ntohs(_from.sin_port));
+		ERROR_LOG(Log::sceNet, "P2PRecv: Packet too small (%d bytes) from %s:%u, ignoring", 
+			ret, ip2str(_from.sin_addr).c_str(), ntohs(_from.sin_port));
 		return false; // Packet too small, ignore
 	}
 
@@ -428,8 +428,6 @@ bool SocketManager::P2PRecv() {
 	vpkt.src.host = _from;
 	vpkt.src.host.sin_family = AF_INET;
 	vpkt.header_flags = header.flags;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	vpkt.dst.virt.addr.s_addr = netInfo.localAddr.load();
 	vpkt.dst.virt.port = header.dest;
 	// Fix for RPCN related packets
@@ -466,8 +464,6 @@ bool SocketManager::P2PRecv() {
 		ret, ip2str(vpkt.src.virt.addr).c_str(), ntohs(vpkt.src.virt.port), ntohs(vpkt.src.virt.vport), ntohs(vpkt.dst.virt.port), ntohs(vpkt.dst.virt.vport), FlagsToStr(vpkt.header_flags).c_str(), vpkt.sockType);
 
 	VirtualSockAddr dest{};
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	dest.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (has_vpkt) {
 		// Flip back to game-space: the datagram physically arrived on our real UDP
@@ -486,7 +482,7 @@ bool SocketManager::P2PRecv() {
 bool SocketManager::Close(InetSocket *inetSocket) {
 	_dbg_assert_(inetSocket->state != SocketState::Unused);
 
-	int ret = inetSocket->closesocket();
+	int ret = closesocket(inetSocket->sock);
 	if (ret != 0) {
 		ERROR_LOG(Log::sceNet, "closesocket(%d) failed", inetSocket->sock);
 		return false;
@@ -525,10 +521,7 @@ void SocketManager::CloseAll() {
 		if (sock.state != SocketState::Unused) {
 			if (sock.thread.joinable())
         		sock.thread.join();
-			if (sock.type == PSP_NET_INET_SOCK_CONN_DGRAM)
-				sock.closesocket();
-			else
-				closesocket(sock.sock);
+			closesocket(sock.sock);
 		}
 		sock.state = SocketState::Unused;
 		sock.sock = 0;
@@ -537,7 +530,7 @@ void SocketManager::CloseAll() {
 	// assert and inherits a socket bound under the previous session.
 	if (p2p_sock != INVALID_SOCKET) {
 		::shutdown(p2p_sock, SHUT_RDWR);
-		::close(p2p_sock);
+		closesocket(p2p_sock);
 		p2p_sock = INVALID_SOCKET;
 	}
 }
@@ -940,9 +933,9 @@ int InetSocket::dequeue_stream(char* buf, int len, sockaddr_in* out_addr, bool s
                 peek_pkt.src.virt.port != target_addr.sin_port ||
 				(peek_pkt.src.host.sin_zero[0] != target_addr.sin_zero[0] || peek_pkt.src.host.sin_zero[1] != target_addr.sin_zero[1])) {
                 
-                DEBUG_LOG(Log::sceNet, "dequeue_stream: Source mismatch detected. Halting coalescing. (Expected %s:%u, got %s:%u)",
-                    inet_ntoa(target_addr.sin_addr), ntohs(target_addr.sin_port),
-                    inet_ntoa(peek_pkt.src.virt.addr), ntohs(peek_pkt.src.virt.port));
+                ERROR_LOG(Log::sceNet, "dequeue_stream: Source mismatch detected. Halting coalescing. (Expected %s:%u, got %s:%u)",
+                    ip2str(target_addr.sin_addr).c_str(), ntohs(target_addr.sin_port),
+                    ip2str(peek_pkt.src.virt.addr).c_str(), ntohs(peek_pkt.src.virt.port));
                 break; // Stop coalescing and leave this packet in the queue
             }
         }
@@ -1164,7 +1157,7 @@ int InetSocket::Recv_Unrealiable(char* buf, int len, int flags, SceNetInetSockad
 	_dbg_assert_msg_(copy_len > 0, "Impossibly empty virtual queue");
 
 	VERBOSE_LOG(Log::sceNet, "%d bytes received from (%s:%u); [tx=%d/rx=%d]",
-		copy_len, inet_ntoa(source_addr.sin_addr), ntohs(source_addr.sin_port),
+		copy_len, ip2str(source_addr.sin_addr).c_str(), ntohs(source_addr.sin_port),
 		tx_seq, rx_seq);
 		
 	if (copy_len == 0) {
@@ -1374,7 +1367,7 @@ int InetSocket::Recv_Reliable(char* buf, int len, int flags, SceNetInetSockaddr*
 	// int copy_len = dequeue_packet(buf, len, &source_addr, true);
 
 	VERBOSE_LOG(Log::sceNet, "%d bytes received from (%s:%u); [tx=%d/rx=%d]",
-		copy_len, inet_ntoa(source_addr.sin_addr), ntohs(source_addr.sin_port),
+		copy_len, ip2str(source_addr.sin_addr).c_str(), ntohs(source_addr.sin_port),
 		tx_seq, rx_seq);
 
 	if (copy_len == 0 && tcp_state != TCPState::CloseWait) {
@@ -1438,7 +1431,7 @@ int InetSocket::Connect_Reliable(SceNetInetSockaddr* name, int namelen) {
 	tx_seq = 0;
 	
 	// Where the peer addresses its replies to.
-	src.virt.addr.s_addr = INADDR_ANY;
+	src.virt.addr.s_addr = netInfo.localAddr.load();
 	src.virt.port = htons(g_socketManager.generateEphemeralPort());
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(SCE_SIGN_PORT);
@@ -1796,11 +1789,6 @@ bool InetSocket::Process_Reliable(VirtualPacket&& vpkt, VirtualSockAddr dest) {
 	return true;
 }
 
-// Close a virtual socket
-int InetSocket::closesocket() {
-	return ::closesocket(sock);
-}
-
 // ============================================================================
 // 
 // ============================================================================
@@ -1865,6 +1853,8 @@ int StreamSocket::connect(SceNetInetSockaddr* name, int namelen) {
 	// Store connected socket
 	dst.host.sin_family = AF_INET;
 	dst.host.sin_addr.s_addr = _dest->sin_addr.s_addr;
+	if (isLocalTarget(dst.host.sin_addr.s_addr))
+		dst.host.sin_addr.s_addr = netInfo.localAddr.load();
 	// Flip PSP port/vports
 	dst.virt.port = _dest->sin_port;
 	dst.virt.vport = htons(_vport);
@@ -1872,19 +1862,7 @@ int StreamSocket::connect(SceNetInetSockaddr* name, int namelen) {
 	INFO_LOG(Log::sceNet, "connect::StreamSocket: Connecting to %s:%u on vport %u",
 		ip2str(dst.virt.addr.s_addr).c_str(), ntohs(dst.virt.port), ntohs(dst.virt.vport));
 
-	// Linux's kernel silently rewrites a connect() target of INADDR_ANY to
-	// loopback (net/ipv4/af_inet.c, inet_stream_connect); Windows has no such
-	// compatibility shim, so connecting to 0.0.0.0 never reaches the listener
-	// and the socket sits in SynSent indefinitely. Do the same rewrite
-	// ourselves so both platforms actually connect.
-	if (dst.host.sin_addr.s_addr == htonl(INADDR_ANY))
-		dst.host.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	int ret = ::connect(sock, reinterpret_cast<struct sockaddr*>(&dst.host), sizeof(sockaddr_in));
-	// g_socketManager.vBroadcast(std::move(send_pkt), dst);
-	// tx_seq++;
-	// if (ret < 0) {
-	// 	return -1; //return hleLogError(Log::sceNet, -1, "SOCK_PACKET connect: Failed to send SYN");
-	// }
 
 	if (socket_errno == EAGAIN || socket_errno == EINPROGRESS) {
 		// Cache the socket information
@@ -1956,6 +1934,7 @@ int StreamSocket::bind(SceNetInetSockaddr* name, int namelen) {
 
 	// Update socket debug metadata
 	src.host = saddr.in;
+	src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(user_id.load());
 	// Re-bind p2p sockets
@@ -2052,6 +2031,7 @@ int DgramSocket::bind(SceNetInetSockaddr* name, int namelen) {
 
 	// Update socket debug metadata
 	src.host = saddr.in;
+	src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(user_id.load());
 	// Re-bind p2p sockets
@@ -2189,8 +2169,6 @@ int RawSocket::bind(SceNetInetSockaddr* name, int namelen) {
 
 	// Update socket debug metadata
 	src.host = saddr.in;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(user_id.load());
@@ -2322,8 +2300,6 @@ int RdmSocket::bind(SceNetInetSockaddr* name, int namelen) {
 
 	// Update socket debug metadata
 	src.host = saddr.in;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(user_id.load());
@@ -2465,6 +2441,8 @@ int SeqpacketSocket::connect(SceNetInetSockaddr* name, int namelen) {
 	// Store connected socket
 	dst.host.sin_family = AF_INET;
 	dst.host.sin_addr.s_addr = _dest->sin_addr.s_addr;
+	if (isLocalTarget(dst.host.sin_addr.s_addr))
+		dst.host.sin_addr.s_addr = netInfo.localAddr.load();
 	// Flip PSP port/vports
 	dst.virt.port = _dest->sin_port;
 	dst.virt.vport = htons(_vport);
@@ -2472,19 +2450,7 @@ int SeqpacketSocket::connect(SceNetInetSockaddr* name, int namelen) {
 	INFO_LOG(Log::sceNet, "connect::SeqpacketSocket: Connecting to %s:%u on vport %u",
 		ip2str(dst.virt.addr.s_addr).c_str(), ntohs(dst.virt.port), ntohs(dst.virt.vport));
 
-	// Linux's kernel silently rewrites a connect() target of INADDR_ANY to
-	// loopback (net/ipv4/af_inet.c, inet_stream_connect); Windows has no such
-	// compatibility shim, so connecting to 0.0.0.0 never reaches the listener
-	// and the socket sits in SynSent indefinitely. Do the same rewrite
-	// ourselves so both platforms actually connect.
-	if (dst.host.sin_addr.s_addr == htonl(INADDR_ANY))
-		dst.host.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	int ret = ::connect(sock, reinterpret_cast<struct sockaddr*>(&dst.host), sizeof(sockaddr_in));
-	// g_socketManager.vBroadcast(std::move(send_pkt), dst);
-	// tx_seq++;
-	// if (ret < 0) {
-	// 	return -1; //return hleLogError(Log::sceNet, -1, "SOCK_PACKET connect: Failed to send SYN");
-	// }
 
 	if (socket_errno == EAGAIN || socket_errno == EINPROGRESS) {
 		// Cache the socket information
@@ -2556,8 +2522,6 @@ int SeqpacketSocket::bind(SceNetInetSockaddr* name, int namelen) {
 
 	// Update socket debug metadata
 	src.host = saddr.in;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(user_id.load());
@@ -2656,8 +2620,6 @@ int DccpSocket::bind(SceNetInetSockaddr* name, int namelen) {
 
 	// Update socket debug metadata
 	src.host = saddr.in;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(user_id.load());
@@ -2755,8 +2717,6 @@ int ConnDgramSocket::bind(SceNetInetSockaddr* name, int namelen) {
 
 	// Update socket debug metadata
 	src.host = saddr.in;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(user_id.load());
@@ -2841,9 +2801,8 @@ int PacketSocket::connect(SceNetInetSockaddr* name, int namelen) {
 	// Store connected socket
 	dst.host.sin_family = AF_INET;
 	dst.host.sin_addr.s_addr = _dest->sin_addr.s_addr;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
-	dst.host.sin_addr.s_addr = netInfo.localAddr.load();
+	if (isLocalTarget(dst.host.sin_addr.s_addr))
+		dst.host.sin_addr.s_addr = netInfo.localAddr.load();
 	// Flip PSP port/vports
 	dst.virt.port = _dest->sin_port;
 	dst.virt.vport = htons(_vport);
@@ -2851,19 +2810,7 @@ int PacketSocket::connect(SceNetInetSockaddr* name, int namelen) {
 	INFO_LOG(Log::sceNet, "connect::PacketSocket: Connecting to %s:%u on vport %u",
 		ip2str(dst.virt.addr.s_addr).c_str(), ntohs(dst.virt.port), ntohs(dst.virt.vport));
 
-	// Linux's kernel silently rewrites a connect() target of INADDR_ANY to
-	// loopback (net/ipv4/af_inet.c, inet_stream_connect); Windows has no such
-	// compatibility shim, so connecting to 0.0.0.0 never reaches the listener
-	// and the socket sits in SynSent indefinitely. Do the same rewrite
-	// ourselves so both platforms actually connect.
-	if (dst.host.sin_addr.s_addr == htonl(INADDR_ANY))
-		dst.host.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	int ret = ::connect(sock, reinterpret_cast<struct sockaddr*>(&dst.host), sizeof(sockaddr_in));
-	// g_socketManager.vBroadcast(std::move(send_pkt), dst);
-	// tx_seq++;
-	// if (ret < 0) {
-	// 	return -1; //return hleLogError(Log::sceNet, -1, "SOCK_PACKET connect: Failed to send SYN");
-	// }
 
 	if (socket_errno == EAGAIN || socket_errno == EINPROGRESS) {
 		// Cache the socket information
@@ -2935,8 +2882,6 @@ int PacketSocket::bind(SceNetInetSockaddr* name, int namelen) {
 
 	// Update socket debug metadata
 	src.host = saddr.in;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
 	src.host.sin_addr.s_addr = netInfo.localAddr.load();
 	if (src.virt.vport == 0)
 		src.virt.vport = htons(user_id.load());

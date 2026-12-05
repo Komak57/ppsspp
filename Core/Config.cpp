@@ -1968,6 +1968,9 @@ bool Config::LoadGameConfig(const std::string &gameId) {
 		appendedConfigUpdatedGames_.push_back(gameId);
 	}
 
+	// If it was forced on the command line. We don't want to override that.
+	g_fileLoggingWasEnabled = g_logManager.GetOutputsEnabled() & LogOutput::File;
+	g_logManager.EnableOutput(LogOutput::File, g_Config.bEnableFileLogging || g_fileLoggingWasEnabled);
 	PostLoadCleanup();
 
 	DEBUG_LOG(Log::Config, "Game-specific config loaded: %s", gameId_.c_str());

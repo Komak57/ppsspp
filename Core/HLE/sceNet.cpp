@@ -1034,13 +1034,22 @@ u32 Net_Term() {
 	return 0;
 }
 
-static u32 sceNetTerm() {
-	auto n = GetI18NCategory(I18NCat::NETWORKING);
+static int sceNetTerm() {
+	DEBUG_LOG(Log::sceNet, "%s()", __FUNCTION__);
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
+	if (0xfef >= v)
+		return hleLogError(Log::sceNp2, 0x80410005, "Invalid Thread Stack?");
 
-	int retval = Net_Term();
+	int retval = 0;
+	if (g_netInited) {
+		auto n = GetI18NCategory(I18NCat::NETWORKING);
 
-	// Give time to make sure everything are cleaned up
-	hleEatMicro(adhocDefaultDelay);
+		retval = Net_Term();
+
+		// Give time to make sure everything are cleaned up
+		hleEatMicro(adhocDefaultDelay);
+	}
+	// INFO_LOG(Log::sceNet, "%i=sceNetTerm()", retval);
 	return hleLogInfo(Log::sceNet, retval);
 }
 
@@ -1114,16 +1123,16 @@ int __CreateCalloutThread(int priority, int stackSize) {
 			SceNetCalloutEventBits.ptr, SceNetCalloutEventTimeout.ptr);
 		return -1;
 	}
-	int ret = sceKernelCreateEventFlag("SceNetCallout", 0, 0, 0);
+	int ret = hleCall(ThreadManForUser, int, sceKernelCreateEventFlag, "SceNetCallout", 0, 0, 0);
 	if (ret > 0) {
 		SceNetCalloutEventFlagID = ret;
 		// First iteration runs the sweep immediately, then parks with this timeout.
 		*SceNetCalloutEventBits = 0;
 		*SceNetCalloutEventTimeout = CALLOUT_INTERVAL_US;
-		ret = sceKernelCreateThread("SceNetCallout", SceNetCalloutThreadHackAddr, priority, stackSize, 0, 0);
+		ret = hleCall(ThreadManForUser, int, sceKernelCreateThread, "SceNetCallout", SceNetCalloutThreadHackAddr, priority, stackSize, 0, 0);
 		if (ret > 0) {
 			SceNetCalloutThreadID = ret;
-			ret = sceKernelStartThread(SceNetCalloutThreadID, 0, 0);
+			ret = hleCall(ThreadManForUser, int, sceKernelStartThread, SceNetCalloutThreadID, 0, 0);
 			if (ret >= 0)
 				return 0;
 		}
@@ -1145,14 +1154,14 @@ int __CreateNetintrThread(int priority, int stackSize) {
 		ERROR_LOG(Log::sceNet, "__CreateNetintrThread: scratch pointer invalid (bits=%08x) - not starting", SceNetNetintrEventBits.ptr);
 		return -1;
 	}
-	int ret = sceKernelCreateEventFlag("SceNetNetintr", 0, 0, 0);
+	int ret = hleCall(ThreadManForUser, int, sceKernelCreateEventFlag, "SceNetNetintr", 0, 0, 0);
 	if (ret > 0) {
 		SceNetNetintrEventFlagID = ret;
 		*SceNetNetintrEventBits = 0;
-		ret = sceKernelCreateThread("SceNetNetintr", SceNetNetintrThreadHackAddr, priority, stackSize, 0, 0);
+		ret = hleCall(ThreadManForUser, int, sceKernelCreateThread, "SceNetNetintr", SceNetNetintrThreadHackAddr, priority, stackSize, 0, 0);
 		if (ret > 0) {
 			SceNetNetintrThreadID = ret;
-			ret = sceKernelStartThread(SceNetNetintrThreadID, 0, 0);
+			ret = hleCall(ThreadManForUser, int, sceKernelStartThread, SceNetNetintrThreadID, 0, 0);
 			if (ret >= 0) {
 				// Arm the "driver": the recurring readability check that sets NETINTR_BIT_RX.
 				CoreTiming::UnscheduleEvent(netintrDriverEvent, 0);
@@ -1183,9 +1192,9 @@ void __NetThreadsShutdown() {
 	SceNetNetintrEventFlagID = -1;
 	SceNetCalloutEventFlagID = -1;
 	if (netintrFlag > 0)
-		sceKernelDeleteEventFlag(netintrFlag);
+		hleCall(ThreadManForUser, int, sceKernelDeleteEventFlag, netintrFlag);
 	if (calloutFlag > 0)
-		sceKernelDeleteEventFlag(calloutFlag);
+		hleCall(ThreadManForUser, int, sceKernelDeleteEventFlag, calloutFlag);
 	SceNetNetintrThreadID = -1;
 	SceNetCalloutThreadID = -1;
 	if (netintrScratchAddr != 0) {
@@ -2243,7 +2252,7 @@ static int sceNetSetDropRate(u32 dropRate, u32 dropDuration) {
 
 const HLEFunction sceNet[] = {
 	{0X39AF39A6, &WrapI_UUUUU<sceNetInit>,           "sceNetInit",                      'i', "xxxxx"},
-	{0X281928A9, &WrapU_V<sceNetTerm>,               "sceNetTerm",                      'x', ""     },
+	{0X281928A9, &WrapI_V<sceNetTerm>,               "sceNetTerm",                      'i', ""     },
 	{0X89360950, &WrapV_UU<sceNetEtherNtostr>,       "sceNetEtherNtostr",               'v', "xx"   },
 	{0XD27961C9, &WrapV_UU<sceNetEtherStrton>,       "sceNetEtherStrton",               'v', "xx"   },
 	{0X0BF0A3AE, &WrapU_U<sceNetGetLocalEtherAddr>,  "sceNetGetLocalEtherAddr",         'x', "x"    },
