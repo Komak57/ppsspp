@@ -1948,7 +1948,7 @@ int StreamSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	return ret;
 }
 int StreamSocket::shutdown(int how) {
-	if (!IsP2P(0, dst.virt.addr.s_addr)) return Shutdown_Reliable(how);
+	if (IsP2P(0, dst.virt.addr.s_addr)) return Shutdown_Reliable(how);
 	// sceNetInetShutdown routes a live virtual (non-local) connection to Shutdown_Reliable, which
 	// sends the FIN; a call reaching this override is a local/loopback teardown of the real fd.
 	INFO_LOG(Log::sceNet, "shutdown::StreamSocket(how=%d): state=%d (real)", how, (int)tcp_state);
@@ -2045,7 +2045,7 @@ int DgramSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	return ret;
 }
 int DgramSocket::shutdown(int how) {
-	if (!IsP2P(0, dst.virt.addr.s_addr)) return Shutdown_Reliable(how);
+	if (IsP2P(0, dst.virt.addr.s_addr)) return Shutdown_Reliable(how);
 	// sceNetInetShutdown routes a live virtual (non-local) connection to Shutdown_Reliable, which
 	// sends the FIN; a call reaching this override is a local/loopback teardown of the real fd.
 	INFO_LOG(Log::sceNet, "shutdown::DgramSocket(how=%d): state=%d (real)", how, (int)tcp_state);
@@ -2536,7 +2536,7 @@ int SeqpacketSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	return ret;
 }
 int SeqpacketSocket::shutdown(int how) {
-	if (!IsP2P(0, dst.virt.addr.s_addr)) return Shutdown_Reliable(how);
+	if (IsP2P(0, dst.virt.addr.s_addr)) return Shutdown_Reliable(how);
 	// sceNetInetShutdown routes a live virtual (non-local) connection to Shutdown_Reliable, which
 	// sends the FIN; a call reaching this override is a local/loopback teardown of the real fd.
 	INFO_LOG(Log::sceNet, "shutdown::SeqpacketSocket(how=%d): state=%d (real)", how, (int)tcp_state);
@@ -2634,7 +2634,7 @@ int DccpSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	return ret;
 }
 int DccpSocket::shutdown(int how) {
-	if (!IsP2P(0, dst.virt.addr.s_addr)) return Shutdown_Reliable(how);
+	if (IsP2P(0, dst.virt.addr.s_addr)) return Shutdown_Reliable(how);
 	// sceNetInetShutdown routes a live virtual (non-local) connection to Shutdown_Reliable, which
 	// sends the FIN; a call reaching this override is a local/loopback teardown of the real fd.
 	INFO_LOG(Log::sceNet, "shutdown::DccpSocket(how=%d): state=%d (real)", how, (int)tcp_state);
@@ -2896,7 +2896,7 @@ int PacketSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	return ret;
 }
 int PacketSocket::shutdown(int how) {
-	if (!IsP2P(0, dst.virt.addr.s_addr)) return Shutdown_Reliable(how);
+	if (IsP2P(0, dst.virt.addr.s_addr)) return Shutdown_Reliable(how);
 	// sceNetInetShutdown routes a live virtual (non-local) connection to Shutdown_Reliable, which
 	// sends the FIN; a call reaching this override is a local/loopback teardown of the real fd.
 	INFO_LOG(Log::sceNet, "shutdown::PacketSocket(how=%d): state=%d (real)", how, (int)tcp_state);
