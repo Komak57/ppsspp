@@ -42,7 +42,6 @@ namespace net {
 	void RPCNAgent::Disconnect() {
 		NOTICE_LOG(Log::sceNet, "NPAgent::Disconnect()");
 		cancelled = true;
-		loggedIn = false;
 		// Also when the loop already ended by itself, so its thread gets joined.
 		stop_read_thread();
 		// Not only while `connected`: the read loop clears that when the server closes on us.
@@ -526,7 +525,6 @@ namespace net {
 
 		NpSetNpId(g_Config.sInfraNpId);
 
-		loggedIn = true;
 		return true;
 	}
 

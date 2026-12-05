@@ -584,8 +584,6 @@ namespace net {
 		virtual void stop_read_thread() = 0;
 
 		bool IsConnected() { return connected; }
-		// Signed in to the server, which is later than connected. Cleared on disconnect.
-		bool IsLoggedIn() const { return loggedIn; }
 
 	public:
 		// Holds all servers provided by GetServers
@@ -609,7 +607,6 @@ namespace net {
 		addrinfo* resolved_ = nullptr;
 
 		bool connected = false;
-		std::atomic<bool> loggedIn{false};
 
 		SceNpCommunicationId commId;
 		/*std::string online_name;
@@ -745,8 +742,6 @@ namespace net {
 		// Only to be used for bring-up and debugging.
 		uintptr_t sock() const { if (tls.enabled) return tls.netCtx.fd; else return sock_; }
 		bool IsConnected() { return connected; }
-		// Signed in to the server, which is later than connected. Cleared on disconnect.
-		bool IsLoggedIn() const { return loggedIn; }
 
 		int GetConnPort() { return port_; }
 
@@ -784,7 +779,6 @@ namespace net {
 		addrinfo* resolved_ = nullptr;
 
 		bool connected = false;
-		std::atomic<bool> loggedIn{false};
 		SceNpCommunicationId commId;
 	};
 	class PSNAuthAgent : public NPAuthAgent {

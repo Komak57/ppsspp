@@ -571,6 +571,7 @@ namespace net {
                 INFO_LOG(Log::Signaling, "PING -> RPCN");
                 if (!send_upnp_packet(ping, addr))
                     ERROR_LOG(Log::Signaling, "Failed to send IPv4 PING to RPCN");
+                last_ping_time_ipv4 = std::chrono::steady_clock::now();
             }
             //return std::chrono::duration_cast<std::chrono::microseconds>(500ms);
         }
@@ -1182,6 +1183,7 @@ namespace net {
         if (!si)
             return;
 
+        const bool port_moved = si->addr == new_addr && si->port != 0 && si->port != new_port;
         if (si->addr != new_addr || si->port != new_port)
         {
             in_addr addr_old, addr_new;
@@ -1193,9 +1195,12 @@ namespace net {
             si->addr = new_addr;
             si->port = new_port;
 
-            // If we get here, and it's not a TYPE3, we are communicating, making it a Type 2
-            if (si->nat_type < SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2)
-                si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2;
+            if (port_moved)
+                si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE3;
+        } else if (si->nat_type > SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2)
+        {
+            // Heard from them on the address RPCN reported: the mapping is stable.
+            si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2;
         }
     }
 
@@ -1367,6 +1372,10 @@ namespace net {
         auto notification = resp.stream->get_flatbuffer<NotificationUserJoinedRoom>();
         if (resp.stream->is_error()) {
             ERROR_LOG(Log::Signaling, "NOTI Malformed UserJoinedRoom notification");
+            return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
+        }
+        if (resp.error != (u8)ErrorType::NoError) {
+            ERROR_LOG(Log::Signaling, "NOTI UserJoinedRoom reported %s(%i)", PacketTypeNames[resp.error], resp.error);
             return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
         }
 
