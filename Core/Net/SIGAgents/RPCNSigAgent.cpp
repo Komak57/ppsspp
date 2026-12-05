@@ -479,7 +479,7 @@ namespace net {
                     {
                         std::lock_guard<std::mutex> lock(sig_mutex);
                         netInfo.publicAddr.store(new_addr_sig);
-                        auto local_ip = netInfo.publicAddr.load();
+                        auto local_ip = netInfo.localAddr.load();
 
                         if (new_addr_sig == local_ip) // Direct Connection
                             netInfo.natType.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE1);
@@ -1222,10 +1222,10 @@ namespace net {
             si->mapped_addr = new_addr;
             si->mapped_port = new_port;
 
-            if (si->addr == si->mapped_addr) // Direct Connection, Upgrade to Type 1
-                si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE1;
-            else if(si->port == si->mapped_port) // Direct Port, Upgrade to Type 2
-                si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2;
+            const u32 pub_addr = netInfo.publicAddr.load();
+            const u16 pub_port = netInfo.publicPort.load();
+            if (pub_addr != 0 && new_addr == pub_addr && new_port != pub_port)
+                netInfo.natType.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE3);
         }
     }
 
