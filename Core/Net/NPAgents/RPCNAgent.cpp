@@ -1381,11 +1381,13 @@ namespace net {
 
 				const SceNpMatching2RoomMemberId member_id = signaling_info->member_id();
 
-				if (!npServer->cache.Exists(room_id, member_id))
+				if (!npServer->cache.Exists(room_id, member_id)) {
+					ERROR_LOG(Log::Matching, "JoinRoomResult told to connect to MISSING member(%d) of room(%llu): %s:%d", member_id, room_id, ip2str(addr_p2p).c_str(), port_p2p);
 					continue;
+				}
 
 				auto p2p_npid = npServer->cache.GetNpId(room_id, member_id);
-				NOTICE_LOG(Log::Matching, "JoinRoomResult told to connect to member(%d=%s) of room(%d): %s:%d", member_id, reinterpret_cast<const char*>(p2p_npid.handle.data), room_id, ip2str(addr_p2p).c_str(), port_p2p);
+				NOTICE_LOG(Log::Matching, "JoinRoomResult told to connect to member(%d=%s) of room(%llu): %s:%d", member_id, reinterpret_cast<const char*>(p2p_npid.handle.data), room_id, ip2str(addr_p2p).c_str(), port_p2p);
 
 				// Attempt Signaling
 				const u32 conn_id = sigServer->init_sig(p2p_npid, room_id, member_id);
