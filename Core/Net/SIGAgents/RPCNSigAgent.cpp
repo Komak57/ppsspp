@@ -558,9 +558,14 @@ namespace net {
             // Counts as an attempt either way, so a ping held back below is retried in 500ms.
             last_ping_time_ipv4 = std::chrono::steady_clock::now();
 
+            // RPCN only records a ping for a signed-in session, so the keep-alive lives and dies
+            // with it. The first one goes out as soon as this agent exists, right after login.
+            if (!npAuthServer || !npAuthServer->IsLoggedIn()) {
+                ERROR_LOG(Log::Signaling, "ProcessNATResponses called while not signed in");
+            }
             // NEVER send 0.0.0.0 as your localAddr
-            if (netInfo.localAddr == INADDR_ANY) {
-                WARN_LOG(Log::Signaling, "Holding the RPCN ping: user id %lld, local address %s, server %s",
+            else if (netInfo.localAddr == INADDR_ANY) {
+                ERROR_LOG(Log::Signaling, "ProcessNATResponses called without a localAddr: user id %lld, local address %s, server %s",
                     (long long)user_id.load(), ip2str(netInfo.localAddr.load()).c_str(), STUN_addr ? "resolved" : "unresolved");
             } else {
                 const auto ping = forge_ping_packet();
@@ -650,6 +655,12 @@ namespace net {
         if (sp->command == SceNpSignalingCommand::Connect || sp->command == SceNpSignalingCommand::Info) {
             const u32 conn_id = get_always_conn_id(sp->npid);
             si = sig_peers.at(conn_id);
+        }
+        if (si && si->rejected && sp->command != SceNpSignalingCommand::Finished && sp->command != SceNpSignalingCommand::FinishedAck) {
+            ERROR_LOG(Log::Signaling, "FINISHED -> %s (rejected, no address from the server)", sp->npid.ToString().c_str());
+            sent_packet.command = SceNpSignalingCommand::Finished;
+            send_signaling_packet(sent_packet, op_addr, op_port);
+            return;
         }
         if (sp->command == SceNpSignalingCommand::Finished) {
             // User is unknown to us or the connection is inactive
@@ -883,6 +894,23 @@ namespace net {
             // __KernelResumeThreadFromWait(signalingThreadId, 0);
     }
 
+    // What the game is told when the server sent no address for a peer. The same code as the
+    // silence timeout, which is how this ended before, a minute later.
+    static constexpr s32 NO_ADDRESS_ERROR = SCE_NP_SIGNALING_ERROR_TIMEOUT;
+
+    // The handshake can't start without an address. Reports the connection dead now, and from
+    // then on answers anything that peer sends with FINISHED so its side gives up as well.
+    void RPCNSigAgent::reject_sig(u32 conn_id) {
+        std::lock_guard lock(mtx_);
+        auto it = sig_peers.find(conn_id);
+        if (it == sig_peers.end())
+            return;
+        std::shared_ptr<SceSignalingPeer> si = it->second;
+        ERROR_LOG(Log::Signaling, "No address for %s (member %d): rejecting the connection", si->npid.ToString().c_str(), si->member_id);
+        si->rejected = true;
+        update_si_status(si, SCE_NP_SIGNALING_CONN_STATUS_INACTIVE, NO_ADDRESS_ERROR);
+    }
+
     bool RPCNSigAgent::create_connection() {
         ERROR_LOG(Log::Signaling, "UNINPLEMENTED");
         return false;
@@ -1091,6 +1119,7 @@ namespace net {
         auto& si = sig_peers.at(conn_id);
         si->room_id = room_id;
         si->member_id = member_id;
+        si->rejected = false;
 
         // If connection exists from prior state notify
         if (si->conn_status != SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) {
@@ -1427,6 +1456,12 @@ namespace net {
 
             // Attempt Signaling
             auto connId = init_sig(npid, room_id, member_id);
+            if (addr_p2p == 0 || port_p2p == 0) {
+                // The game hears about the member first, then that the connection failed.
+                int result = notifyRoomEventHandler(room_id, member_id, SCE_NP_MATCHING2_ROOM_EVENT_MemberJoined, notif_data.ptr);
+                reject_sig(connId);
+                return result;
+            }
             // Connect to Signaling Server
             connect(connId, addr_p2p, port_p2p);
 

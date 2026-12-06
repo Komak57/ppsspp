@@ -366,8 +366,8 @@ void Register_sceNp()
 static int sceNpAuthTerm()
 {
 	DEBUG_LOG(Log::sceNet, "%s(%08x) at %08x", __FUNCTION__, currentMIPS->pc);
-	if (npAuthServer)
-		npAuthServer->Disconnect();
+	// The sign-in outlives sceNpAuth: sceNpMatching2 uses the same session afterwards. It ends
+	// in sceNpServiceTerm.
 	// No parameters
 	npAuthInited = false;
 	{

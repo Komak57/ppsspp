@@ -24,7 +24,7 @@ using namespace std::literals::chrono_literals;
 
 namespace net {
 	// FIXME: Populate with actual connection credentials for RPCN
-	RPCNAgent::RPCNAgent(std::string host, int port) {
+	RPCNAgent::RPCNAgent(std::string host, int port, RPCNAuthAgent* session) : session_(session), shared_(session != nullptr) {
 		this->host_ = host;
 		this->port_ = port;
 
@@ -40,6 +40,14 @@ namespace net {
 	}
 
 	void RPCNAgent::Disconnect() {
+		if (shared_) {
+			NOTICE_LOG(Log::sceNet, "NPAgent::Disconnect() - leaving the shared session");
+			if (session_) {
+				session_->Detach(this);
+				session_ = nullptr;
+			}
+			return;
+		}
 		NOTICE_LOG(Log::sceNet, "NPAgent::Disconnect()");
 		cancelled = true;
 		// Also when the loop already ended by itself, so its thread gets joined.
@@ -63,7 +71,40 @@ namespace net {
 		if (ctxId != 0 || reqId != 0)
 			return static_cast<u64>(ctxId) << 32 | static_cast<u64>(reqId);
 
-		return next++;
+		return RPCNAuthAgent::NextUid();
+	}
+
+	bool RPCNAgent::IsConnected() {
+		if (shared_)
+			return session_ && session_->IsLoggedIn();
+		return connected;
+	}
+
+	bool RPCNAgent::Send(Packet* packet, double timeout, bool* cancelled) {
+		if (!shared_)
+			return NPAgent::Send(packet, timeout, cancelled);
+		if (!session_ || !session_->IsLoggedIn()) {
+			ERROR_LOG(Log::IO, "Send Failed - Not signed in");
+			return false;
+		}
+		// A failed send closes the session, for every user of it.
+		return session_->Send(packet, timeout, nullptr);
+	}
+
+	// Waits for the reply to a blocking request. Gives up when the connection goes down, so a
+	// lost server can't hang the calling thread.
+	bool RPCNAgent::WaitReply(BlockingCB& slot, u64 uid) {
+		std::unique_lock<std::mutex> lk(slot.m);
+		while (!slot.cv.wait_for(lk, std::chrono::milliseconds(100), [&] { return slot.done; })) {
+			if (IsConnected())
+				continue;
+			lk.unlock();
+			// The callback refers to slot, which is about to go away.
+			std::lock_guard<std::mutex> lock(buffer_mutex);
+			pending.erase(uid);
+			return false;
+		}
+		return true;
 	}
 
 	void RPCNAgent::start_read_thread() {
@@ -133,20 +174,31 @@ namespace net {
 			buf.data.insert(buf.data.end(), packet.Data() + RPCN_HEADER_SIZE, packet.Data() + packet.Length());
 			buf.stream = new vec_stream(buf.data);
 
+			if (!Dispatch(buf)) {
+				running = false;
+				Disconnect();
+				return;
+			}
+
+			buffer_cv.notify_all();
+		}
+	}
+
+	// On a shared session this runs on the session's read thread.
+	bool RPCNAgent::Dispatch(RPCNResponse& buf) {
+		const PacketHeader& header = buf.header;
+		std::string hexdata = "";
+		{
 			SceNpMatching2ContextId ctxId = static_cast<u32>(header.uid >> 32);
 			SceNpMatching2RequestId reqId = header.uid & 0xFFFFFFFF;
 			u64 retval = 0;
 
 			std::lock_guard<std::mutex> lock(buffer_mutex);
 			switch ((PacketType)header.request) {
-				ctxId = static_cast<u32>(header.uid >> 32);
-				reqId = header.uid & 0xFFFFFFFF;
 				case PacketType::Reply:
-					if (packet.Length() < RPCN_HEADER_SIZE + 1) {
-						ERROR_LOG(Log::sceNet, "RPCN Malformed Packet Length (%d)", packet.Length());
-						running = false;
-						Disconnect();
-						return;
+					if (buf.data.empty()) {
+						ERROR_LOG(Log::sceNet, "RPCN Malformed Packet Length (%d)", (int)(RPCN_HEADER_SIZE + buf.data.size()));
+						return false;
 					}
 					buf.error = buf.stream->get<u8>();
 					if ((ErrorType)buf.error != ErrorType::NoError) {
@@ -190,8 +242,7 @@ namespace net {
 				// already told the game about the failure.
 				if ((ErrorType)buf.error == ErrorType::Malformed) {
 					ERROR_LOG(Log::sceNet, "RPCN rejected a request as malformed, disconnecting");
-					Disconnect();
-					return;
+					return false;
 				}
 				break;
 				case PacketType::Notification:
@@ -232,12 +283,14 @@ namespace net {
 				WARN_LOG(Log::sceNet, "RPCN Responded with UNHANDLED PacketType (%d)", header.request);
 				break;
 			}
-
-			buffer_cv.notify_all();
 		}
+		return true;
 	}
 
 	bool RPCNAgent::Connect(int maxTries, double timeout, bool* cancelConnect) {
+		// The session is connected and logged in by the sign-in dialog, never from here.
+		if (shared_)
+			return IsConnected();
 		// Finish off any previous connection first.
 		Disconnect();
 
@@ -432,6 +485,8 @@ namespace net {
 
 		// Disconnect on Error
 		// Disconnect on malformed data
+		if (shared_)
+			return IsConnected();
 		Packet packet = Packet();
 		packet.Write(npid);
 		packet.Write((u8)0);
@@ -468,8 +523,8 @@ namespace net {
 		}
 
 		if (isBlocking) {
-			std::unique_lock<std::mutex> lk(slot.m);
-			slot.cv.wait(lk, [&]{ return slot.done; });
+			if (!WaitReply(slot, reqId))
+				return 0;
 			return slot.response.value;
 		}
 		/*Packet response = Packet();
@@ -563,8 +618,8 @@ namespace net {
 		}
 
 		if (isBlocking) {
-			std::unique_lock<std::mutex> lk(slot.m);
-			slot.cv.wait(lk, [&]{ return slot.done; });
+			if (!WaitReply(slot, reqId))
+				return SCE_NP_MATCHING2_ERROR_CONNECTION_CLOSED_BY_SERVER;
 			return slot.response.value;
 		}
 		/*auto resp = take_pending_request(reqId);
@@ -671,8 +726,8 @@ namespace net {
 		}
 
 		if (isBlocking) {
-			std::unique_lock<std::mutex> lk(slot.m);
-			slot.cv.wait(lk, [&]{ return slot.done; });
+			if (!WaitReply(slot, reqId))
+				return 0;
 			return slot.response.value;
 		}
 		/*auto resp = take_pending_request(reqId);
@@ -1307,6 +1362,8 @@ namespace net {
 		//sigServer->init_sig(*npId);
 		//sigServer->set_self_sig_info(*npId);
 
+		// Members the server sent no address for.
+		std::vector<u32> unreachable;
 		// We initiate signaling if necessary
 		if (const auto* signaling_data = joinRoomResp->signaling_data())
 		{
@@ -1332,11 +1389,19 @@ namespace net {
 
 				// Attempt Signaling
 				const u32 conn_id = sigServer->init_sig(p2p_npid, room_id, member_id);
+				if (addr_p2p == 0 || port_p2p == 0) {
+					unreachable.push_back(conn_id);
+					continue;
+				}
 				sigServer->connect(conn_id, addr_p2p, port_p2p);
 			}
 		}
 
-		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_JoinRoom, SCE_NP_MATCHING2_OKAY, room_resp.ptr);
+		// The game hears that it joined first, then which connections failed.
+		int result = notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_JoinRoom, SCE_NP_MATCHING2_OKAY, room_resp.ptr);
+		for (u32 conn_id : unreachable)
+			sigServer->reject_sig(conn_id);
+		return result;
 	}
 	int RPCNAgent::LeaveRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2LeaveRoomRequest> req) {
 		flatbuffers::FlatBufferBuilder builder(1024);

@@ -93,6 +93,8 @@ namespace net {
 		// Connection Helpers
 
 		virtual void connect(u32 conn_id, u32 addr, u16 port);
+		// Gives up on a peer the server sent no usable address for.
+		virtual void reject_sig(u32 conn_id);
 		virtual bool create_connection();
 		virtual bool destroy_connection();
 		virtual void stop(const char* reason);
@@ -252,6 +254,7 @@ namespace net {
 		// Connection Helpers
 
 		void connect(u32 conn_id, u32 addr, u16 port) override;
+		void reject_sig(u32 conn_id) override;
 		bool create_connection() override;
 		bool destroy_connection() override;
 		void stop(const char* reason) override;

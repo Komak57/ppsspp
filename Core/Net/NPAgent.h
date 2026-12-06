@@ -533,7 +533,7 @@ namespace net {
 		int Select(fd_set* readFds, fd_set* writeFds, fd_set* exceptFds, timeval* timeout);
 		// Fails at once when not connected, and disconnects when the send itself fails: after
 		// any error the agent stays down until the player signs in again.
-		bool Send(Packet* packet, double timeout, bool* cancelled);
+		virtual bool Send(Packet* packet, double timeout, bool* cancelled);
 		bool SendRaw(Packet* packet, double timeout, bool* cancelled);
 		int Recv(Packet* packet, bool* cancelled);
 		
@@ -583,7 +583,7 @@ namespace net {
 		virtual void start_read_thread() = 0;
 		virtual void stop_read_thread() = 0;
 
-		bool IsConnected() { return connected; }
+		virtual bool IsConnected() { return connected; }
 
 	public:
 		// Holds all servers provided by GetServers
@@ -636,14 +636,25 @@ namespace net {
 		bool running = false;
 	};
 
+	class RPCNAuthAgent;
+
 	class RPCNAgent : public NPAgent {
 	public:
 		static const u32 PROTOCOL_VERSION = 27;
 		~RPCNAgent();
-		RPCNAgent(std::string host, int port);
+		// With a session, this agent has no connection of its own: it sends on the one the
+		// sign-in dialog logged in on, and that agent's read thread hands it its replies.
+		RPCNAgent(std::string host, int port, RPCNAuthAgent* session = nullptr);
 
 		bool Connect(int maxTries = 1, double timeout = 10.0f, bool* cancelConnect = nullptr) override;
+		// On a shared session this only lets go of it. The session itself stays signed in.
 		void Disconnect() override;
+		bool Send(Packet* packet, double timeout, bool* cancelled) override;
+		bool IsConnected() override;
+		// Handles one reply or notification. Returns false if the connection has to be dropped.
+		bool Dispatch(RPCNResponse& buf);
+		// The session is being destroyed.
+		void SessionClosed() { session_ = nullptr; }
 		bool Login(const char* npid, const char* token, const char* password, std::optional<NpCallback> cb = std::nullopt) override;
 		bool Login_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp);
 		int GetServers(SceNpCommunicationId npTitleId, std::optional<NpCallback> cb = std::nullopt) override;
@@ -693,6 +704,11 @@ namespace net {
 		}
 	private:
 		void read_loop();
+		bool WaitReply(BlockingCB& slot, u64 uid);
+
+		// Not owned. Cleared by SessionClosed() and Disconnect().
+		RPCNAuthAgent* session_ = nullptr;
+		const bool shared_;
 
 		std::thread read_thread;
 		std::thread signaling_thread;
@@ -702,7 +718,6 @@ namespace net {
 		std::condition_variable buffer_cv;
 
 		std::map<u64, NpCallback> pending;
-		std::atomic<u64> next{1};
 		std::unordered_map<u64, RPCNResponse> notifications;
 	};
 
@@ -742,6 +757,8 @@ namespace net {
 		// Only to be used for bring-up and debugging.
 		uintptr_t sock() const { if (tls.enabled) return tls.netCtx.fd; else return sock_; }
 		bool IsConnected() { return connected; }
+		// Connected and signed in. False again after any error, until the next sign-in.
+		virtual bool IsLoggedIn() const { return connected; }
 
 		int GetConnPort() { return port_; }
 
@@ -780,6 +797,8 @@ namespace net {
 
 		bool connected = false;
 		SceNpCommunicationId commId;
+		// One writer at a time: requests come from the emulated threads and from reply callbacks.
+		std::mutex sendMtx_;
 	};
 	class PSNAuthAgent : public NPAuthAgent {
 	public:
@@ -823,8 +842,16 @@ namespace net {
 		bool RequestTicket_Reply(u64 uid, RPCNResponse resp);
 
 		NPAgentType GetAuthType() const override { return NPAgentType::RPCN; }
+		bool IsLoggedIn() const override { return loggedIn; }
 		void start_read_thread();
 		void stop_read_thread();
+
+		// The matching agent that shares this connection. Replies this agent has no request
+		// for, and all notifications, go to it.
+		void Attach(RPCNAgent* agent);
+		void Detach(RPCNAgent* agent);
+		// Request ids for both agents, so they can't collide on the shared connection.
+		static u64 NextUid();
 
 		u64 generate_uid(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId);
 		std::vector<u8> GetCommHeader() {
@@ -836,9 +863,12 @@ namespace net {
 		}
 	private:
 		void read_loop();
+		bool WaitReply(BlockingCB& slot, u64 uid);
 
 		std::thread read_thread;
 		bool running = false;
+		std::atomic<bool> loggedIn{false};
+		RPCNAgent* attached_ = nullptr;  // guarded by buffer_mutex
 
 		std::mutex buffer_mutex;
 		std::condition_variable buffer_cv;

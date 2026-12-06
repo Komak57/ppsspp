@@ -628,33 +628,18 @@ int StartNpMatching2Thread(int threadStackSize, int threadPriority) {
 	if (ret < 0)
 		return hleLogError(Log::sceNet, ret, "Could not start Matching2 Thread");
 
-	// FIXME: This isn't technically where this goes.
-	// We can't sign into the RPCN NPAgent if the AuthAgent is still connected
-	if (npAuthServer->GetAuthType() == net::NPAgentType::RPCN)
-		if (npAuthServer && npAuthServer->IsConnected()) npAuthServer->Disconnect();
+	if (!npAuthServer)
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, "Not signed in.");
 
+	// On RPCN this agent shares the connection the sign-in dialog logged in on. A second login
+	// would make the server forget our UDP address, and nothing reconnects a lost session:
+	// the player has to sign in again.
 	npServer = npAuthServer->CreateAgent();
 
-	// We only sign-in here if we're on RPCN
-	if (npAuthServer->GetAuthType() == net::NPAgentType::PSN)
-		return SCE_NP_MATCHING2_OKAY;
+	if (npAuthServer->GetAuthType() == net::NPAgentType::RPCN && !npServer->IsConnected())
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, "RPCN session is not signed in.");
 
-	// Just in case the NPAgent is hosted on a different physical server
-	if (!npServer->Resolve()) {
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_AVAILABLE, "Unable to find Matching Server.");
-	}
-
-	std::string npid = net::RPCNAuthAgent::generate_npid();
-	if (!npServer->Connect()) {
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, "Could not connect.");
-	}
-
-	std::string* creds = NpGetLogin();
-	ret = npServer->Login(creds[0].c_str(), creds[2].c_str(), creds[1].c_str());
-	if (ret != SCE_NP_MATCHING2_OKAY)
-		return hleLogError(Log::sceNp2, ret);
-
-	return 0;
+	return SCE_NP_MATCHING2_OKAY;
 }
 
 int NP2Init(int poolSize, int threadStackSize, int threadPriority) {

@@ -128,6 +128,8 @@ struct SceSignalingPeer
 	// Signaling
 	u32 conn_id = 0;
 	bool op_activated = false;
+	// The server gave no address for this peer when it joined. Set by reject_sig().
+	bool rejected = false;
 	u32 info_counter = 10;
 
 	// Matching2
