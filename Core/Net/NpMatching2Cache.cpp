@@ -85,6 +85,13 @@ void Cache::RemoveRoom(SceNpMatching2RoomId roomId) {
 
 // Update or Insert new MemberDataInternal
 void Cache::AddMember(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberDataInternal member) {
+	auto range = members.equal_range(roomId);
+	for (auto it = range.first; it != range.second; ++it) {
+			if (it->second.memberId == member.memberId) {
+					it->second = member;
+					return;
+			}
+	}
 	members.emplace(roomId, member);
 }
 

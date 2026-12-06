@@ -538,7 +538,13 @@ namespace net {
 			ERROR_LOG(Log::IO, "Send Failed - Not connected");
 			return false;
 		}
-		if (!SendRaw(packet, timeout, cancelled)) {
+		bool sent;
+		{
+			// Released before Disconnect(), which waits for the read thread, which may be sending.
+			std::lock_guard<std::mutex> guard(sendMtx_);
+			sent = connected && SendRaw(packet, timeout, cancelled);
+		}
+		if (!sent) {
 			ERROR_LOG(Log::IO, "Send Failed - Disconnecting");
 			Disconnect();
 			return false;

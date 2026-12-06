@@ -128,6 +128,10 @@ struct SceSignalingPeer
 	// Signaling
 	u32 conn_id = 0;
 	bool op_activated = false;
+	// The server gave no address for this peer when it joined. Set by reject_sig().
+	bool rejected = false;
+	// The address the game knows this peer by while it is a session peer. See SessionPeerAlias().
+	u32 alias = 0;
 	u32 info_counter = 10;
 
 	// Matching2

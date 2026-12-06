@@ -93,6 +93,8 @@ namespace net {
 		// Connection Helpers
 
 		virtual void connect(u32 conn_id, u32 addr, u16 port);
+		// Gives up on a peer the server sent no usable address for.
+		virtual void reject_sig(u32 conn_id);
 		virtual bool create_connection();
 		virtual bool destroy_connection();
 		virtual void stop(const char* reason);
@@ -252,6 +254,7 @@ namespace net {
 		// Connection Helpers
 
 		void connect(u32 conn_id, u32 addr, u16 port) override;
+		void reject_sig(u32 conn_id) override;
 		bool create_connection() override;
 		bool destroy_connection() override;
 		void stop(const char* reason) override;
@@ -312,8 +315,6 @@ namespace net {
 
 		std::mutex sig_mutex;
 		std::chrono::steady_clock::time_point last_ping_time_ipv4{}, last_pong_time_ipv4{};
-		// Whether the matching agent was signed in at the last RPCN ping check.
-		bool matching_signed_in_ = false;
 		std::chrono::steady_clock::time_point last_ping_time_ipv6{}, last_pong_time_ipv6{};
 		bool sendto(const std::vector<u8>& data, sockaddr_in dest);
 	};

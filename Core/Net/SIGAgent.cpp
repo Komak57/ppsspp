@@ -67,6 +67,9 @@ namespace net {
 	void SIGAgent::connect(u32 conn_id, u32 addr, u16 port) {
 	}
 
+	void SIGAgent::reject_sig(u32 conn_id) {
+	}
+
 	bool SIGAgent::create_connection() {
 		return false;
 	}

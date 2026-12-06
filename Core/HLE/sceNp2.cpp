@@ -628,33 +628,18 @@ int StartNpMatching2Thread(int threadStackSize, int threadPriority) {
 	if (ret < 0)
 		return hleLogError(Log::sceNet, ret, "Could not start Matching2 Thread");
 
-	// FIXME: This isn't technically where this goes.
-	// We can't sign into the RPCN NPAgent if the AuthAgent is still connected
-	if (npAuthServer->GetAuthType() == net::NPAgentType::RPCN)
-		if (npAuthServer && npAuthServer->IsConnected()) npAuthServer->Disconnect();
+	if (!npAuthServer)
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, "Not signed in.");
 
+	// On RPCN this agent shares the connection the sign-in dialog logged in on. A second login
+	// would make the server forget our UDP address, and nothing reconnects a lost session:
+	// the player has to sign in again.
 	npServer = npAuthServer->CreateAgent();
 
-	// We only sign-in here if we're on RPCN
-	if (npAuthServer->GetAuthType() == net::NPAgentType::PSN)
-		return SCE_NP_MATCHING2_OKAY;
+	if (npAuthServer->GetAuthType() == net::NPAgentType::RPCN && !npServer->IsConnected())
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, "RPCN session is not signed in.");
 
-	// Just in case the NPAgent is hosted on a different physical server
-	if (!npServer->Resolve()) {
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_AVAILABLE, "Unable to find Matching Server.");
-	}
-
-	std::string npid = net::RPCNAuthAgent::generate_npid();
-	if (!npServer->Connect()) {
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, "Could not connect.");
-	}
-
-	std::string* creds = NpGetLogin();
-	ret = npServer->Login(creds[0].c_str(), creds[2].c_str(), creds[1].c_str());
-	if (ret != SCE_NP_MATCHING2_OKAY)
-		return hleLogError(Log::sceNp2, ret);
-
-	return 0;
+	return SCE_NP_MATCHING2_OKAY;
 }
 
 int NP2Init(int poolSize, int threadStackSize, int threadPriority) {
@@ -1917,7 +1902,7 @@ static int sceNpMatching2SignalingGetPeerNetInfoResult(int ctxId, u32 signalingR
 		netInfo->port = htons(si->mapped_port);
 	}
 
-	netInfo->localAddr = si->addr;			// Peer's NAT-bypass address
+	netInfo->localAddr = si->alias ? si->alias : si->addr;	// Peer's NAT-bypass address, as the socket layer knows it
 	netInfo->mappedAddr = si->mapped_addr;	// Public address the peer sends from
 	netInfo->natStatus = si->nat_type;
 	netInfo->UPnPStatus = (g_PortManager.GetInitState() == UPNP_INITSTATE_DONE ? SCE_NP_SIGNALING_NETINFO_UPNP_STATUS_VALID : SCE_NP_SIGNALING_NETINFO_UPNP_STATUS_INVALID);
@@ -2018,8 +2003,9 @@ static int sceNpMatching2SignalingGetConnectionStatus(int ctxId, u32 self, u32 r
 	case SCE_NP_SIGNALING_CONN_STATUS_ACTIVE:
 		NOTICE_LOG(Log::sceNp2, " - ACTIVE");
 		Memory::WriteUnchecked_U32(SCE_NP_SIGNALING_CONN_STATUS_ACTIVE, connInfoPtr);
-		Memory::WriteUnchecked_U32(si->addr, ipAddrPtr);
-		NOTICE_LOG(Log::sceNp2, " - IP Addr: %s", ip2str(si->addr).c_str());
+		// The alias, not the real address: it is what the socket layer routes on.
+		Memory::WriteUnchecked_U32(si->alias ? si->alias : si->addr, ipAddrPtr);
+		NOTICE_LOG(Log::sceNp2, " - IP Addr: %s (really %s)", ip2str(si->alias ? si->alias : si->addr).c_str(), ip2str(si->addr).c_str());
 		Memory::WriteUnchecked_U16(htons(si->port), portPtr);
 		NOTICE_LOG(Log::sceNp2, " - Port: %d", si->port);
 		break;

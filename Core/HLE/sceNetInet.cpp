@@ -388,35 +388,66 @@ bool netInetInited = false;
 // order, port 0 = wildcard. A socket routes P2P when its destination is here
 // (InetSocket::IsP2P), replacing the old up-call into sceNpSignaling.
 static std::mutex g_sessionPeerLock;
-static std::unordered_map<u32, u16> g_sessionPeers;  // addr -> port (0 = any)
+struct SessionPeer {
+	u32 addr;
+	u16 port;
+};
+static std::unordered_map<u32, SessionPeer> g_sessionPeers;  // alias -> real endpoint
+
+u32 SessionPeerAlias(u16 memberId) {
+	return memberId ? htonl(0xF0000000u | memberId) : 0;
+}
 
 // Register peer using network-order port
-void RegisterSessionPeer(u32 addr, u16 port) {
-	if (!addr)
+void RegisterSessionPeer(u32 alias, u32 addr, u16 port) {
+	if (!alias || !addr)
 		return;
 	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	g_sessionPeers[addr] = port;
+	g_sessionPeers[alias] = { addr, port };
 }
 
-void UnregisterSessionPeer(u32 addr) {
+void UnregisterSessionPeer(u32 alias) {
 	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	g_sessionPeers.erase(addr);
+	g_sessionPeers.erase(alias);
 }
 
-bool IsSessionPeer(u32 addr) {
-	if (!addr)
+bool IsSessionPeer(u32 alias) {
+	if (!alias)
 		return false;
 	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	return g_sessionPeers.find(addr) != g_sessionPeers.end();
+	return g_sessionPeers.find(alias) != g_sessionPeers.end();
 }
 
 // Returns network-order port, or 0 if peer doesn't exist
-u16 GetSessionPeerPort(u32 addr) {
-	if (!addr)
+u16 GetSessionPeerPort(u32 alias) {
+	if (!alias)
 		return 0;
 	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	auto it = g_sessionPeers.find(addr);
-	return it != g_sessionPeers.end() ? it->second : 0;
+	auto it = g_sessionPeers.find(alias);
+	return it != g_sessionPeers.end() ? it->second.port : 0;
+}
+
+u32 GetSessionPeerAddr(u32 alias) {
+	if (!alias)
+		return 0;
+	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
+	auto it = g_sessionPeers.find(alias);
+	return it != g_sessionPeers.end() ? it->second.addr : 0;
+}
+
+u32 FindSessionPeer(u32 addr, u16 port) {
+	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
+	u32 sameAddr = 0;
+	int sameAddrCount = 0;
+	for (const auto& [alias, peer] : g_sessionPeers) {
+		if (peer.addr != addr)
+			continue;
+		if (peer.port == port || peer.port == 0)
+			return alias;
+		sameAddr = alias;
+		sameAddrCount++;
+	}
+	return sameAddrCount == 1 ? sameAddr : 0;
 }
 
 void __NetInetShutdown()

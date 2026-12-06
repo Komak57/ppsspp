@@ -1605,6 +1605,8 @@ static int sceUtilityNpSigninShutdownStart() {
 		sigServer = InitSigAgent((net::NPAgentType)g_Config.proInfraServerType);
 		if (!sigServer || !sigServer->IsInitialized())
 			return hleLogError(Log::sceNet, SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND, "UPnP Signaling agent could not be started");
+		// The login reply set our NP ID before this agent existed.
+		sigServer->set_self_sig_info(*NpGetNpId());
 
 	}
 

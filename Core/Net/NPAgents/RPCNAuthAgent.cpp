@@ -25,14 +25,20 @@ namespace net {
 	}
 	RPCNAuthAgent::~RPCNAuthAgent() {
 		Disconnect();
+		if (attached_)
+			attached_->SessionClosed();
 	}
 
+	// The only way this connection ends, for both agents. Nothing reconnects it: the next
+	// Connect() comes from the sign-in dialog.
 	void RPCNAuthAgent::Disconnect() {
 		NOTICE_LOG(Log::sceNet, "NPAuthAgent::Disconnect()");
-		cancelled = true;
 		loggedIn = false;
+		cancelled = true;
 		// Also when the loop already ended by itself, so its thread gets joined.
 		stop_read_thread();
+		// Not while another thread is in the middle of a write.
+		std::lock_guard<std::mutex> guard(sendMtx_);
 		if (tls.enabled) {
 			// First shut down network I/O so ssl_read unblocks
 			ResetSSL();
@@ -70,9 +76,40 @@ namespace net {
 		if (ctxId != 0 || reqId != 0)
 			return static_cast<u64>(ctxId) << 32 | static_cast<u64>(reqId);
 
-		static std::atomic<u64> next{1};
+		return NextUid();
+	}
 
+	u64 RPCNAuthAgent::NextUid() {
+		static std::atomic<u64> next{1};
 		return next++;
+	}
+
+	void RPCNAuthAgent::Attach(RPCNAgent* agent) {
+		std::lock_guard<std::mutex> lock(buffer_mutex);
+		attached_ = agent;
+	}
+
+	// Waits out a reply that is being handed to the agent right now.
+	void RPCNAuthAgent::Detach(RPCNAgent* agent) {
+		std::lock_guard<std::mutex> lock(buffer_mutex);
+		if (attached_ == agent)
+			attached_ = nullptr;
+	}
+
+	// Waits for the reply to a blocking request. Gives up when the connection goes down, so a
+	// lost server can't hang the calling thread.
+	bool RPCNAuthAgent::WaitReply(BlockingCB& slot, u64 uid) {
+		std::unique_lock<std::mutex> lk(slot.m);
+		while (!slot.cv.wait_for(lk, std::chrono::milliseconds(100), [&] { return slot.done; })) {
+			if (connected)
+				continue;
+			lk.unlock();
+			// The callback refers to slot, which is about to go away.
+			std::lock_guard<std::mutex> lock(buffer_mutex);
+			pending.erase(uid);
+			return false;
+		}
+		return true;
 	}
 
 	void RPCNAuthAgent::start_read_thread() {
@@ -133,7 +170,22 @@ namespace net {
 			SceNpMatching2RequestId reqId = header.uid & 0xFFFFFFFF;
 			u64 retval = 0;
 
-			std::lock_guard<std::mutex> lock(buffer_mutex);
+			std::unique_lock<std::mutex> lock(buffer_mutex);
+			if (attached_) {
+				// Notifications, and replies to requests that are not ours, are the matching agent's.
+				const PacketType type = (PacketType)header.request;
+				const bool ours = pending.find(header.uid) != pending.end() || pendingTickets.find(header.uid) != pendingTickets.end();
+				if (type == PacketType::Notification || (type == PacketType::Reply && !ours)) {
+					const bool ok = attached_->Dispatch(buf);
+					lock.unlock();
+					if (!ok) {
+						Disconnect();
+						return;
+					}
+					buffer_cv.notify_all();
+					continue;
+				}
+			}
 			switch ((PacketType)header.request) {
 			case PacketType::Reply:
 				if (packet.Length() < RPCN_HEADER_SIZE + 1) {
@@ -203,8 +255,11 @@ namespace net {
 		}
 	}
 
+	// RPCN is one server and one login: the matching agent shares this connection.
 	std::unique_ptr<NPAgent> RPCNAuthAgent::CreateAgent() {
-		return net::CreateNPAgent(NPAgentType::RPCN, this->host_, this->port_);
+		auto agent = std::make_unique<RPCNAgent>(this->host_, this->port_, this);
+		Attach(agent.get());
+		return agent;
 	}
 	
 	bool RPCNAuthAgent::Connect(int maxTries, double timeout, bool* cancelConnect) {
@@ -432,8 +487,8 @@ namespace net {
 			return false;
 		}
 		if (isBlocking) {
-			std::unique_lock<std::mutex> lk(slot.m);
-			slot.cv.wait(lk, [&]{ return slot.done; });
+			if (!WaitReply(slot, reqId))
+				return 0;
 			return slot.response.value;
 		}
 		/*Packet response = Packet();
@@ -473,6 +528,7 @@ namespace net {
 		user_id.store(resp.stream->get<s64>());
 
 		NpSetNpId(g_Config.sInfraNpId);
+		loggedIn = true;
 
 		// Set Network Time
 		GetNetworkTime(NpCallback {
@@ -481,7 +537,6 @@ namespace net {
 			}, 
 			10*1000*1000
 		});
-		loggedIn = true;
 		return true;
 	}
 
@@ -526,8 +581,8 @@ namespace net {
 		}
 
 		if (isBlocking) {
-			std::unique_lock<std::mutex> lk(slot.m);
-			slot.cv.wait(lk, [&]{ return slot.done; });
+			if (!WaitReply(slot, reqId))
+				return 0;
 			return slot.response.value;
 		}
 		/*auto resp = take_pending_request(reqId);
@@ -579,8 +634,8 @@ namespace net {
 		}
 
 		if (isBlocking) {
-			std::unique_lock<std::mutex> lk(slot.m);
-			slot.cv.wait(lk, [&]{ return slot.done; });
+			if (!WaitReply(slot, reqId))
+				return 0;
 			return slot.response.value;
 		}
 		/*auto resp = take_pending_request(reqId);
@@ -633,8 +688,8 @@ namespace net {
 		}
 
 		if (isBlocking) {
-			std::unique_lock<std::mutex> lk(slot.m);
-			slot.cv.wait(lk, [&]{ return slot.done; });
+			if (!WaitReply(slot, reqId))
+				return 0;
 			return slot.response.value;
 		}
 		/*auto resp = take_pending_request(reqId);
@@ -691,8 +746,8 @@ namespace net {
 		}
 
 		if (isBlocking) {
-			std::unique_lock<std::mutex> lk(slot.m);
-			slot.cv.wait(lk, [&]{ return slot.done; });
+			if (!WaitReply(slot, reqId))
+				return 0;
 			return slot.response.value;
 		}
 		/*auto resp = take_pending_request(reqId);
@@ -805,8 +860,8 @@ namespace net {
 		}
 
 		if (isBlocking) {
-			std::unique_lock<std::mutex> lk(slot.m);
-			slot.cv.wait(lk, [&]{ return slot.done; });
+			if (!WaitReply(slot, reqId))
+				return 0;
 			return slot.response.value;
 		}
 		/*auto resp = take_pending_request(reqId);
@@ -872,8 +927,8 @@ namespace net {
 		}
 
 		if (isBlocking) {
-			std::unique_lock<std::mutex> lk(slot.m);
-			slot.cv.wait(lk, [&]{ return slot.done; });
+			if (!WaitReply(slot, reqId))
+				return 0;
 			return slot.response.value;
 		}
 		/*auto resp = take_pending_request(reqId);

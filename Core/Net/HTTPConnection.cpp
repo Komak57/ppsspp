@@ -250,7 +250,17 @@ bool HTTPConnection::SSLConnect(int connectionID, int maxTries, double timeout, 
 			return true;
 		retry:
 			INFO_LOG(Log::sceNet, "SSLConnect - Connection Failed, retrying");
-			ResetSSL();
+			// Reset the connection only. ResetSSL() also frees tls.sslConfig and clears
+			// tls.enabled, and nothing here calls InitializeSSL() again, so the next try
+			// failed with "No RNG was provided to the SSL module".
+			mbedtls_ssl_free(&tls.sslCtx);
+			mbedtls_ssl_init(&tls.sslCtx);
+			mbedtls_net_free(&tls.netCtx);
+			mbedtls_net_init(&tls.netCtx);
+			// Make the next try a full handshake: a server that has forgotten the saved
+			// session can reject the resume attempt.
+			if (sessions.find(connectionID) != sessions.end())
+				sessions[connectionID].hasSession = false;
 			continue;
 		}
 	}

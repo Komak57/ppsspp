@@ -479,7 +479,7 @@ namespace net {
                     {
                         std::lock_guard<std::mutex> lock(sig_mutex);
                         netInfo.publicAddr.store(new_addr_sig);
-                        auto local_ip = netInfo.publicAddr.load();
+                        auto local_ip = netInfo.localAddr.load();
 
                         if (new_addr_sig == local_ip) // Direct Connection
                             netInfo.natType.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE1);
@@ -558,9 +558,14 @@ namespace net {
             // Counts as an attempt either way, so a ping held back below is retried in 500ms.
             last_ping_time_ipv4 = std::chrono::steady_clock::now();
 
+            // RPCN only records a ping for a signed-in session, so the keep-alive lives and dies
+            // with it. The first one goes out as soon as this agent exists, right after login.
+            if (!npAuthServer || !npAuthServer->IsLoggedIn()) {
+                ERROR_LOG(Log::Signaling, "ProcessNATResponses called while not signed in");
+            }
             // NEVER send 0.0.0.0 as your localAddr
-            if (netInfo.localAddr == INADDR_ANY) {
-                WARN_LOG(Log::Signaling, "Holding the RPCN ping: user id %lld, local address %s, server %s",
+            else if (netInfo.localAddr == INADDR_ANY) {
+                ERROR_LOG(Log::Signaling, "ProcessNATResponses called without a localAddr: user id %lld, local address %s, server %s",
                     (long long)user_id.load(), ip2str(netInfo.localAddr.load()).c_str(), STUN_addr ? "resolved" : "unresolved");
             } else {
                 const auto ping = forge_ping_packet();
@@ -571,6 +576,7 @@ namespace net {
                 INFO_LOG(Log::Signaling, "PING -> RPCN");
                 if (!send_upnp_packet(ping, addr))
                     ERROR_LOG(Log::Signaling, "Failed to send IPv4 PING to RPCN");
+                last_ping_time_ipv4 = std::chrono::steady_clock::now();
             }
             //return std::chrono::duration_cast<std::chrono::microseconds>(500ms);
         }
@@ -636,6 +642,12 @@ namespace net {
         auto op_port = msg.src_port;
 		const auto* sp = reinterpret_cast<const SignalingPacket*>(msg.data.data());
 
+        // Would otherwise get a connection of its own that no room member matches.
+        if (sp->npid.handle.data[0] == 0) {
+            ERROR_LOG(Log::Signaling, "SIGSERV: dropping %s from %s:%d with no NP ID", SceNpSignalingCommand_string(sp->command), ip2str(op_addr).c_str(), op_port);
+            return;
+        }
+
         if (auto conn_id = get_conn_id_from_npid(sp->npid); conn_id != std::nullopt)
             INFO_LOG(Log::Signaling, "SIGSERV %s Packet Received from %s:%d(%s:%d)", SceNpSignalingCommand_string(sp->command), ip2str(op_addr).c_str(), op_port, sp->npid.ToString().c_str(), conn_id.value());
         else
@@ -649,6 +661,12 @@ namespace net {
         if (sp->command == SceNpSignalingCommand::Connect || sp->command == SceNpSignalingCommand::Info) {
             const u32 conn_id = get_always_conn_id(sp->npid);
             si = sig_peers.at(conn_id);
+        }
+        if (si && si->rejected && sp->command != SceNpSignalingCommand::Finished && sp->command != SceNpSignalingCommand::FinishedAck) {
+            ERROR_LOG(Log::Signaling, "FINISHED -> %s (rejected, no address from the server)", sp->npid.ToString().c_str());
+            sent_packet.command = SceNpSignalingCommand::Finished;
+            send_signaling_packet(sent_packet, op_addr, op_port);
+            return;
         }
         if (sp->command == SceNpSignalingCommand::Finished) {
             // User is unknown to us or the connection is inactive
@@ -882,6 +900,23 @@ namespace net {
             // __KernelResumeThreadFromWait(signalingThreadId, 0);
     }
 
+    // What the game is told when the server sent no address for a peer. The same code as the
+    // silence timeout, which is how this ended before, a minute later.
+    static constexpr s32 NO_ADDRESS_ERROR = SCE_NP_SIGNALING_ERROR_TIMEOUT;
+
+    // The handshake can't start without an address. Reports the connection dead now, and from
+    // then on answers anything that peer sends with FINISHED so its side gives up as well.
+    void RPCNSigAgent::reject_sig(u32 conn_id) {
+        std::lock_guard lock(mtx_);
+        auto it = sig_peers.find(conn_id);
+        if (it == sig_peers.end())
+            return;
+        std::shared_ptr<SceSignalingPeer> si = it->second;
+        ERROR_LOG(Log::Signaling, "No address for %s (member %d): rejecting the connection", si->npid.ToString().c_str(), si->member_id);
+        si->rejected = true;
+        update_si_status(si, SCE_NP_SIGNALING_CONN_STATUS_INACTIVE, NO_ADDRESS_ERROR);
+    }
+
     bool RPCNSigAgent::create_connection() {
         ERROR_LOG(Log::Signaling, "UNINPLEMENTED");
         return false;
@@ -1090,6 +1125,7 @@ namespace net {
         auto& si = sig_peers.at(conn_id);
         si->room_id = room_id;
         si->member_id = member_id;
+        si->rejected = false;
 
         // If connection exists from prior state notify
         if (si->conn_status != SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) {
@@ -1182,6 +1218,7 @@ namespace net {
         if (!si)
             return;
 
+        const bool port_moved = si->addr == new_addr && si->port != 0 && si->port != new_port;
         if (si->addr != new_addr || si->port != new_port)
         {
             in_addr addr_old, addr_new;
@@ -1192,10 +1229,22 @@ namespace net {
 
             si->addr = new_addr;
             si->port = new_port;
+            // Same peer, same alias: only where its datagrams go changes.
+            if (si->alias) {
+                if (si->alias == addr_old.s_addr) {
+                    // No member id, so the address itself was the alias.
+                    UnregisterSessionPeer(si->alias);
+                    si->alias = new_addr;
+                }
+                RegisterSessionPeer(si->alias, new_addr, htons(new_port));
+            }
 
-            // If we get here, and it's not a TYPE3, we are communicating, making it a Type 2
-            if (si->nat_type < SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2)
-                si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2;
+            if (port_moved)
+                si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE3;
+        } else if (si->nat_type > SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2)
+        {
+            // Heard from them on the address RPCN reported: the mapping is stable.
+            si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2;
         }
     }
 
@@ -1222,10 +1271,10 @@ namespace net {
             si->mapped_addr = new_addr;
             si->mapped_port = new_port;
 
-            if (si->addr == si->mapped_addr) // Direct Connection, Upgrade to Type 1
-                si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE1;
-            else if(si->port == si->mapped_port) // Direct Port, Upgrade to Type 2
-                si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2;
+            const u32 pub_addr = netInfo.publicAddr.load();
+            const u16 pub_port = netInfo.publicPort.load();
+            if (pub_addr != 0 && new_addr == pub_addr && new_port != pub_port)
+                netInfo.natType.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE3);
         }
     }
 
@@ -1242,8 +1291,12 @@ namespace net {
 
             // Register the peer DOWN into sceNetInet's session table so its socket
             // layer routes traffic to this address as P2P - without sceNetInet ever
-            // knowing the signaling layer exists.
-            RegisterSessionPeer(si->addr, htons(si->port));
+            // knowing the signaling layer exists. Outside a room there is no member id, and the
+            // real address stands in for the alias.
+            si->alias = SessionPeerAlias(si->member_id);
+            if (!si->alias)
+                si->alias = si->addr;
+            RegisterSessionPeer(si->alias, si->addr, htons(si->port));
 
             notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_Established, error_code);
 
@@ -1266,7 +1319,8 @@ namespace net {
             si->established_room_id = 0;
             si->established_member_id = 0;
             // Peer no longer active: drop it from sceNetInet's session table.
-            UnregisterSessionPeer(si->addr);
+            UnregisterSessionPeer(si->alias);
+            si->alias = 0;
             // si->sig_status = SCE_NP_SIGNALING_EVENT_DEAD;
             // Clear the mutual-activation flag too, otherwise a stale op_activated wedges the
             // next establishment: update_si_status would compute last==now==MUTUAL and never
@@ -1369,6 +1423,10 @@ namespace net {
             ERROR_LOG(Log::Signaling, "NOTI Malformed UserJoinedRoom notification");
             return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
         }
+        if (resp.error != (u8)ErrorType::NoError) {
+            ERROR_LOG(Log::Signaling, "NOTI UserJoinedRoom reported %s(%i)", PacketTypeNames[resp.error], resp.error);
+            return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
+        }
 
         auto def = defaultOptParams.find(SCE_NP_MATCHING2_ROOM_EVENT);
         if (def == defaultOptParams.end()) {
@@ -1418,6 +1476,12 @@ namespace net {
 
             // Attempt Signaling
             auto connId = init_sig(npid, room_id, member_id);
+            if (addr_p2p == 0 || port_p2p == 0) {
+                // The game hears about the member first, then that the connection failed.
+                int result = notifyRoomEventHandler(room_id, member_id, SCE_NP_MATCHING2_ROOM_EVENT_MemberJoined, notif_data.ptr);
+                reject_sig(connId);
+                return result;
+            }
             // Connect to Signaling Server
             connect(connId, addr_p2p, port_p2p);
 
