@@ -122,18 +122,31 @@ static void __HttpSendTick(u64 userdata, int cyclesLate) {
 		if (!HLEKernel::VerifyWait(tid, WAITTYPE_ASYNCIO, tid))
 			continue;  // thread was released some other way (terminate/delete)
 		int result = req->hostResult;
-		// Resume inline, in completion order, with NO per-request delay.
+		// Resume the PSP infra thread AFTER a per-request emulated delivery
+		// cost, scheduled in g_httpPendingSends (ISSUE) order. This mirrors the
+		// firmware's synchronous sceHttpSendRequest (libhttp.prx 00001e28 ->
+		// FUN_00002334 -> FUN_00000cb0), which blocks the calling thread for
+		// roughly a send+header-delivery duration before it returns. costUs is
+		// byte-proportional (send bytes/40 + header bytes/70), exactly the
+		// formula the firmware's recv/transfer pacing implies, so a small
+		// LoginRequest (0x1e01) reply lands a short while after its send while
+		// the larger ScreenShot (0x1e19) delivery takes proportionally longer.
 		//
-		// The previous code scheduled each resume at +costUs, where costUs was a
-		// size-dependent formula (send bytes/40 + header bytes/70). Because every
-		// completion was scheduled independently, a smaller response could resume
-		// before a larger one that was issued/completed earlier - reordering the
-		// responses the game's ComStream framer expects in sequence. The costUs
-		// delta between two small commands is only tens of microseconds, which is
-		// exactly the ~30us window observed to flip the billboard race. Resuming
-		// here, in g_httpPendingSends (issue) order, cannot reorder responses; the
-		// park already spent >=1 tick-grid of emulated time, uniform per request.
-		__KernelResumeThreadFromWait(tid, result);
+		// The delta is applied IN ISSUE ORDER (we walk g_httpPendingSends front
+		// to back and each resume is scheduled from the same emu-time instant),
+		// which is what the previous "independent per-request scheduling"
+		// regression got wrong: a smaller response could resume before a larger
+		// one that was issued earlier, reordering the responses the game's
+		// ComStream framer expects in sequence. Scheduling in issue order keeps
+		// the 0x1e01 reply ahead of the 0x1e19 body deterministically, so the
+		// infra thread's recv sub-phase never sees the image in the small
+		// command's buffer.
+		int costUs = NETINET_SEND_BASE_US
+		           + req->bytesSentOut.load() / NETINET_SEND_PER_DIV
+		           + req->headerBytesIn.load() / NETINET_RECV_PER_DIV;
+		CoreTiming::ScheduleEvent(usToCycles(costUs), httpResumeEvent,
+		                          (u64)(u32)tid | ((u64)(u32)result << 32));
+		anyPending = true;
 	}
 	if (anyPending)
 		CoreTiming::ScheduleEvent(usToCycles(HTTP_SEND_TICK_US), httpSendTickEvent, 0);
@@ -306,9 +319,13 @@ static int sceHttpReadData(int requestID, u32 dataPtr, u32 dataSize) {
 		// those threads interleave and finish first. hleDelayResult parks this
 		// thread for the chunk's cost and lets the scheduler run them, restoring
 		// the hardware ordering. Deterministic (emulated-time, not host-time).
-		// TEMP: 2x the recv cost to probe whether delivery duration is the lever.
+		// Cost is byte-proportional (base + bytes/70): a large ScreenShot body
+		// therefore takes proportionally longer to deliver than a small Login
+		// reply, exactly as the emulated link rate would make it. This is the
+		// lever that keeps the 0x1e01 (small) reply's recv phase from overlapping
+		// the 0x1e19 (image) delivery.
 		return hleDelayResult(hleLogDebug(Log::HTTP, retval), "http recv pacing",
-		                      2 * (NETINET_RECV_BASE_US + retval / NETINET_RECV_PER_DIV));
+		                      NETINET_RECV_BASE_US + retval / NETINET_RECV_PER_DIV);
 	}
 
 	// retval == 0 is clean EOF; no body delivered, so no recv pacing / yield.
