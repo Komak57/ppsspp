@@ -1229,6 +1229,15 @@ namespace net {
 
             si->addr = new_addr;
             si->port = new_port;
+            // Same peer, same alias: only where its datagrams go changes.
+            if (si->alias) {
+                if (si->alias == addr_old.s_addr) {
+                    // No member id, so the address itself was the alias.
+                    UnregisterSessionPeer(si->alias);
+                    si->alias = new_addr;
+                }
+                RegisterSessionPeer(si->alias, new_addr, htons(new_port));
+            }
 
             if (port_moved)
                 si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE3;
@@ -1282,8 +1291,12 @@ namespace net {
 
             // Register the peer DOWN into sceNetInet's session table so its socket
             // layer routes traffic to this address as P2P - without sceNetInet ever
-            // knowing the signaling layer exists.
-            RegisterSessionPeer(si->addr, htons(si->port));
+            // knowing the signaling layer exists. Outside a room there is no member id, and the
+            // real address stands in for the alias.
+            si->alias = SessionPeerAlias(si->member_id);
+            if (!si->alias)
+                si->alias = si->addr;
+            RegisterSessionPeer(si->alias, si->addr, htons(si->port));
 
             notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_Established, error_code);
 
@@ -1306,7 +1319,8 @@ namespace net {
             si->established_room_id = 0;
             si->established_member_id = 0;
             // Peer no longer active: drop it from sceNetInet's session table.
-            UnregisterSessionPeer(si->addr);
+            UnregisterSessionPeer(si->alias);
+            si->alias = 0;
             // si->sig_status = SCE_NP_SIGNALING_EVENT_DEAD;
             // Clear the mutual-activation flag too, otherwise a stale op_activated wedges the
             // next establishment: update_si_status would compute last==now==MUTUAL and never

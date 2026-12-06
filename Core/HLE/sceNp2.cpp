@@ -1902,7 +1902,7 @@ static int sceNpMatching2SignalingGetPeerNetInfoResult(int ctxId, u32 signalingR
 		netInfo->port = htons(si->mapped_port);
 	}
 
-	netInfo->localAddr = si->addr;			// Peer's NAT-bypass address
+	netInfo->localAddr = si->alias ? si->alias : si->addr;	// Peer's NAT-bypass address, as the socket layer knows it
 	netInfo->mappedAddr = si->mapped_addr;	// Public address the peer sends from
 	netInfo->natStatus = si->nat_type;
 	netInfo->UPnPStatus = (g_PortManager.GetInitState() == UPNP_INITSTATE_DONE ? SCE_NP_SIGNALING_NETINFO_UPNP_STATUS_VALID : SCE_NP_SIGNALING_NETINFO_UPNP_STATUS_INVALID);
@@ -2003,8 +2003,9 @@ static int sceNpMatching2SignalingGetConnectionStatus(int ctxId, u32 self, u32 r
 	case SCE_NP_SIGNALING_CONN_STATUS_ACTIVE:
 		NOTICE_LOG(Log::sceNp2, " - ACTIVE");
 		Memory::WriteUnchecked_U32(SCE_NP_SIGNALING_CONN_STATUS_ACTIVE, connInfoPtr);
-		Memory::WriteUnchecked_U32(si->addr, ipAddrPtr);
-		NOTICE_LOG(Log::sceNp2, " - IP Addr: %s", ip2str(si->addr).c_str());
+		// The alias, not the real address: it is what the socket layer routes on.
+		Memory::WriteUnchecked_U32(si->alias ? si->alias : si->addr, ipAddrPtr);
+		NOTICE_LOG(Log::sceNp2, " - IP Addr: %s (really %s)", ip2str(si->alias ? si->alias : si->addr).c_str(), ip2str(si->addr).c_str());
 		Memory::WriteUnchecked_U16(htons(si->port), portPtr);
 		NOTICE_LOG(Log::sceNp2, " - Port: %d", si->port);
 		break;

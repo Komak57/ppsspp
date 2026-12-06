@@ -69,10 +69,21 @@ static const int NETINET_IDLE_POLL_US = 200;
 // sceNetInet itself must never depend on the signaling/NP layer - this is the
 // one-way seam that keeps it a standalone socket system.
 //   addr/port are network order; port 0 = wildcard (any port at that address).
-void RegisterSessionPeer(u32 addr, u16 port);
-void UnregisterSessionPeer(u32 addr);
-bool IsSessionPeer(u32 addr);
-u16 GetSessionPeerPort(u32 addr);
+//
+// A peer is keyed by an alias address, which is what the game and every socket see. The real
+// endpoint is only used for the physical send and to recognise where a datagram came from, so
+// two peers behind one public address stay apart.
+// 240.0.x.y, the room member id in the low 16 bits. 0 for member id 0.
+u32 SessionPeerAlias(u16 memberId);
+void RegisterSessionPeer(u32 alias, u32 addr, u16 port);
+void UnregisterSessionPeer(u32 alias);
+bool IsSessionPeer(u32 alias);
+u16 GetSessionPeerPort(u32 alias);
+// The peer's real address, or 0 if the alias is not registered.
+u32 GetSessionPeerAddr(u32 alias);
+// The alias of the peer a datagram from addr:port belongs to, or 0. Falls back to the address
+// alone when exactly one peer has it, for a NAT that moved the port.
+u32 FindSessionPeer(u32 addr, u16 port);
 
 void __NetInetShutdown();
 // CoreTiming event used to apply async-op results on the emu thread (worker
