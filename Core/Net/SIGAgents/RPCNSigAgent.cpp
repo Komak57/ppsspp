@@ -642,6 +642,12 @@ namespace net {
         auto op_port = msg.src_port;
 		const auto* sp = reinterpret_cast<const SignalingPacket*>(msg.data.data());
 
+        // Would otherwise get a connection of its own that no room member matches.
+        if (sp->npid.handle.data[0] == 0) {
+            ERROR_LOG(Log::Signaling, "SIGSERV: dropping %s from %s:%d with no NP ID", SceNpSignalingCommand_string(sp->command), ip2str(op_addr).c_str(), op_port);
+            return;
+        }
+
         if (auto conn_id = get_conn_id_from_npid(sp->npid); conn_id != std::nullopt)
             INFO_LOG(Log::Signaling, "SIGSERV %s Packet Received from %s:%d(%s:%d)", SceNpSignalingCommand_string(sp->command), ip2str(op_addr).c_str(), op_port, sp->npid.ToString().c_str(), conn_id.value());
         else
