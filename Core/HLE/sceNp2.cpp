@@ -1633,9 +1633,12 @@ static int sceNpMatching2AbortRequest(int ctxId, u32 reqId)
 	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
 	
 	// Find the handler matching the request_id
+	// OFW keeps the handler, and reports SCE_NP_MATCHING2_ERROR_INVALID_REQUEST_ID if it doesn't exist
+	// PSP2i frequently calls this when closing some menus, which can throw errors elsewhere
 	auto it = npMatching2Handlers.find(reqId);
 	if (it == npMatching2Handlers.end())
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_INVALID_REQUEST_ID, "Request already completed");
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_OKAY, "Request already completed");
+		// return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_INVALID_REQUEST_ID, "Request already completed");
 
 	// Assign an event with reqId 0 to matching handler
 	notifyRequestHandler(it->second.ctx_id, it->first, it->second.event_type, SCE_NP_MATCHING2_ERROR_ABORTED, 0);
