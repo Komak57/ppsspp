@@ -429,15 +429,20 @@ int HTTPRequest::readData(u32 destDataPtr, u32 size) {
 	int pack = (int)std::min(remainingLength, size);
 	int obtained = 0;
 	// Top up only when the response has more data and we buffered less than
-	// requested. Short reads are fine (firmware returns partial data too);
-	// Read blocks only while zero bytes are available, bounded by dataTimeout_.
+	// requested. We pass waitAll=true so this read BLOCKS until the full 'pack'
+	// bytes arrive or the body is exhausted - matching the firmware
+	// sceHttpReadData contract (libhttp.prx 0000183c), which loops on the socket
+	// until N bytes are collected and only returns 0 at true EOF. The game's
+	// infra-thread recv loop (do { n = readData(...) } while (received <
+	// contentLength)) relies on that: a premature 0 or short read at the wrong
+	// wall-clock instant leaves its fixed command buffer holding the wrong body.
 	if (remainingLength > 0 && readbuf.size() < size) {
 		DEBUG_LOG(Log::sceNet, "ReadResponseEntity - Reading %i bytes of the %i bytes remaining", pack, remainingLength);
 		int ret;
 		if (tls.enabled)
-			ret = readbuf.Read(tls.netCtx.fd, pack, &tls, dataTimeout_, &cancelled, false);
+			ret = readbuf.Read(tls.netCtx.fd, pack, &tls, dataTimeout_, &cancelled, true);
 		else
-			ret = readbuf.Read(fd, pack, nullptr, dataTimeout_, &cancelled, false);
+			ret = readbuf.Read(fd, pack, nullptr, dataTimeout_, &cancelled, true);
 		if (ret < 0 && readbuf.size() == 0) {
 			ERROR_LOG(Log::sceNet, "Unable to read HTTP response entity: %d", ret);
 			// Don't fall through to a 0 return: the game treats 0 as EOF and would

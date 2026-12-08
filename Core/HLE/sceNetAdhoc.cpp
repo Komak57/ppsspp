@@ -1900,6 +1900,20 @@ void __AdhocNotifInit() {
 	sendTargetPeers.clear();
 }
 
+// Starts the built-in server if it is wanted and not already running. Returns true if a start
+// was attempted (the thread still skips itself when the configured address already has a server).
+static bool StartBuiltinAdhocServer() {
+	if (!g_Config.bEnableWlan || !g_Config.bEnableAdhocServer || adhocServerRunning) {
+		return false;
+	}
+	// A previous attempt that skipped has already returned.
+	if (adhocServerThread.joinable()) {
+		adhocServerThread.join();
+	}
+	adhocServerThread = std::thread(proAdhocServerThread, SERVER_PORT);
+	return true;
+}
+
 void __NetAdhocInit() {
 	friendFinderRunning = false;
 	netAdhocInited = false;
@@ -1908,11 +1922,8 @@ void __NetAdhocInit() {
 	__AdhocNotifInit();
 	__AdhocServerInit();
 
-	// Create built-in AdhocServer Thread
 	adhocServerRunning = false;
-	if (g_Config.bEnableWlan && g_Config.bEnableAdhocServer) {
-		adhocServerThread = std::thread(proAdhocServerThread, SERVER_PORT);
-	}
+	StartBuiltinAdhocServer();
 }
 
 u32 sceNetAdhocInit() {
@@ -1991,6 +2002,14 @@ int sceNetAdhocctlInit(int stackSize, int prio, u32 productAddr) {
 	threadAdhocID = __KernelCreateThread("AdhocThread", __KernelGetCurThreadModuleId(), dummyThreadHackAddr, prio, stackSize, PSP_THREAD_ATTR_USER, 0, true);
 	if (threadAdhocID > 0) {
 		__KernelStartThread(threadAdhocID, 0, 0);
+	}
+
+	// The server address may have changed since boot (settings, per-game config), so the boot-time
+	// decision can be stale. Give a server we just started time to listen before we connect to it.
+	if (!friendFinderRunning && StartBuiltinAdhocServer()) {
+		for (int i = 0; i < 30 && !adhocServerRunning; i++) {
+			sleep_ms(10, "adhoc-server-start");
+		}
 	}
 
 	// TODO: Merging friendFinder (real) thread to AdhocThread (fake) thread on PSP side
