@@ -16,6 +16,10 @@
 // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
 
 #pragma once
+#include <optional>
+#include <string>
+#include <vector>
+
 #include "NpTypes.h"
 #include "Np2Types.h"
 #include "Core/HLE/sceNetInet.h"
@@ -176,6 +180,135 @@ struct PipePacket {
 	PSPPointer<SignalingPacket> sig_packet;
 	PSPPointer<SceNetInetSockaddr> unk4;
 };
+
+// Host-side forms of the PSP's matching structures: the same fields, with every pointer replaced
+// by the value or list it points to. They belong to no server's protocol. A backend fills one
+// in from whatever it received and passes it to sceNpSignalingReceiveNotification().
+struct NpBinAttr {
+	u16 id = 0;
+	std::vector<u8> data;
+};
+
+struct NpRoomBinAttrInternal {
+	u64 updateDate = 0;
+	u16 updateMemberId = 0;
+	NpBinAttr data;
+};
+
+struct NpRoomMemberBinAttrInternal {
+	u64 updateDate = 0;
+	NpBinAttr data;
+};
+
+struct NpRoomGroup {
+	u8 groupId = 0;
+	bool withPassword = false;
+	bool withLabel = false;
+	SceNpMatching2GroupLabel label{};
+	u32 slotNum = 0;
+	u32 curGroupMemberNum = 0;
+};
+
+struct NpUserInfo {
+	SceNpId npId{};
+	bool hasOnlineName = false;
+	SceNpOnlineName onlineName{};
+	bool hasAvatarUrl = false;
+	SceNpAvatarUrl avatarUrl{};
+};
+
+struct NpRoomMemberDataInternal {
+	NpUserInfo userInfo;
+	u64 joinDate = 0;
+	u16 memberId = 0;
+	u8 teamId = 0;
+	bool hasRoomGroup = false;
+	NpRoomGroup roomGroup;
+	u8 natType = 0;
+	u32 flagAttr = 0;
+	std::vector<NpRoomMemberBinAttrInternal> roomMemberBinAttrInternal;
+};
+
+struct NpRoomDataInternal {
+	u16 serverId = 0;
+	u32 worldId = 0;
+	u64 lobbyId = 0;
+	u64 roomId = 0;
+	u64 passwordSlotMask = 0;
+	u32 maxSlot = 0;
+	std::vector<NpRoomMemberDataInternal> members;
+	u16 ownerId = 0;
+	std::vector<NpRoomGroup> roomGroup;
+	u32 flagAttr = 0;
+	std::vector<NpRoomBinAttrInternal> roomBinAttrInternal;
+};
+
+// What each notification carries. The comment names the NpNotificationType it goes with.
+
+// UserJoinedRoom, UserLeftRoom
+struct NpRoomMemberUpdateInfo {
+	u64 roomId = 0;
+	NpRoomMemberDataInternal roomMemberDataInternal;
+	u8 eventCause = 0;
+	SceNpMatching2PresenceOptionData optData{};
+};
+
+// RoomDestroyed
+struct NpRoomUpdateInfo {
+	u64 roomId = 0;
+	u8 eventCause = 0;
+	s32 errorCode = 0;
+	SceNpMatching2PresenceOptionData optData{};
+};
+
+// UpdatedRoomDataInternal
+struct NpRoomDataInternalUpdateInfo {
+	u64 roomId = 0;
+	NpRoomDataInternal newRoomDataInternal;
+	u32 prevFlagAttr = 0;
+	u64 prevRoomPasswordSlotMask = 0;
+	// Ids of the attributes that changed.
+	std::vector<u16> newRoomBinAttrInternal;
+};
+
+// UpdatedRoomMemberDataInternal
+struct NpRoomMemberDataInternalUpdateInfo {
+	u64 roomId = 0;
+	NpRoomMemberDataInternal newRoomMemberDataInternal;
+	u32 prevFlagAttr = 0;
+	u8 prevTeamId = 0;
+	// Ids of the attributes that changed.
+	std::vector<u16> newRoomMemberBinAttrInternal;
+};
+
+// RoomMessageReceived
+struct NpRoomMessageInfo {
+	u64 roomId = 0;
+	u16 memberId = 0;
+	bool filtered = false;
+	u8 castType = 0;
+	// One member id, a list of them, or a team id, as castType says.
+	std::vector<u16> dst;
+	bool hasSrcMember = false;
+	NpUserInfo srcMember;
+	std::vector<u8> msg;
+};
+
+// The order of the function table in sceNpSignaling.cpp.
+enum class NpNotificationType {
+	UserJoinedRoom,
+	UserLeftRoom,
+	RoomDestroyed,
+	UpdatedRoomDataInternal,
+	UpdatedRoomMemberDataInternal,
+	RoomMessageReceived,
+	Count,
+};
+
+// The one way in for every notification, whichever server it came from. `object` is the
+// struct that `type` names above. It is copied into PSP memory and the game's callback for
+// the event is queued. Anything else a server's notification calls for is that backend's job.
+int sceNpSignalingReceiveNotification(NpNotificationType type, const void *object);
 
 int sceNpSignalingInit(int threadStackSize, u32 theadPriority);
 int sceNpSignalingStop();

@@ -25,6 +25,9 @@ namespace net {
 			bool IsConnected() override;
 			// Handles one reply or notification. Returns false if the connection has to be dropped.
 			bool Dispatch(RPCNResponse& buf);
+			// A notification from the server: decodes it, does what RPCN needs done for it (the
+			// room cache, signaling to the peer), and hands the game's part to sceNpSignaling.
+			int Notify(NotificationType type, RPCNResponse& resp);
 			// The session is being destroyed.
 			void SessionClosed() { session_ = nullptr; }
 			bool Login(const char* npid, const char* token, const char* password, std::optional<NpCallback> cb = std::nullopt) override;

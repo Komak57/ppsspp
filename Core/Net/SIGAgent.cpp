@@ -86,48 +86,4 @@ namespace net {
 
 	// Notification Functions
 
-	int SIGAgent::UserJoinedRoom(net::RPCNResponse resp) {
-		return 0;
-	}
-
-	int SIGAgent::UserLeftRoom(net::RPCNResponse resp) {
-		return 0;
-	}
-
-	int SIGAgent::RoomDestroyed(net::RPCNResponse resp) {
-		return 0;
-	}
-
-	int SIGAgent::UpdatedRoomDataInternal(net::RPCNResponse resp) {
-		return 0;
-	}
-
-	int SIGAgent::UpdatedRoomMemberDataInternal(net::RPCNResponse resp) {
-		return 0;
-	}
-
-	int SIGAgent::RoomMessageReceived(net::RPCNResponse resp) {
-		return 0;
-	}
-
-	void SIGAgent::SignalingHelper(net::RPCNResponse resp) {
-	}
-
-	void SIGAgent::MemberJoinedRoomGUI(net::RPCNResponse resp) {
-	}
-
-	void SIGAgent::MemberLeftRoomGUI(net::RPCNResponse resp) {
-	}
-
-	void SIGAgent::RoomDisappearedGUI(net::RPCNResponse resp) {
-	}
-
-	void SIGAgent::RoomOwnerChangedGUI(net::RPCNResponse resp) {
-	}
-
-	void SIGAgent::UserKickedGUI(net::RPCNResponse resp) {
-	}
-
-	void SIGAgent::QuickMatchCompleteGUI(net::RPCNResponse resp) {
-	}
 }

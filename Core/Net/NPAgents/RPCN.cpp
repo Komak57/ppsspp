@@ -3,6 +3,7 @@
 
 #include "Core/Net/NPAgent.h"
 #include "Core/Net/NPAgents/RPCN.h"
+#include "Core/HLE/sceNpSignaling.h"
 #include <TimeUtil.h>
 #include <chrono>
 #include <Core/HLE/HLE.h>
@@ -257,20 +258,20 @@ namespace net {
 				break;
 				case PacketType::Notification:
 				switch ((NotificationType)header.command) {
-				case NotificationType::UserJoinedRoom: sigServer->UserJoinedRoom(buf); break;
-				case NotificationType::RoomMessageReceived: sigServer->RoomMessageReceived(buf); break;
-				case NotificationType::UserLeftRoom: sigServer->UserLeftRoom(buf); break;
-				case NotificationType::RoomDestroyed: sigServer->RoomDestroyed(buf); break;
-				case NotificationType::UpdatedRoomDataInternal: sigServer->UpdatedRoomDataInternal(buf); break;
-				case NotificationType::UpdatedRoomMemberDataInternal: sigServer->UpdatedRoomMemberDataInternal(buf); break;
-				case NotificationType::SignalingHelper: sigServer->SignalingHelper(buf); break;
+				case NotificationType::UserJoinedRoom: Notify(NotificationType::UserJoinedRoom, buf); break;
+				case NotificationType::RoomMessageReceived: Notify(NotificationType::RoomMessageReceived, buf); break;
+				case NotificationType::UserLeftRoom: Notify(NotificationType::UserLeftRoom, buf); break;
+				case NotificationType::RoomDestroyed: Notify(NotificationType::RoomDestroyed, buf); break;
+				case NotificationType::UpdatedRoomDataInternal: Notify(NotificationType::UpdatedRoomDataInternal, buf); break;
+				case NotificationType::UpdatedRoomMemberDataInternal: Notify(NotificationType::UpdatedRoomMemberDataInternal, buf); break;
+				case NotificationType::SignalingHelper: Notify(NotificationType::SignalingHelper, buf); break;
 					// GUI
-				case NotificationType::MemberJoinedRoomGUI: sigServer->MemberJoinedRoomGUI(buf); break;
-				case NotificationType::MemberLeftRoomGUI: sigServer->MemberLeftRoomGUI(buf); break;
-				case NotificationType::RoomDisappearedGUI: sigServer->RoomDisappearedGUI(buf); break;
-				case NotificationType::RoomOwnerChangedGUI: sigServer->RoomOwnerChangedGUI(buf); break;
-				case NotificationType::UserKickedGUI: sigServer->UserKickedGUI(buf); break;
-				case NotificationType::QuickMatchCompleteGUI: sigServer->QuickMatchCompleteGUI(buf); break;
+				case NotificationType::MemberJoinedRoomGUI:
+				case NotificationType::MemberLeftRoomGUI:
+				case NotificationType::RoomDisappearedGUI:
+				case NotificationType::RoomOwnerChangedGUI:
+				case NotificationType::UserKickedGUI:
+				case NotificationType::QuickMatchCompleteGUI:
 					ERROR_LOG(Log::sceNet, "Unhandled GUI Notification: %s", NotificationTypeNames[header.command]);
 					break;
 				default:
@@ -3098,387 +3099,326 @@ namespace net {
 
 // Notifications from the server.
 namespace net {
-    // ====================================
-    // Notification Functions
-    // ====================================
-    #pragma region Notifications
-    int RPCNSigAgent::UserJoinedRoom(net::RPCNResponse resp) {
-        WARN_LOG(Log::Signaling, "NOTI UserJoinedRoom");
-        auto notification = resp.stream->get_flatbuffer<NotificationUserJoinedRoom>();
-        if (resp.stream->is_error()) {
-            ERROR_LOG(Log::Signaling, "NOTI Malformed UserJoinedRoom notification");
-            return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
-        }
-        if (resp.error != (u8)ErrorType::NoError) {
-            ERROR_LOG(Log::Signaling, "NOTI UserJoinedRoom reported %s(%i)", PacketTypeNames[resp.error], resp.error);
-            return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
-        }
-
-        auto def = defaultOptParams.find(SCE_NP_MATCHING2_ROOM_EVENT);
-        if (def == defaultOptParams.end()) {
-            ERROR_LOG(Log::Signaling, "Default ROOM_EVENT handler not Found");
-            return SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND;
-        }
-        auto _context = ctx.find(def->second.ctx_id);
-        if (_context == ctx.end()) {
-            ERROR_LOG(Log::Signaling, "Context not Found");
-            return SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND;
-        }
-
-        const SceNpMatching2RoomId room_id = notification->room_id();
-
-        u32 _size = sizeof(SceNpMatching2RoomMemberUpdateInfo);
-        u32 ptr = np_memory.Alloc(_size);
-        auto notif_data = PSPPointer<SceNpMatching2RoomMemberUpdateInfo>::Create(ptr);
-        RPCNHelpers::RoomMemberUpdateInfo_to_SceNpMatching2RoomMemberUpdateInfo(np_memory, notification->update_info(), notif_data, _context->second->include_onlinename, _context->second->include_avatarurl);
-
-        /*char buffer[256];
-        snprintf(buffer, sizeof(buffer), "%s Joined the room",
-            notif_data->roomMemberDataInternal->userInfo.npId.handle.data);
-        g_OSD.Show(OSDType::MESSAGE_SUCCESS, buffer, 3.0f);
-        NOTICE_LOG(Log::Signaling, "User %s(%d) joined the room(%d)", notif_data->roomMemberDataInternal->userInfo.npId.handle.data, notif_data->roomMemberDataInternal->memberId, room_id);*/
-
-        // Ensures we do not call the callback if the room is not in the cache(ie we left the room already)
-        if (!npServer->cache.Exists(room_id)) {
-            //get_match2_event(event_key, 0, 0);
-            return SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND;
-        }
-        // Cache new Room Member
-        npServer->cache.AddMember(room_id, *notif_data->roomMemberDataInternal);
-
-        // We initiate signaling if necessary
-        if (const auto* SceSignalingPeer = notification->signaling())
-        {
-            const u32 addr_p2p = RPCNHelpers::RegisterIp(SceSignalingPeer->ip());
-            u16 port_p2p = SceSignalingPeer->port();
-            auto n = GetI18NCategory(I18NCat::NETWORKING);
-            if (port_p2p != SCE_SIGN_PORT)
-                g_OSD.Show(OSDType::MESSAGE_WARNING, std::string(n->T("SH: Player Joining")) + std::string(" [") + std::string(notif_data->roomMemberDataInternal->userInfo.npId.ToString()) + std::string("]:") + std::to_string(SCE_SIGN_PORT) + std::string(" -> ") + std::to_string(port_p2p), 0.0f, "userjoinroom");
-            else
-                g_OSD.Show(OSDType::MESSAGE_SUCCESS, std::string(n->T("SH: Player Joining")) + std::string(" [") + std::string(notif_data->roomMemberDataInternal->userInfo.npId.ToString()) + std::string("]:") + std::to_string(port_p2p), 0.0f, "userjoinroom");
-
-            const SceNpMatching2RoomMemberId member_id = notif_data->roomMemberDataInternal->memberId;
-            const SceNpId& npid = notif_data->roomMemberDataInternal->userInfo.npId;
-
-            // Attempt Signaling
-            auto connId = init_sig(npid, room_id, member_id);
-            if (addr_p2p == 0 || port_p2p == 0) {
-                // The game hears about the member first, then that the connection failed.
-                int result = notifyRoomEventHandler(room_id, member_id, SCE_NP_MATCHING2_ROOM_EVENT_MemberJoined, notif_data.ptr);
-                reject_sig(connId);
-                return result;
-            }
-            // Connect to Signaling Server
-            connect(connId, addr_p2p, port_p2p);
-
-            return notifyRoomEventHandler(room_id, notif_data->roomMemberDataInternal->memberId, SCE_NP_MATCHING2_ROOM_EVENT_MemberJoined, notif_data.ptr);
-        }
-
-        /*if (room_event_cb)
-        {
-            sysutil_register_cb([room_event_cb = this->room_event_cb, room_id, event_key, room_event_cb_ctx = this->room_event_cb_ctx, room_event_cb_arg = this->room_event_cb_arg, size = edata.size()](ppu_thread& cb_ppu) -> s32
-            {
-                room_event_cb(cb_ppu, room_event_cb_ctx, room_id, SCE_NP_MATCHING2_ROOM_EVENT_MemberJoined, event_key, 0, size, room_event_cb_arg);
-                return 0;
-            });
-        }*/
-        //notifySignalingHandlers(resp.header.uid, room_id, SCE_NP_MATCHING2_ROOM_EVENT_MemberJoined, event_key, 0, _size);
-        return notifyRoomEventHandler(room_id, notif_data->roomMemberDataInternal->memberId, SCE_NP_MATCHING2_ROOM_EVENT_MemberJoined, notif_data.ptr);
-    }
-
-    int RPCNSigAgent::UserLeftRoom(net::RPCNResponse resp) {
-        WARN_LOG(Log::Signaling, "NOTI UserLeftRoom");
-
-        SceNpMatching2RoomId room_id = resp.stream->get<u64>();
-        const auto* update_info = resp.stream->get_flatbuffer<RoomMemberUpdateInfo>();
-
-        if (resp.stream->is_error())
-        {
-            ERROR_LOG(Log::Signaling, "NOTI UserLeftRoom Malformed UserLeftRoom notification");
-            return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
-        }
-
-        auto def = defaultOptParams.find(SCE_NP_MATCHING2_ROOM_EVENT);
-        if (def == defaultOptParams.end()) {
-            ERROR_LOG(Log::Signaling, "Default ROOM_EVENT handler not Found");
-            return SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND;
-        }
-        auto _context = ctx.find(def->second.ctx_id);
-        if (_context == ctx.end()) {
-            ERROR_LOG(Log::Signaling, "Context not Found");
-            return SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND;
-        }
-
-        //auto [include_onlinename, include_avatarurl] = get_match2_context_options(room_event_cb_ctx);
-
-        u32 _size = sizeof(SceNpMatching2RoomMemberUpdateInfo);
-        u32 ptr = np_memory.Alloc(_size);
-        auto notif_data = PSPPointer<SceNpMatching2RoomMemberUpdateInfo>::Create(ptr);
-        RPCNHelpers::RoomMemberUpdateInfo_to_SceNpMatching2RoomMemberUpdateInfo(np_memory, update_info, notif_data, _context->second->include_onlinename, _context->second->include_avatarurl);
-
-        NOTICE_LOG(Log::Signaling, "NOTI UserLeftRoom User %s(%d) left room(%d)", notif_data->roomMemberDataInternal->userInfo.npId.ToString().c_str(), notif_data->roomMemberDataInternal->memberId, room_id);
-
-        // Ensures we do not call the callback if the room is not in the cache(ie we left the room already)
-        if (!npServer->cache.Exists(room_id)) {
-            //get_match2_event(event_key, 0, 0);
-            return SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND;
-        }
-        auto n = GetI18NCategory(I18NCat::NETWORKING);
-        g_OSD.Show(OSDType::MESSAGE_ERROR, std::string(n->T("SH: Player Leaving")) + std::string(" [") + std::string(notif_data->roomMemberDataInternal->userInfo.npId.ToString()) + std::string("]"), 0.0f, "userleaveroom");
-        // FIXME: This forces a disconnect, but the process should be a clean exit.
-        //		This happens when a user stops the emulator, but doesn't log out first
-        //		We should probably log out cleanly when emulation stops, and handle this
-        //		a different way when a sudden disconnect occurs.
-        //auto conn_id = get_conn_id_from_npid(notif_data->roomMemberDataInternal->userInfo.npId);
-        //if (conn_id) {
-        //	//stop_sig(conn_id.value(), false);
-        //}
-        // Enqueue the room MemberLeft event BEFORE tearing down signaling.
-        int room_event_result = notifyRoomEventHandler(room_id, notif_data->roomMemberDataInternal->memberId, SCE_NP_MATCHING2_ROOM_EVENT_MemberLeft, notif_data.ptr);
-
-        auto conn_id = get_conn_id_from_npid(notif_data->roomMemberDataInternal->userInfo.npId);
-        if (conn_id) {
-            auto si = sig_peers.at(conn_id.value());
-            update_si_status(si, SCE_NP_SIGNALING_CONN_STATUS_INACTIVE, SCE_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_PEER);
-
-            // P2P socket remains bound to VPort 0 - no unsubscribe needed
-        }
-        npServer->cache.RemoveMember(room_id, notif_data->roomMemberDataInternal->memberId);
-
-        //extra_nps::print_SceNpMatching2RoomMemberDataInternal(notif_data->roomMemberDataInternal.get_ptr());
-
-        return room_event_result;
-    }
-
-    int RPCNSigAgent::RoomDestroyed(net::RPCNResponse resp) {
-        WARN_LOG(Log::Signaling, "NOTI RoomDestroyed");
-
-        SceNpMatching2RoomId room_id = resp.stream->get<u64>();
-        const auto* update_info = resp.stream->get_flatbuffer<RoomUpdateInfo>();
-
-        if (resp.stream->is_error())
-        {
-            ERROR_LOG(Log::Signaling, "NOTI Malformed RoomDestroyed notification");
-            return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
-        }
-
-        auto def = defaultOptParams.find(SCE_NP_MATCHING2_ROOM_EVENT);
-        if (def == defaultOptParams.end()) {
-            ERROR_LOG(Log::Signaling, "Default ROOM_EVENT handler not Found");
-            return SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND;
-        }
-        auto _context = ctx.find(def->second.ctx_id);
-        if (_context == ctx.end()) {
-            ERROR_LOG(Log::Signaling, "Context not Found");
-            return SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND;
-        }
-
-        u32 _size = sizeof(SceNpMatching2RoomUpdateInfo);
-        u32 ptr = np_memory.Alloc(_size);
-        auto notif_data = PSPPointer<SceNpMatching2RoomUpdateInfo>::Create(ptr);
-        RPCNHelpers::RoomUpdateInfo_to_SceNpMatching2RoomUpdateInfo(update_info, notif_data);
-
-        // Remove room from cache - RPCS3 doesn't do this here?
-        //npServer->cache.RemoveRoom(room_id);
-
-        NOTICE_LOG(Log::Signaling, "NOTI RoomDestroyed Received notification that room(%d) was destroyed", room_id);
-
-        DisconnectUsers(room_id);
-        //disconnect_sig2_users(room_id);
-        auto conn_id = get_conn_id_from_npid(*NpGetNpId());
-
-        return notifyRoomEventHandler(room_id, 0, SCE_NP_MATCHING2_ROOM_EVENT_RoomDestroyed, notif_data.ptr);
-    }
-
-    int RPCNSigAgent::UpdatedRoomDataInternal(net::RPCNResponse resp) {
-        WARN_LOG(Log::Signaling, "NOTI UpdatedRoomDataInternal");
-
-        auto def = defaultOptParams.find(SCE_NP_MATCHING2_ROOM_EVENT);
-        if (def == defaultOptParams.end()) {
-            ERROR_LOG(Log::Signaling, "Default ROOM_EVENT handler not Found");
-            return SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND;
-        }
-        auto _context = ctx.find(def->second.ctx_id);
-        if (_context == ctx.end()) {
-            ERROR_LOG(Log::Signaling, "Context not Found");
-            return SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND;
-        }
-
-        SceNpMatching2RoomId room_id = resp.stream->get<u64>();
-        const auto* update_info = resp.stream->get_flatbuffer<RoomDataInternalUpdateInfo>();
-
-        if (resp.stream->is_error())
-        {
-            ERROR_LOG(Log::Signaling, "NOTI Malformed UpdatedRoomDataInternal notification");
-            return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
-        }
-
-        u32 _size = sizeof(SceNpMatching2RoomDataInternalUpdateInfo);
-        u32 ptr = np_memory.Alloc(_size);
-        auto notif_data = PSPPointer<SceNpMatching2RoomDataInternalUpdateInfo>::Create(ptr);
-        SceNpId* npId = NpGetNpId();
-        RPCNHelpers::RoomDataInternalUpdateInfo_to_SceNpMatching2RoomDataInternalUpdateInfo(np_memory, update_info, notif_data, npId, _context->second->include_onlinename, _context->second->include_avatarurl);
-        print_SceNpMatching2RoomDataInternal(notif_data->newRoomDataInternal);
-        //np_cache.insert_room(notif_data->newRoomDataInternal.get_ptr());
-        npServer->cache.AddRoom(*notif_data->newRoomDataInternal);
-
-        auto conn_id = get_conn_id_from_npid(notif_data->newRoomDataInternal->memberList.owner->userInfo.npId);
-        //extra_nps::print_SceNpMatching2RoomDataInternal(notif_data->newRoomDataInternal.get_ptr());
-
-        NOTICE_LOG(Log::Signaling, "NOTI Received notification that room(%d)'s data was updated", room_id);
-
-        /*if (room_event_cb)
-        {
-            sysutil_register_cb([room_event_cb = this->room_event_cb, room_event_cb_ctx = this->room_event_cb_ctx, room_id, event_key, room_event_cb_arg = this->room_event_cb_arg, size = edata.size()](ppu_thread& cb_ppu) -> s32
-            {
-                room_event_cb(cb_ppu, room_event_cb_ctx, room_id, SCE_NP_MATCHING2_ROOM_EVENT_UpdatedRoomDataInternal, event_key, 0, size, room_event_cb_arg);
-                return 0;
-            });
-        }*/
-        // FIXME: return self member_id?
-        return notifyRoomEventHandler(room_id, notif_data->newRoomDataInternal->memberList.owner->memberId, SCE_NP_MATCHING2_ROOM_EVENT_UpdatedRoomDataInternal, notif_data.ptr);
-    }
-
-    int RPCNSigAgent::UpdatedRoomMemberDataInternal(net::RPCNResponse resp) {
-        WARN_LOG(Log::Signaling, "NOTI UpdatedRoomMemberDataInternal");
-
-        SceNpMatching2RoomId room_id = resp.stream->get<u64>();
-        const auto* update_info = resp.stream->get_flatbuffer<RoomMemberDataInternalUpdateInfo>();
-
-        if (resp.stream->is_error())
-        {
-            ERROR_LOG(Log::Signaling, "NOTI Malformed UpdatedRoomMemberDataInternal notification");
-            return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
-        }
-
-        auto def = defaultOptParams.find(SCE_NP_MATCHING2_ROOM_EVENT);
-        if (def == defaultOptParams.end()) {
-            ERROR_LOG(Log::Signaling, "Default ROOM_EVENT handler not Found");
-            return SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND;
-        }
-        auto _context = ctx.find(def->second.ctx_id);
-        if (_context == ctx.end()) {
-            ERROR_LOG(Log::Signaling, "Context not Found");
-            return SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND;
-        }
-
-        u32 _size = sizeof(SceNpMatching2RoomMemberDataInternalUpdateInfo);
-        u32 ptr = np_memory.Alloc(_size);
-        auto notif_data = PSPPointer<SceNpMatching2RoomMemberDataInternalUpdateInfo>::Create(ptr);
-        RPCNHelpers::RoomMemberDataInternalUpdateInfo_to_SceNpMatching2RoomMemberDataInternalUpdateInfo(np_memory, update_info, notif_data, _context->second->include_onlinename, _context->second->include_avatarurl);
-        print_SceNpMatching2RoomMemberDataInternal(notif_data->newRoomMemberDataInternal);
-        // Does this room exist?
-        if (!npServer->cache.Exists(room_id)) {
-            //notifyRoomEventHandler(ctxId, room_id, memberId, SCE_NP_MATCHING2_ROOM_EVENT_UpdatedRoomMemberDataInternal, notif_data.ptr);
-            return SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND;
-        }
-
-        // Cache the member's info
-        SceNpMatching2RoomMemberId memberId = notif_data->newRoomMemberDataInternal->memberId;
-        npServer->cache.AddMember(room_id, *notif_data->newRoomMemberDataInternal);
-
-        NOTICE_LOG(Log::Signaling, "NOTI User %s(%d) data was updated for room (%d)", notif_data->newRoomMemberDataInternal->userInfo.npId.ToString().c_str(), memberId, room_id);
-        //extra_nps::print_SceNpMatching2RoomMemberDataInternal(notif_data->newRoomMemberDataInternal.get_ptr());
-        auto conn_id = get_conn_id_from_npid(notif_data->newRoomMemberDataInternal->userInfo.npId);
-        
-        return notifyRoomEventHandler(room_id, memberId, SCE_NP_MATCHING2_ROOM_EVENT_UpdatedRoomMemberDataInternal, notif_data.ptr);
-    }
-
-    int RPCNSigAgent::RoomMessageReceived(net::RPCNResponse resp) {
-        WARN_LOG(Log::Signaling, "NOTI RoomMessageReceived");
-        // 0000000000000010 0090 00000014 00000000000E0014000000070008000C0010000E00000000000001700000006800000004000000580000000500000000000000903D9B08A0F1FF090C79A6089078A6086889A30878A89B0860F4FF09D0F4FF09B01815090000000060F4FF0980F3FF0978567609EFBEADDED06DA60840547609B0181509B46CA308A51894038C6EA608040004000400000000000000
-
-        resp.stream = new vec_stream(resp.data);
-        //auto noti = new vec_stream(resp.data);
-
-
-        auto def = defaultOptParams.find(SCE_NP_MATCHING2_ROOM_MSG_EVENT);
-        if (def == defaultOptParams.end()) {
-            ERROR_LOG(Log::Signaling, "Default ROOM_EVENT handler not Found");
-            return SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND;
-        }
-        auto _context = ctx.find(def->second.ctx_id);
-        if (_context == ctx.end()) {
-            ERROR_LOG(Log::Signaling, "Context not Found");
-            return SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND;
-        }
-
-        SceNpMatching2RoomId room_id = resp.stream->get<u64>();
-        SceNpMatching2RoomMemberId member_id = resp.stream->get<u16>();
-        NOTICE_LOG(Log::Signaling, " - room: %d, member: %d)", room_id, member_id);
-
-        const auto* message_info = resp.stream->get_flatbuffer<RoomMessageInfo>();
-
-        if (resp.stream->is_error())
-        {
-            ERROR_LOG(Log::Signaling, " - Malformed RoomMessageReceived notification");
-            return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
-        }
-
-        u32 _size = sizeof(SceNpMatching2RoomMessageInfo);
-        u32 ptr = np_memory.Alloc(_size);
-        auto notif_data = PSPPointer<SceNpMatching2RoomMessageInfo>::Create(ptr);
-        RPCNHelpers::RoomMessageInfo_to_SceNpMatching2RoomMessageInfo(np_memory, message_info, notif_data, _context->second->include_onlinename, _context->second->include_avatarurl);
-
-        auto conn_id = get_conn_id_from_npid(npServer->cache.GetNpId(room_id, member_id));
-
-        return notifyRoomMessageHandler(room_id, member_id, SCE_NP_MATCHING2_ROOM_MSG_EVENT_Message, notif_data.ptr);
-    }
-
-    void RPCNSigAgent::SignalingHelper(net::RPCNResponse resp) {
-        WARN_LOG(Log::Signaling, "NOTI SignalingHelper");
-        resp.stream = new vec_stream(resp.data);
-
-        const auto* matching_info = resp.stream->get_flatbuffer<MatchingSignalingInfo>();
-
-        if (resp.stream->is_error() || !matching_info->addr() || !matching_info->npid() || !matching_info->addr()->ip())
-        {
-            ERROR_LOG(Log::Signaling, " - Malformed SignalingHelper notification");
-            return;
-        }
-
-        SceNpId npid_p2p;
-        memset(&npid_p2p, 0, sizeof(npid_p2p));
-        memcpy(&npid_p2p, matching_info->npid(), std::min<size_t>(16, matching_info->npid()->Length()));
-
-        const u32 addr_p2p = RPCNHelpers::RegisterIp(matching_info->addr()->ip());
-        u16 port_p2p = matching_info->addr()->port();
-        //if (port_p2p == SCE_SIGN_PORT)
-            //port_p2p = SCE_INTERNAL_PORT;
-
-        NOTICE_LOG(Log::Signaling, " - IP at %s", ip2str(addr_p2p).c_str());
-        send_information_packets(addr_p2p, port_p2p, npid_p2p);
-    }
-
-    // GUI
-    void RPCNSigAgent::MemberJoinedRoomGUI(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI MemberJoinedRoomGUI UNINPLEMENTED");
-        auto noti = resp.stream;
-    }
-
-    void RPCNSigAgent::MemberLeftRoomGUI(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI MemberLeftRoomGUI UNINPLEMENTED");
-        auto noti = resp.stream;
-    }
-
-    void RPCNSigAgent::RoomDisappearedGUI(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI RoomDisappearedGUI UNINPLEMENTED");
-        auto noti = resp.stream;
-    }
-
-    void RPCNSigAgent::RoomOwnerChangedGUI(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI RoomOwnerChangedGUI UNINPLEMENTED");
-        auto noti = resp.stream;
-    }
-
-    void RPCNSigAgent::UserKickedGUI(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI UserKickedGUI UNINPLEMENTED");
-        auto noti = resp.stream;
-    }
-
-    void RPCNSigAgent::QuickMatchCompleteGUI(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI QuickMatchCompleteGUI UNINPLEMENTED");
-        auto noti = resp.stream;
-    }
-    #pragma endregion
+	// The wire structures, as the host-side ones sceNpSignaling takes.
+	static NpBinAttr ToHost(const BinAttr* w) {
+		NpBinAttr h;
+		if (w) {
+			h.id = w->id();
+			if (w->data()) {
+				h.data.assign(w->data()->begin(), w->data()->end());
+			}
+		}
+		return h;
+	}
+
+	static NpRoomGroup ToHost(const RoomGroup* w) {
+		NpRoomGroup h;
+		h.groupId = w->groupId();
+		h.withPassword = w->withPassword();
+		h.withLabel = w->label() != nullptr;
+		if (w->label()) {
+			memcpy(h.label.data, w->label()->data(), std::min<size_t>(sizeof(h.label.data), w->label()->size()));
+		}
+		h.slotNum = w->slotNum();
+		h.curGroupMemberNum = w->curGroupMemberNum();
+		return h;
+	}
+
+	static NpUserInfo ToHost(const UserInfo* w) {
+		NpUserInfo h;
+		if (!w) {
+			return h;
+		}
+		if (w->npId()) {
+			memcpy(h.npId.handle.data, w->npId()->c_str(), std::min<size_t>(16, w->npId()->size()));
+		}
+		if (w->onlineName()) {
+			h.hasOnlineName = true;
+			memcpy(h.onlineName.data, w->onlineName()->c_str(), std::min<size_t>(48, w->onlineName()->size()));
+		}
+		if (w->avatarUrl()) {
+			h.hasAvatarUrl = true;
+			memcpy(h.avatarUrl.data, w->avatarUrl()->c_str(), std::min<size_t>(127, w->avatarUrl()->size()));
+		}
+		return h;
+	}
+
+	static SceNpMatching2PresenceOptionData ToHost(const PresenceOptionData* w) {
+		SceNpMatching2PresenceOptionData h{};
+		if (w && w->data()) {
+			h.length = w->data()->size();
+			memcpy(h.data, w->data()->data(), std::min<size_t>(sizeof(h.data), w->data()->size()));
+		}
+		return h;
+	}
+
+	static NpRoomMemberDataInternal ToHost(const RoomMemberDataInternal* w) {
+		NpRoomMemberDataInternal h;
+		h.userInfo = ToHost(w->userInfo());
+		h.joinDate = w->joinDate();
+		h.memberId = w->memberId();
+		h.teamId = w->teamId();
+		if (w->roomGroup()) {
+			h.hasRoomGroup = true;
+			h.roomGroup = ToHost(w->roomGroup());
+		}
+		h.natType = w->natType();
+		h.flagAttr = w->flagAttr();
+		if (const auto* attrs = w->roomMemberBinAttrInternal()) {
+			for (flatbuffers::uoffset_t i = 0; i < attrs->size(); i++) {
+				NpRoomMemberBinAttrInternal attr;
+				attr.updateDate = attrs->Get(i)->updateDate();
+				attr.data = ToHost(attrs->Get(i)->data());
+				h.roomMemberBinAttrInternal.push_back(std::move(attr));
+			}
+		}
+		return h;
+	}
+
+	static NpRoomDataInternal ToHost(const RoomDataInternal* w) {
+		NpRoomDataInternal h;
+		h.serverId = w->serverId();
+		h.worldId = w->worldId();
+		h.lobbyId = w->lobbyId();
+		h.roomId = w->roomId();
+		h.passwordSlotMask = w->passwordSlotMask();
+		h.maxSlot = w->maxSlot();
+		if (const auto* members = w->memberList()) {
+			for (flatbuffers::uoffset_t i = 0; i < members->size(); i++) {
+				h.members.push_back(ToHost(members->Get(i)));
+			}
+		}
+		h.ownerId = w->ownerId();
+		if (const auto* groups = w->roomGroup()) {
+			for (flatbuffers::uoffset_t i = 0; i < groups->size(); i++) {
+				h.roomGroup.push_back(ToHost(groups->Get(i)));
+			}
+		}
+		h.flagAttr = w->flagAttr();
+		if (const auto* attrs = w->roomBinAttrInternal()) {
+			for (flatbuffers::uoffset_t i = 0; i < attrs->size(); i++) {
+				NpRoomBinAttrInternal attr;
+				attr.updateDate = attrs->Get(i)->updateDate();
+				attr.updateMemberId = attrs->Get(i)->updateMemberId();
+				attr.data = ToHost(attrs->Get(i)->data());
+				h.roomBinAttrInternal.push_back(std::move(attr));
+			}
+		}
+		return h;
+	}
+
+	// The room cache only ever asks for a member's id and NP ID.
+	static SceNpMatching2RoomMemberDataInternal CacheEntry(const NpRoomMemberDataInternal& member) {
+		SceNpMatching2RoomMemberDataInternal entry{};
+		entry.memberId = member.memberId;
+		entry.userInfo.npId = member.userInfo.npId;
+		return entry;
+	}
+
+	int RPCN::Matching::Notify(NotificationType type, RPCNResponse& resp) {
+		switch (type) {
+		case NotificationType::UserJoinedRoom:
+		{
+			WARN_LOG(Log::Signaling, "NOTI UserJoinedRoom");
+			auto notification = resp.stream->get_flatbuffer<NotificationUserJoinedRoom>();
+			if (resp.stream->is_error() || !notification->update_info() || !notification->update_info()->roomMemberDataInternal()) {
+				ERROR_LOG(Log::Signaling, "NOTI Malformed UserJoinedRoom notification");
+				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
+			}
+			if (resp.error != (u8)ErrorType::NoError) {
+				ERROR_LOG(Log::Signaling, "NOTI UserJoinedRoom reported %s(%i)", PacketTypeNames[resp.error], resp.error);
+				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
+			}
+			NpRoomMemberUpdateInfo info;
+			info.roomId = notification->room_id();
+			info.roomMemberDataInternal = ToHost(notification->update_info()->roomMemberDataInternal());
+			info.optData = ToHost(notification->update_info()->optData());
+			const NpRoomMemberDataInternal& member = info.roomMemberDataInternal;
+
+			// Ensures we do not call the callback if the room is not in the cache(ie we left the room already)
+			if (!cache.Exists(info.roomId)) {
+				return SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND;
+			}
+			// Cache new Room Member
+			cache.AddMember(info.roomId, CacheEntry(member));
+
+			// We initiate signaling if necessary
+			if (const auto* peer = notification->signaling()) {
+				const u32 addr_p2p = RPCNHelpers::RegisterIp(peer->ip());
+				u16 port_p2p = peer->port();
+				auto n = GetI18NCategory(I18NCat::NETWORKING);
+				if (port_p2p != SCE_SIGN_PORT)
+					g_OSD.Show(OSDType::MESSAGE_WARNING, std::string(n->T("SH: Player Joining")) + std::string(" [") + std::string(member.userInfo.npId.ToString()) + std::string("]:") + std::to_string(SCE_SIGN_PORT) + std::string(" -> ") + std::to_string(port_p2p), 0.0f, "userjoinroom");
+				else
+					g_OSD.Show(OSDType::MESSAGE_SUCCESS, std::string(n->T("SH: Player Joining")) + std::string(" [") + std::string(member.userInfo.npId.ToString()) + std::string("]:") + std::to_string(port_p2p), 0.0f, "userjoinroom");
+
+				// Attempt Signaling
+				auto connId = sigServer->init_sig(member.userInfo.npId, info.roomId, member.memberId);
+				if (addr_p2p == 0 || port_p2p == 0) {
+					// The game hears about the member first, then that the connection failed.
+					int result = sceNpSignalingReceiveNotification(NpNotificationType::UserJoinedRoom, &info);
+					sigServer->reject_sig(connId);
+					return result;
+				}
+				// Connect to Signaling Server
+				sigServer->connect(connId, addr_p2p, port_p2p);
+			}
+			return sceNpSignalingReceiveNotification(NpNotificationType::UserJoinedRoom, &info);
+		}
+		case NotificationType::UserLeftRoom:
+		{
+			WARN_LOG(Log::Signaling, "NOTI UserLeftRoom");
+			NpRoomMemberUpdateInfo info;
+			info.roomId = resp.stream->get<u64>();
+			const auto* update_info = resp.stream->get_flatbuffer<RoomMemberUpdateInfo>();
+			if (resp.stream->is_error() || !update_info->roomMemberDataInternal()) {
+				ERROR_LOG(Log::Signaling, "NOTI UserLeftRoom Malformed UserLeftRoom notification");
+				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
+			}
+			info.roomMemberDataInternal = ToHost(update_info->roomMemberDataInternal());
+			info.optData = ToHost(update_info->optData());
+			const NpRoomMemberDataInternal& member = info.roomMemberDataInternal;
+
+			NOTICE_LOG(Log::Signaling, "NOTI UserLeftRoom User %s(%d) left room(%d)", member.userInfo.npId.ToString().c_str(), member.memberId, info.roomId);
+
+			// Ensures we do not call the callback if the room is not in the cache(ie we left the room already)
+			if (!cache.Exists(info.roomId)) {
+				return SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND;
+			}
+			auto n = GetI18NCategory(I18NCat::NETWORKING);
+			g_OSD.Show(OSDType::MESSAGE_ERROR, std::string(n->T("SH: Player Leaving")) + std::string(" [") + std::string(member.userInfo.npId.ToString()) + std::string("]"), 0.0f, "userleaveroom");
+
+			// Enqueue the room MemberLeft event BEFORE tearing down signaling.
+			int result = sceNpSignalingReceiveNotification(NpNotificationType::UserLeftRoom, &info);
+
+			auto conn_id = sigServer->get_conn_id_from_npid(member.userInfo.npId);
+			if (conn_id) {
+				auto si = sigServer->GetPeer(conn_id.value());
+				if (si) {
+					sigServer->update_si_status(si, SCE_NP_SIGNALING_CONN_STATUS_INACTIVE, SCE_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_PEER);
+				}
+				// P2P socket remains bound to VPort 0 - no unsubscribe needed
+			}
+			cache.RemoveMember(info.roomId, member.memberId);
+			return result;
+		}
+		case NotificationType::RoomDestroyed:
+		{
+			WARN_LOG(Log::Signaling, "NOTI RoomDestroyed");
+			NpRoomUpdateInfo info;
+			info.roomId = resp.stream->get<u64>();
+			const auto* update_info = resp.stream->get_flatbuffer<RoomUpdateInfo>();
+			if (resp.stream->is_error()) {
+				ERROR_LOG(Log::Signaling, "NOTI Malformed RoomDestroyed notification");
+				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
+			}
+			info.optData = ToHost(update_info->optData());
+
+			NOTICE_LOG(Log::Signaling, "NOTI RoomDestroyed Received notification that room(%d) was destroyed", info.roomId);
+			sigServer->DisconnectUsers(info.roomId);
+			return sceNpSignalingReceiveNotification(NpNotificationType::RoomDestroyed, &info);
+		}
+		case NotificationType::UpdatedRoomDataInternal:
+		{
+			WARN_LOG(Log::Signaling, "NOTI UpdatedRoomDataInternal");
+			NpRoomDataInternalUpdateInfo info;
+			info.roomId = resp.stream->get<u64>();
+			const auto* update_info = resp.stream->get_flatbuffer<RoomDataInternalUpdateInfo>();
+			if (resp.stream->is_error() || !update_info->newRoomDataInternal()) {
+				ERROR_LOG(Log::Signaling, "NOTI Malformed UpdatedRoomDataInternal notification");
+				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
+			}
+			info.newRoomDataInternal = ToHost(update_info->newRoomDataInternal());
+			info.prevFlagAttr = update_info->prevFlagAttr();
+			info.prevRoomPasswordSlotMask = update_info->prevRoomPasswordSlotMask();
+			if (const auto* ids = update_info->newRoomBinAttrInternal()) {
+				info.newRoomBinAttrInternal.assign(ids->begin(), ids->end());
+			}
+
+			SceNpMatching2RoomDataInternal room{};
+			room.roomId = info.newRoomDataInternal.roomId;
+			cache.AddRoom(room);
+			for (const NpRoomMemberDataInternal& member : info.newRoomDataInternal.members) {
+				cache.AddMember(room.roomId, CacheEntry(member));
+			}
+
+			NOTICE_LOG(Log::Signaling, "NOTI Received notification that room(%d)'s data was updated", info.roomId);
+			return sceNpSignalingReceiveNotification(NpNotificationType::UpdatedRoomDataInternal, &info);
+		}
+		case NotificationType::UpdatedRoomMemberDataInternal:
+		{
+			WARN_LOG(Log::Signaling, "NOTI UpdatedRoomMemberDataInternal");
+			NpRoomMemberDataInternalUpdateInfo info;
+			info.roomId = resp.stream->get<u64>();
+			const auto* update_info = resp.stream->get_flatbuffer<RoomMemberDataInternalUpdateInfo>();
+			if (resp.stream->is_error() || !update_info->newRoomMemberDataInternal()) {
+				ERROR_LOG(Log::Signaling, "NOTI Malformed UpdatedRoomMemberDataInternal notification");
+				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
+			}
+			info.newRoomMemberDataInternal = ToHost(update_info->newRoomMemberDataInternal());
+			info.prevFlagAttr = update_info->prevFlagAttr();
+			info.prevTeamId = update_info->prevTeamId();
+			if (const auto* ids = update_info->newRoomMemberBinAttrInternal()) {
+				info.newRoomMemberBinAttrInternal.assign(ids->begin(), ids->end());
+			}
+			const NpRoomMemberDataInternal& member = info.newRoomMemberDataInternal;
+
+			if (!cache.Exists(info.roomId)) {
+				return SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND;
+			}
+			cache.AddMember(info.roomId, CacheEntry(member));
+
+			NOTICE_LOG(Log::Signaling, "NOTI User %s(%d) data was updated for room (%d)", member.userInfo.npId.ToString().c_str(), member.memberId, info.roomId);
+			return sceNpSignalingReceiveNotification(NpNotificationType::UpdatedRoomMemberDataInternal, &info);
+		}
+		case NotificationType::RoomMessageReceived:
+		{
+			WARN_LOG(Log::Signaling, "NOTI RoomMessageReceived");
+			resp.stream = new vec_stream(resp.data);
+			NpRoomMessageInfo info;
+			info.roomId = resp.stream->get<u64>();
+			info.memberId = resp.stream->get<u16>();
+			NOTICE_LOG(Log::Signaling, " - room: %d, member: %d)", info.roomId, info.memberId);
+			const auto* message_info = resp.stream->get_flatbuffer<RoomMessageInfo>();
+			if (resp.stream->is_error()) {
+				ERROR_LOG(Log::Signaling, " - Malformed RoomMessageReceived notification");
+				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
+			}
+			info.filtered = message_info->filtered();
+			info.castType = message_info->castType();
+			if (const auto* dst = message_info->dst()) {
+				info.dst.assign(dst->begin(), dst->end());
+			}
+			if (message_info->srcMember()) {
+				info.hasSrcMember = true;
+				info.srcMember = ToHost(message_info->srcMember());
+			}
+			if (const auto* msg = message_info->msg()) {
+				info.msg.assign(msg->begin(), msg->end());
+			}
+			return sceNpSignalingReceiveNotification(NpNotificationType::RoomMessageReceived, &info);
+		}
+		case NotificationType::SignalingHelper:
+		{
+			// RPCN's own: there is nothing in it for the game.
+			WARN_LOG(Log::Signaling, "NOTI SignalingHelper");
+			resp.stream = new vec_stream(resp.data);
+			const auto* matching_info = resp.stream->get_flatbuffer<MatchingSignalingInfo>();
+			if (resp.stream->is_error() || !matching_info->addr() || !matching_info->npid() || !matching_info->addr()->ip()) {
+				ERROR_LOG(Log::Signaling, " - Malformed SignalingHelper notification");
+				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
+			}
+			SceNpId npid_p2p;
+			memset(&npid_p2p, 0, sizeof(npid_p2p));
+			memcpy(&npid_p2p, matching_info->npid(), std::min<size_t>(16, matching_info->npid()->Length()));
+			const u32 addr_p2p = RPCNHelpers::RegisterIp(matching_info->addr()->ip());
+			u16 port_p2p = matching_info->addr()->port();
+			NOTICE_LOG(Log::Signaling, " - IP at %s", ip2str(addr_p2p).c_str());
+			sigServer->send_information_packets(addr_p2p, port_p2p, npid_p2p);
+			return 0;
+		}
+		default:
+			return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
+		}
+	}
 }

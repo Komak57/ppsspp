@@ -99,22 +99,13 @@ namespace net {
 		virtual bool destroy_connection();
 		virtual void stop(const char* reason);
 		virtual void DisconnectUsers(SceNpMatching2RoomId room_id);
+		// Tells a peer where we are, so it can reach us through its NAT.
+		virtual void send_information_packets(u32 addr, u16 port, const SceNpId& npid) {}
+		std::shared_ptr<SceSignalingPeer> GetPeer(u32 conn_id) {
+			auto it = sig_peers.find(conn_id);
+			return it == sig_peers.end() ? nullptr : it->second;
+		}
 
-		// Notification Functions
-
-		virtual int UserJoinedRoom(net::RPCNResponse resp);
-		virtual int UserLeftRoom(net::RPCNResponse resp);
-		virtual int RoomDestroyed(net::RPCNResponse resp);
-		virtual int UpdatedRoomDataInternal(net::RPCNResponse resp);
-		virtual int UpdatedRoomMemberDataInternal(net::RPCNResponse resp);
-		virtual int RoomMessageReceived(net::RPCNResponse resp);
-		virtual void SignalingHelper(net::RPCNResponse resp);
-		virtual void MemberJoinedRoomGUI(net::RPCNResponse resp);
-		virtual void MemberLeftRoomGUI(net::RPCNResponse resp);
-		virtual void RoomDisappearedGUI(net::RPCNResponse resp);
-		virtual void RoomOwnerChangedGUI(net::RPCNResponse resp);
-		virtual void UserKickedGUI(net::RPCNResponse resp);
-		virtual void QuickMatchCompleteGUI(net::RPCNResponse resp);
 
 	public:
 		int tries = 0;
@@ -165,22 +156,6 @@ namespace net {
 		bool destroy_connection() override;
 		void stop(const char* reason) override;
 		void DisconnectUsers(SceNpMatching2RoomId room_id) override;
-
-		// Notification Functions
-
-		int UserJoinedRoom(net::RPCNResponse resp) override;
-		int UserLeftRoom(net::RPCNResponse resp) override;
-		int RoomDestroyed(net::RPCNResponse resp) override;
-		int UpdatedRoomDataInternal(net::RPCNResponse resp) override;
-		int UpdatedRoomMemberDataInternal(net::RPCNResponse resp) override;
-		int RoomMessageReceived(net::RPCNResponse resp) override;
-		void SignalingHelper(net::RPCNResponse resp) override;
-		void MemberJoinedRoomGUI(net::RPCNResponse resp) override;
-		void MemberLeftRoomGUI(net::RPCNResponse resp) override;
-		void RoomDisappearedGUI(net::RPCNResponse resp) override;
-		void RoomOwnerChangedGUI(net::RPCNResponse resp) override;
-		void UserKickedGUI(net::RPCNResponse resp) override;
-		void QuickMatchCompleteGUI(net::RPCNResponse resp) override;
     private:
         
 	};
@@ -267,27 +242,12 @@ namespace net {
 		static u64 get_micro_timestamp(const std::chrono::steady_clock::time_point& time_point);
 		bool send_upnp_packet(const std::vector<u8>& data, sockaddr_in* dest);
 		void send_signaling_packet(SignalingPacket& sp, u32 addr, u16 port);
-		void send_information_packets(u32 addr, u16 port, const SceNpId& npid);
+		void send_information_packets(u32 addr, u16 port, const SceNpId& npid) override;
 		void reschedule_packet(std::shared_ptr<SceSignalingPeer>& si, SceNpSignalingCommand cmd, std::chrono::steady_clock::time_point new_timepoint);
 		void retire_packet(std::shared_ptr<SceSignalingPeer>& si, SceNpSignalingCommand cmd);
 		void retire_all_packets(std::shared_ptr<SceSignalingPeer>& si);
 		void queue_signaling_packet(SignalingPacket& sp, std::shared_ptr<SceSignalingPeer> si, std::chrono::steady_clock::time_point wakeup_time);
 
-		// Notification Functions
-
-		int UserJoinedRoom(net::RPCNResponse resp) override;
-		int UserLeftRoom(net::RPCNResponse resp) override;
-		int RoomDestroyed(net::RPCNResponse resp) override;
-		int UpdatedRoomDataInternal(net::RPCNResponse resp) override;
-		int UpdatedRoomMemberDataInternal(net::RPCNResponse resp) override;
-		int RoomMessageReceived(net::RPCNResponse resp) override;
-		void SignalingHelper(net::RPCNResponse resp) override;
-		void MemberJoinedRoomGUI(net::RPCNResponse resp) override;
-		void MemberLeftRoomGUI(net::RPCNResponse resp) override;
-		void RoomDisappearedGUI(net::RPCNResponse resp) override;
-		void RoomOwnerChangedGUI(net::RPCNResponse resp) override;
-		void UserKickedGUI(net::RPCNResponse resp) override;
-		void QuickMatchCompleteGUI(net::RPCNResponse resp) override;
 	private:
 		std::mutex buffer_mutex;
 		std::condition_variable buffer_cv;
