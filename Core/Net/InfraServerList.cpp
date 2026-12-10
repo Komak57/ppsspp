@@ -190,6 +190,22 @@ std::vector<InfraServerListEntry> InfraGetServerList(InfraLoadListMode loadMode)
 	return g_infraServerList;
 }
 
+void InfraSetServerVersion(std::string_view host, int rpcnVersion) {
+	bool changed = false;
+	{
+		std::lock_guard<std::mutex> guard(g_infraServerListMutex);
+		for (auto &entry : g_infraServerList) {
+			if (equals(host, entry.host) && entry.rpcnVersion != rpcnVersion) {
+				entry.rpcnVersion = rpcnVersion;
+				changed = true;
+			}
+		}
+	}
+	if (changed) {
+		System_PostUIMessage(UIMessage::INFRA_SERVER_LIST_CHANGED);
+	}
+}
+
 bool InfraGetServerByHost(std::string_view host, InfraServerListEntry *dest) {
 	std::vector<InfraServerListEntry> entries = InfraGetServerList(InfraLoadListMode::CacheOnlySync);
 	for (auto &entry : entries) {

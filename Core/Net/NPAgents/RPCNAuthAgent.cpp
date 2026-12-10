@@ -112,6 +112,22 @@ namespace net {
 		return true;
 	}
 
+	bool RPCNAuthAgent::WaitServerInfo() {
+		// The server sends it unprompted, right after the TLS handshake.
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		{
+			std::unique_lock<std::mutex> lk(buffer_mutex);
+			while (connected && serverVersion_ == 0 && std::chrono::steady_clock::now() < deadline)
+				buffer_cv.wait_for(lk, std::chrono::milliseconds(100));
+		}
+		if (connected && serverVersion_ == RPCN_PROTOCOL_VERSION)
+			return true;
+		if (!versionRefused_)
+			ERROR_LOG(Log::sceNet, "RPCN server did not announce its protocol version");
+		Disconnect();
+		return false;
+	}
+
 	void RPCNAuthAgent::start_read_thread() {
 		if (running) return;
 		// A loop that ended by itself (the server closed the connection) still has to be joined.
@@ -236,14 +252,23 @@ namespace net {
 				break;
 			case PacketType::ServerInfo:
 			{
-				u8 version = buf.stream->get<u8>();
-				if (version != RPCNAgent::PROTOCOL_VERSION) {
-					ERROR_LOG(Log::sceNet, "Server Version mismatch. Current version %d does not match Server version %d", version, RPCNAgent::PROTOCOL_VERSION);
-					// TODO: Version mismatch may interfere with requests and responses. Should disconnect
-					break;
+				const u32 version = buf.stream->get<u32>();
+				if (buf.stream->is_error()) {
+					ERROR_LOG(Log::sceNet, "RPCN ServerInfo packet is too short (%d)", packet.Length());
+					Disconnect();
+					buffer_cv.notify_all();
+					return;
 				}
-				INFO_LOG(Log::sceNet, "Server is communicating on version %d", version);
-
+				serverVersion_ = version;
+				if (version != RPCN_PROTOCOL_VERSION) {
+					// Command ids shifted in v28: on a newer server our SendToken is its Delete.
+					ERROR_LOG(Log::sceNet, "RPCN server speaks protocol %u, this build speaks %u. Disconnecting.", version, RPCN_PROTOCOL_VERSION);
+					versionRefused_ = true;
+					Disconnect();
+					buffer_cv.notify_all();
+					return;
+				}
+				INFO_LOG(Log::sceNet, "Server is communicating on version %u", version);
 				break;
 			}
 			default:
@@ -267,6 +292,8 @@ namespace net {
 		// or this agent could never be used again.
 		Disconnect();
 		cancelled = false;
+		serverVersion_ = 0;
+		versionRefused_ = false;
 
 		std::string certPem = ""; // No cert, obtain through handshake
 		auto cert_path = GetSysDirectory(DIRECTORY_CACHE) / (host_ + ".pem");
@@ -430,7 +457,9 @@ namespace net {
 				// Start reading data
 				start_read_thread();
 
-				return true;
+				// Nothing may be sent before the server's protocol is known to match. Another
+				// address or another try would only reach the same server.
+				return WaitServerInfo();
 			sslretry:
 				INFO_LOG(Log::sceNet, "Connect - Connection Failed, retrying");
 				// Drop this attempt only. The TLS config has to survive for the next address, and

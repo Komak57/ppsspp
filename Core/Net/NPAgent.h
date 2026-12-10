@@ -23,6 +23,11 @@
 // Port used to communicate with RPCN (3657)
 const u16 SCE_RPCN_PORT = 3657;
 constexpr int RPCN_HEADER_SIZE = 15;
+// The RPCN protocol this build speaks. The server announces its own in the ServerInfo packet,
+// and a server on any other version is refused: command ids and payloads differ between them.
+constexpr u32 RPCN_PROTOCOL_VERSION = 27;
+// The protocol RPCN Beta speaks. Same as the one above while there is no beta.
+constexpr u32 RPCN_PROTOCOL_VERSION_BETA = 27;
 //constexpr int COMMUNICATION_ID_SIZE = (9 + 3);
 
 enum class PacketType : u8
@@ -640,7 +645,6 @@ namespace net {
 
 	class RPCNAgent : public NPAgent {
 	public:
-		static const u32 PROTOCOL_VERSION = 27;
 		~RPCNAgent();
 		// With a session, this agent has no connection of its own: it sends on the one the
 		// sign-in dialog logged in on, and that agent's read thread hands it its replies.
@@ -759,6 +763,10 @@ namespace net {
 		bool IsConnected() { return connected; }
 		// Connected and signed in. False again after any error, until the next sign-in.
 		virtual bool IsLoggedIn() const { return connected; }
+		// The protocol version the server announced on the last Connect(), 0 if it has none.
+		virtual u32 ServerVersion() const { return 0; }
+		// The last Connect() failed because the server speaks a protocol this agent doesn't.
+		virtual bool VersionRefused() const { return false; }
 
 		int GetConnPort() { return port_; }
 
@@ -843,6 +851,8 @@ namespace net {
 
 		NPAgentType GetAuthType() const override { return NPAgentType::RPCN; }
 		bool IsLoggedIn() const override { return loggedIn; }
+		u32 ServerVersion() const override { return serverVersion_; }
+		bool VersionRefused() const override { return versionRefused_; }
 		void start_read_thread();
 		void stop_read_thread();
 
@@ -864,10 +874,14 @@ namespace net {
 	private:
 		void read_loop();
 		bool WaitReply(BlockingCB& slot, u64 uid);
+		// Waits for the server to announce a protocol this build speaks. Disconnects otherwise.
+		bool WaitServerInfo();
 
 		std::thread read_thread;
 		bool running = false;
 		std::atomic<bool> loggedIn{false};
+		std::atomic<u32> serverVersion_{0};
+		std::atomic<bool> versionRefused_{false};
 		RPCNAgent* attached_ = nullptr;  // guarded by buffer_mutex
 
 		std::mutex buffer_mutex;
@@ -896,5 +910,5 @@ namespace net {
 	}
 }
 
-extern std::unique_ptr<net::NPAuthAgent> npAuthServer;
+extern std::shared_ptr<net::NPAuthAgent> npAuthServer;
 extern std::unique_ptr<net::NPAgent> npServer;

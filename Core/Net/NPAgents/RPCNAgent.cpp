@@ -270,13 +270,13 @@ namespace net {
 				break;
 			case PacketType::ServerInfo:
 			{
-				u8 version = buf.stream->get<u8>();
-				if (version != RPCNAgent::PROTOCOL_VERSION) {
-					ERROR_LOG(Log::sceNet, "Server Version mismatch. Current version %d does not match Server version %d", version, RPCNAgent::PROTOCOL_VERSION);
-					// TODO: Version mismatch may interfere with requests and responses. Should disconnect
-					break;
+				// Only on a connection of its own. A shared session checks this in its Connect().
+				const u32 version = buf.stream->get<u32>();
+				if (buf.stream->is_error() || version != RPCN_PROTOCOL_VERSION) {
+					ERROR_LOG(Log::sceNet, "RPCN server speaks protocol %u, this build speaks %u. Disconnecting.", version, RPCN_PROTOCOL_VERSION);
+					return false;
 				}
-				INFO_LOG(Log::sceNet, "Server is communicating on version %d", version);
+				INFO_LOG(Log::sceNet, "Server is communicating on version %u", version);
 				break;
 			}
 			default:

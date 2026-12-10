@@ -49,6 +49,49 @@ std::string failMessage = "";
 double deltaTime = 0;
 bool runOnce = false;
 
+// Why the connection failed, for the FAIL screen.
+static std::string ConnectFailMessage(NpConnectError error, const net::NPAuthAgent *server) {
+	switch (error) {
+	case NpConnectError::NoServer:
+		return "No server is set. Choose one in the Infrastructure settings.";
+	case NpConnectError::ResolveFailed:
+		return "Unable to find server. Retry?";
+	case NpConnectError::VersionMismatch:
+		break;
+	default:
+		return "Connection Failed. Retry?";
+	}
+	const u32 version = server->ServerVersion();
+	std::string message = StringFromFormat("Server protocol mismatch.\nServer: RPCN v%u. This build: RPCN v%u.", version, RPCN_PROTOCOL_VERSION);
+	if (RPCN_PROTOCOL_VERSION_BETA != RPCN_PROTOCOL_VERSION && version == RPCN_PROTOCOL_VERSION_BETA) {
+		message += "\nRPCN Beta supports it. Enable it in the developer settings.";
+	}
+	return message;
+}
+
+bool PSPNpSigninDialog::EnsureConnected() {
+	if (!server) {
+		server = NpCreateAuthAgent();
+	}
+	NpConnectError error = NpConnectError::None;
+	switch (NpConnectPoll(server, &error)) {
+	case NpConnectState::Connecting:
+		return false;
+	case NpConnectState::Failed:
+		failMessage = ConnectFailMessage(error, server.get());
+		Transition(SigninStage::FAIL);
+		return false;
+	case NpConnectState::Connected:
+	case NpConnectState::Idle:
+		break;
+	}
+	if (server->IsConnected()) {
+		return true;
+	}
+	NpConnectBegin(server);
+	return false;
+}
+
 void PSPNpSigninDialog::InitForms() {
 	tmp.npid = "";
 	tmp.email = "";
@@ -92,8 +135,7 @@ int PSPNpSigninDialog::Init(u32 paramAddr) {
 	transitionStage = SigninStage::INIT;
 	// Initialize default selection pointers
 	InitForms();
-	// TODO: split address and port from g_Config.proInfraServer
-	server = net::CreateNPAuthAgent((net::NPAgentType)g_Config.proInfraServerType, g_Config.proInfraServer, 31313);
+	server = NpCreateAuthAgent();
 	StartFade(true);
 	return 0;
 }
@@ -143,8 +185,15 @@ void PSPNpSigninDialog::Transition(SigninStage next, bool forced) {
         runOnce = false; // Set to true when fade-out reaches `stage = transitionStage`
     }
 	// Safety Disconnect
-	if (server && (next == SigninStage::FAIL || next == SigninStage::SHUTDOWN || next == SigninStage::CANCELLED))
-        server->Disconnect();
+	if (server && (next == SigninStage::FAIL || next == SigninStage::SHUTDOWN || next == SigninStage::CANCELLED)) {
+		if (NpConnectPoll(server) == NpConnectState::Connecting) {
+			// The worker is still inside this agent. Leave it to finish and start over with another.
+			NpConnectAbandon(server);
+			server = NpCreateAuthAgent();
+		} else {
+			server->Disconnect();
+		}
+	}
 }
 
 int PSPNpSigninDialog::Update(int animSpeed) {
@@ -238,19 +287,10 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 			}
 			if (now - lastTime > NP_RUNNING_DELAY_US) {
 				if (runOnce) {
-					runOnce = false;
-					if (server && !server->IsConnected()) {
-						if (!server->Resolve()) {
-							failMessage = g_Config.proInfraServer.empty() ? "No server is set. Choose one in the Infrastructure settings." : "Unable to find server. Retry?";
-							Transition(SigninStage::FAIL);
-							break;
-						}
-						if (!server->Connect()) {
-							failMessage = "Connection Failed. Retry?";
-							Transition(SigninStage::FAIL);
-							break;
-						}
+					if (!EnsureConnected()) {
+						break;
 					}
+					runOnce = false;
 					u64 serial;
 					{
 						std::lock_guard<std::mutex> guard(callbackMtx_);
@@ -316,20 +356,10 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 			}
 			if (now - lastTime > NP_RUNNING_DELAY_US) {
 				if (runOnce) {
-					runOnce = false;
-
-					if (server && !server->IsConnected()) {
-						if (!server->Resolve()) {
-							failMessage = g_Config.proInfraServer.empty() ? "No server is set. Choose one in the Infrastructure settings." : "Unable to find server. Retry?";
-							Transition(SigninStage::FAIL);
-							break;
-						}
-						if (!server->Connect()) {
-							failMessage = "Connection Failed. Retry?";
-							Transition(SigninStage::FAIL);
-							break;
-						}
+					if (!EnsureConnected()) {
+						break;
 					}
+					runOnce = false;
 					u64 serial;
 					{
 						std::lock_guard<std::mutex> guard(callbackMtx_);
@@ -393,20 +423,10 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 			}
 			if (now - lastTime > NP_RUNNING_DELAY_US) {
 				if (runOnce) {
-					runOnce = false;
-
-					if (server && !server->IsConnected()) {
-						if (!server->Resolve()) {
-							failMessage = g_Config.proInfraServer.empty() ? "No server is set. Choose one in the Infrastructure settings." : "Unable to find server. Retry?";
-							Transition(SigninStage::FAIL);
-							break;
-						}
-						if (!server->Connect()) {
-							failMessage = "Connection Failed. Retry?";
-							Transition(SigninStage::FAIL);
-							break;
-						}
+					if (!EnsureConnected()) {
+						break;
 					}
+					runOnce = false;
 					u64 serial;
 					{
 						std::lock_guard<std::mutex> guard(callbackMtx_);
@@ -466,14 +486,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 			}
 			if (now - lastTime > NP_RUNNING_DELAY_US) {
 				if (runOnce) {
-					if (!server->Resolve()) {
-						failMessage = g_Config.proInfraServer.empty() ? "No server is set. Choose one in the Infrastructure settings." : "Unable to find server. Retry?";
-						Transition(SigninStage::FAIL);
-						break;
-					}
-					if (!server->Connect()) {
-						failMessage = "Connection Failed. Retry?";
-						Transition(SigninStage::FAIL);
+					if (!EnsureConnected()) {
 						break;
 					}
 					runOnce = false;
@@ -496,20 +509,10 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 			}
 			if (now - lastTime > NP_RUNNING_DELAY_US) {
 				if (runOnce) {
-					runOnce = false;
-
-					if (server && !server->IsConnected()) {
-						if (!server->Resolve()) {
-							failMessage = g_Config.proInfraServer.empty() ? "No server is set. Choose one in the Infrastructure settings." : "Unable to find server. Retry?";
-							Transition(SigninStage::FAIL);
-							break;
-						}
-						if (!server->Connect()) {
-							failMessage = "Connection Failed. Retry?";
-							Transition(SigninStage::FAIL);
-							break;
-						}
+					if (!EnsureConnected()) {
+						break;
 					}
+					runOnce = false;
 					std::string* creds = NpGetLogin();
 					u64 serial;
 					{

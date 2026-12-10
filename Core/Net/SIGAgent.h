@@ -201,7 +201,6 @@ namespace net {
 	
 	class RPCNSigAgent : public SIGAgent {
 	public:
-		static const u32 PROTOCOL_VERSION = 27;
 		~RPCNSigAgent();
 		RPCNSigAgent();
 

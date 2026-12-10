@@ -18,10 +18,15 @@
 // This is pretty much a stub implementation. Doesn't actually do anything, just tries to return values
 // to keep games happy anyway.
 
+#include <atomic>
 #include <mutex>
 #include <deque>
+#include <thread>
+#include <vector>
 
 #include "Common/System/OSD.h"
+#include "Common/Thread/ThreadUtil.h"
+#include "Core/Net/InfraServerList.h"
 #include "Common/Data/Text/I18n.h"
 #include "Common/StringUtils.h"
 #include "Common/TimeUtil.h"
@@ -40,8 +45,23 @@
 // #include <Core/Net/SignalingHandler.h>
 
 
-std::unique_ptr<net::NPAuthAgent> npAuthServer;
+std::shared_ptr<net::NPAuthAgent> npAuthServer;
 bool npAuthInited = false;
+
+// One connection attempt. The worker keeps the agent alive, so an abandoned attempt can
+// finish on its own after the dialog has gone.
+struct NpConnectJob {
+	std::shared_ptr<net::NPAuthAgent> agent;
+	std::string host;
+	std::thread thread;
+	std::atomic<NpConnectState> state{NpConnectState::Connecting};
+	std::atomic<NpConnectError> error{NpConnectError::None};
+	std::atomic<bool> abandoned{false};
+	std::atomic<bool> done{false};
+};
+// Only touched from the emulated thread.
+static std::shared_ptr<NpConnectJob> npConnectJob;
+static std::vector<std::shared_ptr<NpConnectJob>> npConnectJobs;
 int npSigninState = NP_SIGNIN_STATUS_NONE;
 SceNpAuthMemoryStat npAuthMemStat = {};
 SceNpAuthMemoryStat npServiceMemStat = {};
@@ -105,7 +125,90 @@ void __NpInit() {
 	memcpy(&avatar_url.data, "http://DummyAvatarUrl", 22);
 	user_id.store(0); // Zero indicates no-linked-user - will be update by the NPServer login
 }
+static void NpConnectWorker(std::shared_ptr<NpConnectJob> job) {
+	SetCurrentThreadName("NpConnect");
+	net::NPAuthAgent *agent = job->agent.get();
+	NpConnectError error = NpConnectError::None;
+	if (job->host.empty()) {
+		error = NpConnectError::NoServer;
+	} else if (!agent->Resolve()) {
+		error = NpConnectError::ResolveFailed;
+	} else if (!agent->Connect()) {
+		error = agent->VersionRefused() ? NpConnectError::VersionMismatch : NpConnectError::ConnectFailed;
+	}
+	if (agent->ServerVersion() != 0) {
+		InfraSetServerVersion(job->host, (int)agent->ServerVersion());
+	}
+	if (job->abandoned) {
+		agent->Disconnect();
+	}
+	job->error = error;
+	job->state = error == NpConnectError::None ? NpConnectState::Connected : NpConnectState::Failed;
+	job->done = true;
+}
+
+// Joins the workers that have finished. One still inside a connect is left alone, or let go
+// of on shutdown: it holds everything it uses.
+static void NpConnectReap(bool shuttingDown) {
+	for (auto it = npConnectJobs.begin(); it != npConnectJobs.end(); ) {
+		NpConnectJob &job = **it;
+		if (job.done) {
+			job.thread.join();
+		} else if (shuttingDown) {
+			job.abandoned = true;
+			job.thread.detach();
+		} else {
+			++it;
+			continue;
+		}
+		it = npConnectJobs.erase(it);
+	}
+}
+
+std::shared_ptr<net::NPAuthAgent> NpCreateAuthAgent() {
+	// TODO: split address and port from g_Config.proInfraServer
+	return net::CreateNPAuthAgent((net::NPAgentType)g_Config.proInfraServerType, g_Config.proInfraServer, 31313);
+}
+
+void NpConnectBegin(const std::shared_ptr<net::NPAuthAgent> &agent) {
+	NpConnectReap(false);
+	if (npConnectJob && !npConnectJob->done) {
+		npConnectJob->abandoned = true;
+	}
+	npConnectJob = std::make_shared<NpConnectJob>();
+	npConnectJob->agent = agent;
+	npConnectJob->host = g_Config.proInfraServer;
+	npConnectJobs.push_back(npConnectJob);
+	npConnectJob->thread = std::thread(NpConnectWorker, npConnectJob);
+}
+
+NpConnectState NpConnectPoll(const std::shared_ptr<net::NPAuthAgent> &agent, NpConnectError *error) {
+	if (!npConnectJob || npConnectJob->agent != agent) {
+		return NpConnectState::Idle;
+	}
+	if (!npConnectJob->done) {
+		return NpConnectState::Connecting;
+	}
+	const NpConnectState state = npConnectJob->state;
+	if (error) {
+		*error = npConnectJob->error;
+	}
+	npConnectJob.reset();
+	NpConnectReap(false);
+	return state;
+}
+
+void NpConnectAbandon(const std::shared_ptr<net::NPAuthAgent> &agent) {
+	if (npConnectJob && npConnectJob->agent == agent) {
+		npConnectJob->abandoned = true;
+		npConnectJob.reset();
+	}
+	NpConnectReap(false);
+}
+
 void __NpShutdown() {
+	npConnectJob.reset();
+	NpConnectReap(true);
 	if (npAuthServer && npAuthServer->IsConnected())
 		npAuthServer->Disconnect();
 	std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);

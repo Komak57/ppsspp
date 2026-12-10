@@ -118,7 +118,7 @@ public:
 	void DoState(PointerWrap &p) override;
 	pspUtilityDialogCommon* GetCommonParam() override;
 
-	std::unique_ptr<net::NPAuthAgent> GetServer() {
+	std::shared_ptr<net::NPAuthAgent> GetServer() {
 		return std::move(server);
 	}
 
@@ -154,5 +154,9 @@ private:
 	std::string pendingMessage_;
 	SigninStage noticeNextStage_ = SigninStage::INIT;
 
-	std::unique_ptr<net::NPAuthAgent> server;
+	// Connecting runs on a worker thread (sceNp.cpp). True once the server is connected. False
+	// while it is still connecting, and after a failure, which has already moved to FAIL.
+	bool EnsureConnected();
+
+	std::shared_ptr<net::NPAuthAgent> server;
 };
