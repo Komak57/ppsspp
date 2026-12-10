@@ -722,9 +722,14 @@ add_library(Core STATIC
 	Net/InfraServerList.cpp
 	Net/SIGAgent.h
 	Net/SIGAgent.cpp
+	Net/NPAgents/RPCN.h
 	Net/NPAgents/RPCN.cpp
 	Net/NPAgents/RPCNHelpers.h
 	Net/NPAgents/RPCNHelpers.cpp
+	Net/NPAgents/RPCNBeta.h
+	Net/NPAgents/RPCNBeta.cpp
+	Net/NPAgents/RPCNBetaHelpers.h
+	Net/NPAgents/RPCNBetaHelpers.cpp
 	Net/NPAgents/PSNAgent.cpp
 	Net/NPAgents/PSNAuthAgent.cpp
 	Net/SIGAgents/PSNSigAgent.cpp

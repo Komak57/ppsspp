@@ -1,4 +1,5 @@
 #include "Core/Net/NPAgent.h"
+#include "Core/Net/NPAgents/RPCN.h"
 #include "Common/Net/SocketCompat.h"
 #include "Common/Net/URL.h"
 
@@ -757,4 +758,24 @@ namespace net {
 		return 0;
 	}
 #pragma endregion
+}
+
+namespace net {
+	std::unique_ptr<NPAuthAgent> CreateNPAuthAgent(NPAgentType type, std::string host, int port) {
+		switch (type) {
+		case NPAgentType::PSN: return std::make_unique<PSNAuthAgent>(host, port);
+		case NPAgentType::RPCN: return std::make_unique<RPCN::Auth>(host, port);
+		case NPAgentType::FAKE_PSN: return std::make_unique<PSNAuthAgent>(host, port);
+		}
+		return nullptr;
+	}
+
+	std::unique_ptr<NPAgent> CreateNPAgent(NPAgentType type, std::string host, int port) {
+		switch (type) {
+		case NPAgentType::PSN: return std::make_unique<PSNAgent>(host, port);
+		case NPAgentType::RPCN: return std::make_unique<RPCN::Matching>(host, port);
+		case NPAgentType::FAKE_PSN: return std::make_unique<PSNAgent>(host, port);
+		}
+		return nullptr;
+	}
 }

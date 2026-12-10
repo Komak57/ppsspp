@@ -1438,6 +1438,12 @@
     <ClCompile Include="Net\NPAgents\RPCN.cpp">
       <Filter>Net\NPAgents</Filter>
     </ClCompile>
+    <ClCompile Include="Net\NPAgents\RPCNBeta.cpp">
+      <Filter>Net\NPAgents</Filter>
+    </ClCompile>
+    <ClCompile Include="Net\NPAgents\RPCNBetaHelpers.cpp">
+      <Filter>Net\NPAgents</Filter>
+    </ClCompile>
     <ClCompile Include="Net\NPAgents\RPCNHelpers.cpp">
       <Filter>Net</Filter>
     </ClCompile>
@@ -2392,6 +2398,15 @@
       <Filter>Net</Filter>
     </ClInclude>
     <ClInclude Include="Net\NPAgents\RPCNHelpers.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\NPAgents\RPCN.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\NPAgents\RPCNBeta.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\NPAgents\RPCNBetaHelpers.h">
       <Filter>Net</Filter>
     </ClInclude>
     <ClInclude Include="Net\SignalingHandler.h">

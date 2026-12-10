@@ -36,6 +36,8 @@
 #include <System/Request.h>
 #include "Common/StringUtils.h"
 #include <Core/HLE/sceNp.h>
+#include "Core/Net/NPAgents/RPCN.h"
+#include "Core/Net/NPAgents/RPCNBeta.h"
 
 // Needs testing.
 const static int NP_INIT_DELAY_US = 200000; 
@@ -70,8 +72,15 @@ static std::string ConnectFailMessage(NpConnectError error, const net::NPAuthAge
 		return "Connection Failed. Retry?";
 	}
 	const u32 version = server->ServerVersion();
-	std::string message = StringFromFormat("Server protocol mismatch.\nServer: RPCN v%u. This build: RPCN v%u.", version, RPCN_PROTOCOL_VERSION);
-	if (RPCN_PROTOCOL_VERSION_BETA != RPCN_PROTOCOL_VERSION && version == RPCN_PROTOCOL_VERSION_BETA) {
+	const u32 stable = net::RPCN::GetVersion();
+	const u32 beta = net::RPCNBeta::GetVersion();
+	std::string message;
+	if (g_Config.bInfraRpcnBeta && beta != stable) {
+		message = StringFromFormat("Server protocol mismatch.\nServer: RPCN v%u. This build: RPCN v%u and v%u.", version, stable, beta);
+	} else {
+		message = StringFromFormat("Server protocol mismatch.\nServer: RPCN v%u. This build: RPCN v%u.", version, stable);
+	}
+	if (!g_Config.bInfraRpcnBeta && beta != stable && version == beta) {
 		message += "\nRPCN Beta supports it. Enable it in the developer settings.";
 	}
 	return message;

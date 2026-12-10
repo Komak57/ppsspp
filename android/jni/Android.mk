@@ -836,6 +836,8 @@ EXEC_AND_LIB_FILES := \
   $(SRC)/Core/Net/NPAgents/PSNAgent.cpp \
   $(SRC)/Core/Net/NPAgents/RPCN.cpp \
   $(SRC)/Core/Net/NPAgents/RPCNHelpers.cpp \
+  $(SRC)/Core/Net/NPAgents/RPCNBeta.cpp \
+  $(SRC)/Core/Net/NPAgents/RPCNBetaHelpers.cpp \
   $(SRC)/Core/Net/HTTPConnection.cpp \
   $(SRC)/Core/Net/HTTPS.cpp \
   $(SRC)/Core/Net/SIGAgent.cpp \

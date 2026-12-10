@@ -1023,6 +1023,8 @@ SOURCES_CXX += \
 		   $(COREDIR)/Net/NPAgents/PSNAgent.cpp \
 		   $(COREDIR)/Net/NPAgents/RPCN.cpp \
 		   $(COREDIR)/Net/NPAgents/RPCNHelpers.cpp \
+		   $(COREDIR)/Net/NPAgents/RPCNBeta.cpp \
+		   $(COREDIR)/Net/NPAgents/RPCNBetaHelpers.cpp \
 		   $(COREDIR)/Net/HTTPConnection.cpp \
 		   $(COREDIR)/Net/HTTPS.cpp \
 		   $(COREDIR)/Net/SIGAgent.cpp \

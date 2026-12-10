@@ -2,6 +2,7 @@
 // requests that share it, and the notifications the server pushes.
 
 #include "Core/Net/NPAgent.h"
+#include "Core/Net/NPAgents/RPCN.h"
 #include <TimeUtil.h>
 #include <chrono>
 #include <Core/HLE/HLE.h>
@@ -33,7 +34,7 @@ using namespace std::literals::chrono_literals;
 
 namespace net {
 	// FIXME: Populate with actual connection credentials for RPCN
-	RPCNAgent::RPCNAgent(std::string host, int port, RPCNAuthAgent* session) : session_(session), shared_(session != nullptr) {
+	RPCN::Matching::Matching(std::string host, int port, RPCN::Auth* session) : session_(session), shared_(session != nullptr) {
 		this->host_ = host;
 		this->port_ = port;
 
@@ -42,13 +43,13 @@ namespace net {
 		//InitializeSSL(certificate);
 	}
 
-	RPCNAgent::~RPCNAgent() {
+	RPCN::Matching::~Matching() {
 		NOTICE_LOG(Log::sceNet, "~NPAgent");
 		// Always: the read thread has to be joined even if the server already closed on us.
 		Disconnect();
 	}
 
-	void RPCNAgent::Disconnect() {
+	void RPCN::Matching::Disconnect() {
 		if (shared_) {
 			NOTICE_LOG(Log::sceNet, "NPAgent::Disconnect() - leaving the shared session");
 			if (session_) {
@@ -75,21 +76,21 @@ namespace net {
 		connected = false;
 	}
 
-	u64 RPCNAgent::generate_uid(SceNpMatching2ContextId ctxId = 0, SceNpMatching2RequestId reqId = 0)
+	u64 RPCN::Matching::generate_uid(SceNpMatching2ContextId ctxId = 0, SceNpMatching2RequestId reqId = 0)
 	{
 		if (ctxId != 0 || reqId != 0)
 			return static_cast<u64>(ctxId) << 32 | static_cast<u64>(reqId);
 
-		return RPCNAuthAgent::NextUid();
+		return RPCN::Auth::NextUid();
 	}
 
-	bool RPCNAgent::IsConnected() {
+	bool RPCN::Matching::IsConnected() {
 		if (shared_)
 			return session_ && session_->IsLoggedIn();
 		return connected;
 	}
 
-	bool RPCNAgent::Send(Packet* packet, double timeout, bool* cancelled) {
+	bool RPCN::Matching::Send(Packet* packet, double timeout, bool* cancelled) {
 		if (!shared_)
 			return NPAgent::Send(packet, timeout, cancelled);
 		if (!session_ || !session_->IsLoggedIn()) {
@@ -102,7 +103,7 @@ namespace net {
 
 	// Waits for the reply to a blocking request. Gives up when the connection goes down, so a
 	// lost server can't hang the calling thread.
-	bool RPCNAgent::WaitReply(BlockingCB& slot, u64 uid) {
+	bool RPCN::Matching::WaitReply(BlockingCB& slot, u64 uid) {
 		std::unique_lock<std::mutex> lk(slot.m);
 		while (!slot.cv.wait_for(lk, std::chrono::milliseconds(100), [&] { return slot.done; })) {
 			if (IsConnected())
@@ -116,16 +117,16 @@ namespace net {
 		return true;
 	}
 
-	void RPCNAgent::start_read_thread() {
+	void RPCN::Matching::start_read_thread() {
 		if (running) return;
 		// A loop that ended by itself (the server closed the connection) still has to be joined.
 		if (read_thread.joinable())
 			read_thread.join();
 		running = true;
-		read_thread = std::thread(&RPCNAgent::read_loop, this);
+		read_thread = std::thread(&RPCN::Matching::read_loop, this);
 	}
 
-	void RPCNAgent::stop_read_thread() {
+	void RPCN::Matching::stop_read_thread() {
 		cancelled = true;
 		running = false;
 		// Reply callbacks run on the read thread and may disconnect. It can't join itself: the
@@ -135,7 +136,7 @@ namespace net {
 	}
 
 	namespace np {
-		bool is_valid_npid(const SceNpId& npid)
+		static bool is_valid_npid(const SceNpId& npid)
 		{
 			if (!std::all_of(npid.handle.data, npid.handle.data + 16, [](char c) { return std::isalnum(c) || c == '-' || c == '_' || c == 0; })
 				|| npid.handle.data[16] != 0
@@ -148,7 +149,7 @@ namespace net {
 		}
 	}
 
-	void RPCNAgent::read_loop() {
+	void RPCN::Matching::read_loop() {
 		while (running && !cancelled) {
 			Packet packet;
 			int ret = Recv(&packet, &cancelled); // Uses NPAuthAgent::Recv
@@ -194,7 +195,7 @@ namespace net {
 	}
 
 	// On a shared session this runs on the session's read thread.
-	bool RPCNAgent::Dispatch(RPCNResponse& buf) {
+	bool RPCN::Matching::Dispatch(RPCNResponse& buf) {
 		const PacketHeader& header = buf.header;
 		std::string hexdata = "";
 		{
@@ -281,8 +282,8 @@ namespace net {
 			{
 				// Only on a connection of its own. A shared session checks this in its Connect().
 				const u32 version = buf.stream->get<u32>();
-				if (buf.stream->is_error() || version != RPCN_PROTOCOL_VERSION) {
-					ERROR_LOG(Log::sceNet, "RPCN server speaks protocol %u, this build speaks %u. Disconnecting.", version, RPCN_PROTOCOL_VERSION);
+				if (buf.stream->is_error() || version != RPCN::GetVersion()) {
+					ERROR_LOG(Log::sceNet, "RPCN server speaks protocol %u, this build speaks %u. Disconnecting.", version, RPCN::GetVersion());
 					return false;
 				}
 				INFO_LOG(Log::sceNet, "Server is communicating on version %u", version);
@@ -296,7 +297,7 @@ namespace net {
 		return true;
 	}
 
-	bool RPCNAgent::Connect(int maxTries, double timeout, bool* cancelConnect) {
+	bool RPCN::Matching::Connect(int maxTries, double timeout, bool* cancelConnect) {
 		// The session is connected and logged in by the sign-in dialog, never from here.
 		if (shared_)
 			return IsConnected();
@@ -312,9 +313,9 @@ namespace net {
 		mbedtls_ssl_conf_ciphersuites(&tls.sslConfig, forceCiphers);
 		mbedtls_ssl_conf_max_version(&tls.sslConfig, MBEDTLS_SSL_MAJOR_VERSION_3, MBEDTLS_SSL_MINOR_VERSION_3);
 		if (cancelConnect)
-			WARN_LOG(Log::sceNet, "UNTESTED RPCNAuthAgent::Connect(%i, %f, %s)", maxTries, timeout, (*cancelConnect? "true":"false"));
+			WARN_LOG(Log::sceNet, "UNTESTED RPCN::Auth::Connect(%i, %f, %s)", maxTries, timeout, (*cancelConnect? "true":"false"));
 		else
-			WARN_LOG(Log::sceNet, "UNTESTED RPCNAuthAgent::Connect(%i, %f, %s)", maxTries, timeout, "NULL");
+			WARN_LOG(Log::sceNet, "UNTESTED RPCN::Auth::Connect(%i, %f, %s)", maxTries, timeout, "NULL");
 		cancelled = false;
 		if (port_ <= 0) {
 			ERROR_LOG(Log::IO, "Connect - Bad port");
@@ -479,7 +480,7 @@ namespace net {
 		return false;
 	}
 
-	bool RPCNAgent::Login(const char* npid, const char* token, const char* password, std::optional<NpCallback> cb) {
+	bool RPCN::Matching::Login(const char* npid, const char* token, const char* password, std::optional<NpCallback> cb) {
 		// npid
 		// password
 		// token
@@ -574,7 +575,7 @@ namespace net {
 
 		return true;
 	}
-	bool RPCNAgent::Login_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	bool RPCN::Matching::Login_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError)
 			return false;
 		resp.stream = new vec_stream(resp.data, 1);
@@ -592,7 +593,7 @@ namespace net {
 		return true;
 	}
 
-	int RPCNAgent::GetServers(SceNpCommunicationId npTitleId, std::optional<NpCallback> cb) {
+	int RPCN::Matching::GetServers(SceNpCommunicationId npTitleId, std::optional<NpCallback> cb) {
 		memcpy(&this->commId, &npTitleId, sizeof(SceNpCommunicationId));
 
 		Packet packet = Packet();
@@ -668,7 +669,7 @@ namespace net {
 		//serversPtr->emplace(2, net::CreateNPAgent(net::NPAgentType::RPCN, 2, "rpcn.revurb.us", 3657, SCE_NP_MATCHING2_SERVER_STATUS_AVAILABLE));
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::GetServers_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Matching::GetServers_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError)
 			return -resp.error;
 		resp.stream = new vec_stream(resp.data, 1);
@@ -704,7 +705,7 @@ namespace net {
 		return SCE_NP_MATCHING2_OKAY;
 	}
 
-	u64 RPCNAgent::GetNetworkTime(std::optional<NpCallback> cb) {
+	u64 RPCN::Matching::GetNetworkTime(std::optional<NpCallback> cb) {
 		Packet packet = Packet();
 
 		auto reqId = generate_uid();
@@ -753,7 +754,7 @@ namespace net {
 		return tick;*/
 		return true;
 	}
-	u64 RPCNAgent::GetNetworkTime_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	u64 RPCN::Matching::GetNetworkTime_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError)
 			return 0;
 		resp.stream = new vec_stream(resp.data, 1);
@@ -768,7 +769,7 @@ namespace net {
 		return tick;
 	}
 
-	int RPCNAgent::GetWorldInfo(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, int server_id, SceNpCommunicationId npTitleId) {
+	int RPCN::Matching::GetWorldInfo(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, int server_id, SceNpCommunicationId npTitleId) {
 		memcpy(&this->commId, &npTitleId, sizeof(SceNpCommunicationId));
 
 		Packet packet = Packet();
@@ -789,7 +790,7 @@ namespace net {
 		//worldInfoOut->emplace(worldInfo.worldId, worldInfo);
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::GetWorldInfo_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Matching::GetWorldInfo_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError)
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0);
 		resp.stream = new vec_stream(resp.data, 1);
@@ -849,7 +850,7 @@ namespace net {
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, SCE_NP_MATCHING2_OKAY, response.ptr);
 	}
-	int RPCNAgent::RequestSignalingInfo(std::string npid, u32 conn_id, bool isNetInfo) {
+	int RPCN::Matching::RequestSignalingInfo(std::string npid, u32 conn_id, bool isNetInfo) {
 		Packet packet = Packet();
 		packet.Write(npid);
 		packet.Write((u8)0);
@@ -866,7 +867,7 @@ namespace net {
 		}
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::RequestSignalingInfo_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId conn_id, RPCNResponse resp) {
+	int RPCN::Matching::RequestSignalingInfo_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId conn_id, RPCNResponse resp) {
 
 		switch ((ErrorType)resp.error)
 		{
@@ -895,7 +896,7 @@ namespace net {
 			return SCE_NP_MATCHING2_SIGNALING_ERROR_PARSER_FAILED;
 		}
 
-		u32 addr = RegisterIp(sigAddr->ip());
+		u32 addr = RPCNHelpers::RegisterIp(sigAddr->ip());
 		u16 port = sigAddr->port();
 
 		sigServer->connect(conn_id, addr, port);
@@ -913,7 +914,7 @@ namespace net {
 
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::SearchRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2SearchRoomRequest> req) {
+	int RPCN::Matching::SearchRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2SearchRoomRequest> req) {
 
 		flatbuffers::FlatBufferBuilder builder(1024);
 		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<IntSearchFilter>>> final_intfilter_vec;
@@ -987,7 +988,7 @@ namespace net {
 
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::SearchRoom_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Matching::SearchRoom_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError)
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SearchRoom, SCE_NP_MATCHING2_SIGNALING_ERROR_PARSER_FAILED, 0);
 		resp.stream = new vec_stream(resp.data, 1);
@@ -1013,12 +1014,12 @@ namespace net {
 		u32 respPtr = np_memory.Alloc(respSize);
 		auto respData = PSPPointer<SceNpMatching2SearchRoomResponse>::Create(respPtr);
 
-		::np::SearchRoomResponse_to_SceNpMatching2SearchRoomResponse(np_memory, roomResp, respData);
+		RPCNHelpers::SearchRoomResponse_to_SceNpMatching2SearchRoomResponse(np_memory, roomResp, respData);
 		print_SceNpMatching2SearchRoomResponse(respData);
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SearchRoom, SCE_NP_MATCHING2_OKAY, respData.ptr);
 	}
-	int RPCNAgent::CreateJoinRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2CreateJoinRoomRequest> req) {
+	int RPCN::Matching::CreateJoinRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2CreateJoinRoomRequest> req) {
 
 		flatbuffers::FlatBufferBuilder builder(4096);
 
@@ -1210,7 +1211,7 @@ namespace net {
 
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::CreateJoinRoom_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Matching::CreateJoinRoom_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError) {
 			switch ((ErrorType)resp.error) {
 			case ErrorType::Malformed:
@@ -1247,7 +1248,7 @@ namespace net {
 		u32 infoSize = sizeof(SceNpMatching2RoomDataInternal);
 		respData->roomDataInternal = PSPPointer<SceNpMatching2RoomDataInternal>::Create(np_memory.Alloc(infoSize));
 		SceNpId* npId = NpGetNpId();
-		::np::RoomDataInternal_to_SceNpMatching2RoomDataInternal(np_memory, roomData, respData->roomDataInternal, npId, _context->second->include_onlinename, _context->second->include_avatarurl);
+		RPCNHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(np_memory, roomData, respData->roomDataInternal, npId, _context->second->include_onlinename, _context->second->include_avatarurl);
 		print_SceNpMatching2CreateJoinRoomResponse(respData);
 
 		// Cache Rooms
@@ -1276,7 +1277,7 @@ namespace net {
 
 		return ret;
 	}
-	int RPCNAgent::JoinRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2JoinRoomRequest> req) {
+	int RPCN::Matching::JoinRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2JoinRoomRequest> req) {
 		flatbuffers::FlatBufferBuilder builder(1024);
 
 		flatbuffers::Offset<flatbuffers::Vector<u8>> final_roompassword;
@@ -1318,7 +1319,7 @@ namespace net {
 		return SCE_NP_MATCHING2_OKAY;
 		//return forge_request_with_com_id(builder, communication_id, CommandType::CreateRoomGUI, req_id);
 	}
-	int RPCNAgent::JoinRoom_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Matching::JoinRoom_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		switch ((ErrorType)resp.error) {
 		case ErrorType::NoError:
 			break;
@@ -1361,7 +1362,7 @@ namespace net {
 		room_resp->roomDataInternal = PSPPointer<SceNpMatching2RoomDataInternal>::Create(roomInfoPtr);
 
 		SceNpId* npId = NpGetNpId();
-		::np::RoomDataInternal_to_SceNpMatching2RoomDataInternal(np_memory, joinRoomResp->room_data(), room_resp->roomDataInternal, npId, _context->second->include_onlinename, _context->second->include_avatarurl);
+		RPCNHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(np_memory, joinRoomResp->room_data(), room_resp->roomDataInternal, npId, _context->second->include_onlinename, _context->second->include_avatarurl);
 		print_SceNpMatching2RoomDataInternal(room_resp->roomDataInternal);
 		// Cache room_info
 		npServer->cache.AddRoom(*room_resp->roomDataInternal);
@@ -1383,7 +1384,7 @@ namespace net {
 				const auto* signaling_info = signaling_data->Get(i);
 				//ensure(signaling_info->addr());
 
-				const u32 addr_p2p = RegisterIp(signaling_info->addr()->ip());
+				const u32 addr_p2p = RPCNHelpers::RegisterIp(signaling_info->addr()->ip());
 				u16 port_p2p = signaling_info->addr()->port();
 				//if (port_p2p == SCE_SIGN_PORT)
 					//port_p2p = SCE_INTERNAL_PORT;
@@ -1414,7 +1415,7 @@ namespace net {
 			sigServer->reject_sig(conn_id);
 		return result;
 	}
-	int RPCNAgent::LeaveRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2LeaveRoomRequest> req) {
+	int RPCN::Matching::LeaveRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2LeaveRoomRequest> req) {
 		flatbuffers::FlatBufferBuilder builder(1024);
 		flatbuffers::Offset<PresenceOptionData> final_optdata = CreatePresenceOptionData(builder, builder.CreateVector(req->optData.data, 16), req->optData.length);
 		auto req_finished = CreateLeaveRoomRequest(builder, req->roomId, final_optdata);
@@ -1443,7 +1444,7 @@ namespace net {
 		
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::LeaveRoom_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Matching::LeaveRoom_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		switch ((ErrorType)resp.error) {
 		case ErrorType::NoError:
 			break;
@@ -1475,7 +1476,7 @@ namespace net {
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_LeaveRoom, SCE_NP_MATCHING2_OKAY, 0);
 	}
-	int RPCNAgent::GetRoomDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomDataInternalRequest* req) {
+	int RPCN::Matching::GetRoomDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomDataInternalRequest* req) {
 		flatbuffers::FlatBufferBuilder builder(1024);
 
 		flatbuffers::Offset<flatbuffers::Vector<u16>> final_attr_ids_vec;
@@ -1508,7 +1509,7 @@ namespace net {
 
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::GetRoomDataInternal_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Matching::GetRoomDataInternal_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError) {
 			int errorCode;
 			switch ((ErrorType)resp.error) {
@@ -1537,14 +1538,14 @@ namespace net {
 
 		alloc = sizeof(SceNpMatching2RoomDataInternal);
 		room_resp->roomDataInternal = PSPPointer<SceNpMatching2RoomDataInternal>::Create(np_memory.Alloc(alloc));
-		::np::RoomDataInternal_to_SceNpMatching2RoomDataInternal(np_memory, roomDataInternal, room_resp->roomDataInternal, NpGetNpId(), _context->second->include_onlinename, _context->second->include_avatarurl);
+		RPCNHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(np_memory, roomDataInternal, room_resp->roomDataInternal, NpGetNpId(), _context->second->include_onlinename, _context->second->include_avatarurl);
 		print_SceNpMatching2RoomDataInternal(room_resp->roomDataInternal);
 		// Cache the new Room Info
 		npServer->cache.AddRoom(*room_resp->roomDataInternal);
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_OKAY, room_resp.ptr);
 	}
-	int RPCNAgent::SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SendRoomMessageRequest* req) {
+	int RPCN::Matching::SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SendRoomMessageRequest* req) {
 
 		flatbuffers::FlatBufferBuilder builder(1024);
 
@@ -1588,7 +1589,7 @@ namespace net {
 		}
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::SendRoomMessage_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Matching::SendRoomMessage_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		switch ((ErrorType)resp.error) {
 		case ErrorType::NoError: break;
 		case ErrorType::RoomMissing:
@@ -1601,7 +1602,7 @@ namespace net {
 		resp.stream = new vec_stream(resp.data, 1);
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_OKAY, 0);
 	}
-	int RPCNAgent::SetRoomDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomDataInternalRequest* req) {
+	int RPCN::Matching::SetRoomDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomDataInternalRequest* req) {
 		flatbuffers::FlatBufferBuilder builder(1024);
 		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<BinAttr>>> final_binattrinternal_vec;
 		if (req->roomBinAttrInternalNum && req->roomBinAttrInternal.IsValid())
@@ -1667,7 +1668,7 @@ namespace net {
 
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::SetRoomDataInternal_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Matching::SetRoomDataInternal_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		switch ((ErrorType)resp.error) {
 		case ErrorType::NoError:
 			break;
@@ -1679,7 +1680,7 @@ namespace net {
 		
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SetRoomDataInternal, SCE_NP_MATCHING2_OKAY, 0);
 	}
-	int RPCNAgent::SetRoomDataExternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomDataExternalRequest* req) {
+	int RPCN::Matching::SetRoomDataExternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomDataExternalRequest* req) {
 		flatbuffers::FlatBufferBuilder builder(1024);
 		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<IntAttr>>> final_searchintattrexternal_vec;
 		if (req->roomSearchableIntAttrExternalNum && req->roomSearchableIntAttrExternal.IsValid())
@@ -1763,7 +1764,7 @@ namespace net {
 
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::SetRoomDataExternal_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Matching::SetRoomDataExternal_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError) {
 			int errorCode;
 			switch ((ErrorType)resp.error) {
@@ -1790,7 +1791,7 @@ namespace net {
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SetRoomDataExternal, SCE_NP_MATCHING2_OKAY, 0);
 	}
-	int RPCNAgent::SetRoomMemberDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomMemberDataInternalRequest* req) {
+	int RPCN::Matching::SetRoomMemberDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomMemberDataInternalRequest* req) {
 		flatbuffers::FlatBufferBuilder builder(1024);
 		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<BinAttr>>> final_binattrinternal_vec;
 		if (req->roomMemberBinAttrInternalNum && req->roomMemberBinAttrInternal.IsValid())
@@ -1824,7 +1825,7 @@ namespace net {
 
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::SetRoomMemberDataInternal_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Matching::SetRoomMemberDataInternal_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 
 		switch ((ErrorType)resp.error)
 		{
@@ -1838,7 +1839,7 @@ namespace net {
 		
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SetRoomMemberDataInternal, SCE_NP_MATCHING2_OKAY, 0);
 	}
-	int RPCNAgent::GetRoomMemberDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomMemberDataInternalRequest* req) {
+	int RPCN::Matching::GetRoomMemberDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomMemberDataInternalRequest* req) {
 		flatbuffers::FlatBufferBuilder builder(1024);
 		flatbuffers::Offset<flatbuffers::Vector<u16>> final_attrid_vec;
 		if (req->attrIdNum && req->attrId.IsValid())
@@ -1871,7 +1872,7 @@ namespace net {
 
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::GetRoomMemberDataInternal_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Matching::GetRoomMemberDataInternal_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		switch ((ErrorType)resp.error)
 		{
 		case ErrorType::NoError: break;
@@ -1897,12 +1898,12 @@ namespace net {
 		u32 _alloc = sizeof(SceNpMatching2RoomMemberDataInternal);
 		mdata_resp->roomMemberDataInternal = PSPPointer<SceNpMatching2RoomMemberDataInternal>::Create(np_memory.Alloc(_alloc));
 
-		::np::RoomMemberDataInternal_to_SceNpMatching2RoomMemberDataInternal(np_memory, resp_data, PSPPointer<SceNpMatching2RoomDataInternal>(), mdata_resp->roomMemberDataInternal, _context->second->include_onlinename, _context->second->include_avatarurl);
+		RPCNHelpers::RoomMemberDataInternal_to_SceNpMatching2RoomMemberDataInternal(np_memory, resp_data, PSPPointer<SceNpMatching2RoomDataInternal>(), mdata_resp->roomMemberDataInternal, _context->second->include_onlinename, _context->second->include_avatarurl);
 		print_SceNpMatching2RoomMemberDataInternal(mdata_resp->roomMemberDataInternal);
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal, SCE_NP_MATCHING2_OKAY, mdata_resp.ptr);
 	}
-	int RPCNAgent::SetUserInfo(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetUserInfoRequest* req) {
+	int RPCN::Matching::SetUserInfo(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetUserInfoRequest* req) {
 		flatbuffers::FlatBufferBuilder builder(1024);
 		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<BinAttr>>> final_memberbinattr_vec;
 		if (req->userBinAttrNum && req->userBinAttr.IsValid())
@@ -1936,7 +1937,7 @@ namespace net {
 
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::SetUserInfo_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Matching::SetUserInfo_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError) {
 			int errorCode;
 			switch ((ErrorType)resp.error) {
@@ -1959,7 +1960,7 @@ namespace net {
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SetUserInfo, SCE_NP_MATCHING2_OKAY, 0);
 	}
-	int RPCNAgent::GetRoomDataExternalList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomDataExternalListRequest* req) {
+	int RPCN::Matching::GetRoomDataExternalList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomDataExternalListRequest* req) {
 
 		flatbuffers::FlatBufferBuilder builder(1024);
 		std::vector<uint64_t> roomIds;
@@ -1993,7 +1994,7 @@ namespace net {
 
 		return SCE_NP_MATCHING2_OKAY;
 	}
-	int RPCNAgent::GetRoomDataExternalList_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Matching::GetRoomDataExternalList_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		INFO_LOG(Log::Matching, "RoomDataExternalList Response obtained");
 		switch ((ErrorType)resp.error) {
 		case ErrorType::NoError:
@@ -2019,7 +2020,7 @@ namespace net {
 
 		u32 alloc = sizeof(SceNpMatching2GetRoomDataExternalListResponse);
 		auto getRoomDataExtListResponse = PSPPointer<SceNpMatching2GetRoomDataExternalListResponse>::Create(np_memory.Alloc(alloc));
-		::np::GetRoomDataExternalListResponse_to_SceNpMatching2GetRoomDataExternalListResponse(np_memory, roomDataExternal, getRoomDataExtListResponse, _context->second->include_onlinename, _context->second->include_avatarurl);
+		RPCNHelpers::GetRoomDataExternalListResponse_to_SceNpMatching2GetRoomDataExternalListResponse(np_memory, roomDataExternal, getRoomDataExtListResponse, _context->second->include_onlinename, _context->second->include_avatarurl);
 		print_SceNpMatching2GetRoomDataExternalListResponse(getRoomDataExtListResponse);
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataExternalList, SCE_NP_MATCHING2_OKAY, getRoomDataExtListResponse.ptr);
@@ -2029,14 +2030,14 @@ namespace net {
 // The sign-in connection.
 namespace net {
 	// FIXME: Populate with actual connection credentials for RPCN
-	RPCNAuthAgent::RPCNAuthAgent(std::string host, int port) {
+	RPCN::Auth::Auth(std::string host, int port) {
 		this->host_ = host;
 		this->port_ = port;
 
 		//std::string certificate = "";
 		//InitializeSSL(certificate);
 	}
-	RPCNAuthAgent::~RPCNAuthAgent() {
+	RPCN::Auth::~Auth() {
 		Disconnect();
 		if (attached_)
 			attached_->SessionClosed();
@@ -2044,7 +2045,7 @@ namespace net {
 
 	// The only way this connection ends, for both agents. Nothing reconnects it: the next
 	// Connect() comes from the sign-in dialog.
-	void RPCNAuthAgent::Disconnect() {
+	void RPCN::Auth::Disconnect() {
 		NOTICE_LOG(Log::sceNet, "NPAuthAgent::Disconnect()");
 		loggedIn = false;
 		cancelled = true;
@@ -2067,7 +2068,7 @@ namespace net {
 		}
 	}
 
-	std::string RPCNAuthAgent::generate_npid()
+	std::string RPCN::Auth::generate_npid()
 	{
 		std::string gen_npid = "RPCS3_";
 
@@ -2084,7 +2085,7 @@ namespace net {
 		return gen_npid;
 	}
 
-	u64 RPCNAuthAgent::generate_uid(SceNpMatching2ContextId ctxId = 0, SceNpMatching2RequestId reqId = 0)
+	u64 RPCN::Auth::generate_uid(SceNpMatching2ContextId ctxId = 0, SceNpMatching2RequestId reqId = 0)
 	{
 		if (ctxId != 0 || reqId != 0)
 			return static_cast<u64>(ctxId) << 32 | static_cast<u64>(reqId);
@@ -2092,18 +2093,18 @@ namespace net {
 		return NextUid();
 	}
 
-	u64 RPCNAuthAgent::NextUid() {
+	u64 RPCN::Auth::NextUid() {
 		static std::atomic<u64> next{1};
 		return next++;
 	}
 
-	void RPCNAuthAgent::Attach(RPCNAgent* agent) {
+	void RPCN::Auth::Attach(RPCN::Matching* agent) {
 		std::lock_guard<std::mutex> lock(buffer_mutex);
 		attached_ = agent;
 	}
 
 	// Waits out a reply that is being handed to the agent right now.
-	void RPCNAuthAgent::Detach(RPCNAgent* agent) {
+	void RPCN::Auth::Detach(RPCN::Matching* agent) {
 		std::lock_guard<std::mutex> lock(buffer_mutex);
 		if (attached_ == agent)
 			attached_ = nullptr;
@@ -2111,7 +2112,7 @@ namespace net {
 
 	// Waits for the reply to a blocking request. Gives up when the connection goes down, so a
 	// lost server can't hang the calling thread.
-	bool RPCNAuthAgent::WaitReply(BlockingCB& slot, u64 uid) {
+	bool RPCN::Auth::WaitReply(BlockingCB& slot, u64 uid) {
 		std::unique_lock<std::mutex> lk(slot.m);
 		while (!slot.cv.wait_for(lk, std::chrono::milliseconds(100), [&] { return slot.done; })) {
 			if (connected)
@@ -2125,7 +2126,7 @@ namespace net {
 		return true;
 	}
 
-	bool RPCNAuthAgent::WaitServerInfo() {
+	bool RPCN::Auth::WaitServerInfo() {
 		// The server sends it unprompted, right after the TLS handshake.
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
 		{
@@ -2133,7 +2134,7 @@ namespace net {
 			while (connected && serverVersion_ == 0 && !abortConnect_ && std::chrono::steady_clock::now() < deadline)
 				buffer_cv.wait_for(lk, std::chrono::milliseconds(100));
 		}
-		if (connected && serverVersion_ == RPCN_PROTOCOL_VERSION)
+		if (connected && serverVersion_ == RPCN::GetVersion())
 			return true;
 		if (!versionRefused_)
 			ERROR_LOG(Log::sceNet, "RPCN server did not announce its protocol version");
@@ -2141,16 +2142,16 @@ namespace net {
 		return false;
 	}
 
-	void RPCNAuthAgent::start_read_thread() {
+	void RPCN::Auth::start_read_thread() {
 		if (running) return;
 		// A loop that ended by itself (the server closed the connection) still has to be joined.
 		if (read_thread.joinable())
 			read_thread.join();
 		running = true;
-		read_thread = std::thread(&RPCNAuthAgent::read_loop, this);
+		read_thread = std::thread(&RPCN::Auth::read_loop, this);
 	}
 
-	void RPCNAuthAgent::stop_read_thread() {
+	void RPCN::Auth::stop_read_thread() {
 		running = false;
 		// Reply callbacks run on the read thread and may disconnect. It can't join itself: the
 		// loop sees `running` and ends, and the next start or stop from outside joins it.
@@ -2159,7 +2160,7 @@ namespace net {
 		}
 	}
 
-	void RPCNAuthAgent::read_loop() {
+	void RPCN::Auth::read_loop() {
 		while (running && !cancelled) {
 			Packet packet;
 			int ret = Recv(&packet, &cancelled); // Uses NPAuthAgent::Recv
@@ -2273,9 +2274,9 @@ namespace net {
 					return;
 				}
 				serverVersion_ = version;
-				if (version != RPCN_PROTOCOL_VERSION) {
+				if (version != RPCN::GetVersion()) {
 					// Command ids shifted in v28: on a newer server our SendToken is its Delete.
-					ERROR_LOG(Log::sceNet, "RPCN server speaks protocol %u, this build speaks %u. Disconnecting.", version, RPCN_PROTOCOL_VERSION);
+					ERROR_LOG(Log::sceNet, "RPCN server speaks protocol %u, this build speaks %u. Disconnecting.", version, RPCN::GetVersion());
 					versionRefused_ = true;
 					Disconnect();
 					buffer_cv.notify_all();
@@ -2294,13 +2295,13 @@ namespace net {
 	}
 
 	// RPCN is one server and one login: the matching agent shares this connection.
-	std::unique_ptr<NPAgent> RPCNAuthAgent::CreateAgent() {
-		auto agent = std::make_unique<RPCNAgent>(this->host_, this->port_, this);
+	std::unique_ptr<NPAgent> RPCN::Auth::CreateAgent() {
+		auto agent = std::make_unique<RPCN::Matching>(this->host_, this->port_, this);
 		Attach(agent.get());
 		return agent;
 	}
 	
-	bool RPCNAuthAgent::Connect(int maxTries, double timeout, bool* cancelConnect) {
+	bool RPCN::Auth::Connect(int maxTries, double timeout, bool* cancelConnect) {
 		// Finish off any previous connection first, and clear the cancel flag Disconnect() sets,
 		// or this agent could never be used again.
 		Disconnect();
@@ -2317,9 +2318,9 @@ namespace net {
 		mbedtls_ssl_conf_ciphersuites(&tls.sslConfig, forceCiphers);
 		mbedtls_ssl_conf_max_version(&tls.sslConfig, MBEDTLS_SSL_MAJOR_VERSION_3, MBEDTLS_SSL_MINOR_VERSION_3);
 		if (cancelConnect)
-			WARN_LOG(Log::sceNet, "UNTESTED RPCNAuthAgent::Connect(%i, %f, %s)", maxTries, timeout, (*cancelConnect? "true":"false"));
+			WARN_LOG(Log::sceNet, "UNTESTED RPCN::Auth::Connect(%i, %f, %s)", maxTries, timeout, (*cancelConnect? "true":"false"));
 		else
-			WARN_LOG(Log::sceNet, "UNTESTED RPCNAuthAgent::Connect(%i, %f, %s)", maxTries, timeout, "NULL");
+			WARN_LOG(Log::sceNet, "UNTESTED RPCN::Auth::Connect(%i, %f, %s)", maxTries, timeout, "NULL");
 
 		if (port_ <= 0) {
 			ERROR_LOG(Log::IO, "Connect - Bad port");
@@ -2506,7 +2507,7 @@ namespace net {
 		return false;
 	}
 
-	bool RPCNAuthAgent::Login(const char* npid, const char* token, const char* password, std::optional<NpCallback> cb) {
+	bool RPCN::Auth::Login(const char* npid, const char* token, const char* password, std::optional<NpCallback> cb) {
 		Packet packet = Packet();
 		packet.Write(npid);
 		packet.Write((u8)0);
@@ -2569,7 +2570,7 @@ namespace net {
 
 		return true;
 	}
-	bool RPCNAuthAgent::Login_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	bool RPCN::Auth::Login_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError)
 			return false;
 		resp.stream = new vec_stream(resp.data, 1);
@@ -2595,7 +2596,7 @@ namespace net {
 		return true;
 	}
 
-	bool RPCNAuthAgent::CreateAccount(const char* npid, const char* password, const char* online_name, const char* avatar_url, const char* email, std::optional<NpCallback> cb) {
+	bool RPCN::Auth::CreateAccount(const char* npid, const char* password, const char* online_name, const char* avatar_url, const char* email, std::optional<NpCallback> cb) {
 		Packet packet = Packet();
 		packet.Write(npid);
 		packet.Write((u8)0);
@@ -2647,14 +2648,14 @@ namespace net {
 
 		return true;
 	}
-	bool RPCNAuthAgent::CreateAccount_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	bool RPCN::Auth::CreateAccount_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError)
 			return false;
 		resp.stream = new vec_stream(resp.data, 1);
 		return true;
 	}
 
-	bool RPCNAuthAgent::ResendToken(const char* npid, const char* password, std::optional<NpCallback> cb) {
+	bool RPCN::Auth::ResendToken(const char* npid, const char* password, std::optional<NpCallback> cb) {
 		Packet packet = Packet();
 		packet.Write(npid);
 		packet.Write((u8)0);
@@ -2700,7 +2701,7 @@ namespace net {
 		DEBUG_LOG(Log::sceNet, "Token has successfully been resent!");*/
 		return true;
 	}
-	bool RPCNAuthAgent::ResendToken_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	bool RPCN::Auth::ResendToken_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError)
 			return false;
 		//resp.stream = new vec_stream(resp.data, 1);
@@ -2708,7 +2709,7 @@ namespace net {
 		return true;
 	}
 
-	bool RPCNAuthAgent::SendResetToken(const char* npid, const char* email, std::optional<NpCallback> cb) {
+	bool RPCN::Auth::SendResetToken(const char* npid, const char* email, std::optional<NpCallback> cb) {
 		Packet packet = Packet();
 		packet.Write(npid);
 		packet.Write((u8)0);
@@ -2755,7 +2756,7 @@ namespace net {
 		DEBUG_LOG(Log::sceNet, "Password reset token has successfully been sent!");*/
 		return true;
 	}
-	bool RPCNAuthAgent::SendResetToken_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	bool RPCN::Auth::SendResetToken_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError)
 			return false;
 		// resp.stream = new vec_stream(resp.data, 1);
@@ -2764,7 +2765,7 @@ namespace net {
 		return true;
 	}
 
-	bool RPCNAuthAgent::ResetPassword(const char* npid, const char* token, const char* password, std::optional<NpCallback> cb) {
+	bool RPCN::Auth::ResetPassword(const char* npid, const char* token, const char* password, std::optional<NpCallback> cb) {
 		Packet packet = Packet();
 		packet.Write(npid);
 		packet.Write((u8)0);
@@ -2812,7 +2813,7 @@ namespace net {
 		DEBUG_LOG(Log::sceNet, "Password has successfully been reset!");*/
 		return true;
 	}
-	bool RPCNAuthAgent::ResetPassword_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	bool RPCN::Auth::ResetPassword_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError)
 			return false;
 		//resp.stream = new vec_stream(resp.data, 1);
@@ -2822,7 +2823,7 @@ namespace net {
 
 	// RPCN RequestTicket: service id (NUL-terminated), then the cookie as a u32 LE length + bytes.
 	// The reply is the error byte followed by the ticket as a u32 LE length + bytes.
-	bool RPCNAuthAgent::RequestTicket(const NpTicketRequest& request, NpTicketCallback cb) {
+	bool RPCN::Auth::RequestTicket(const NpTicketRequest& request, NpTicketCallback cb) {
 		if (!connected || !cb)
 			return false;
 		const std::string& serviceId = request.serviceId;
@@ -2860,7 +2861,7 @@ namespace net {
 		return true;
 	}
 	// Called from read_loop with buffer_mutex held.
-	bool RPCNAuthAgent::RequestTicket_Reply(u64 uid, RPCNResponse resp) {
+	bool RPCN::Auth::RequestTicket_Reply(u64 uid, RPCNResponse resp) {
 		auto it = pendingTickets.find(uid);
 		if (it == pendingTickets.end()) {
 			return false;
@@ -2884,7 +2885,7 @@ namespace net {
 		return error == (u8)ErrorType::NoError;
 	}
 
-	u64 RPCNAuthAgent::GetNetworkTime(std::optional<NpCallback> cb) {
+	u64 RPCN::Auth::GetNetworkTime(std::optional<NpCallback> cb) {
 		Packet packet = Packet();
 
 		auto reqId = generate_uid();
@@ -2933,7 +2934,7 @@ namespace net {
 		return tick;*/
 		return 0;
 	}
-	u64 RPCNAuthAgent::GetNetworkTime_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	u64 RPCN::Auth::GetNetworkTime_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError)
 			return 0;
 		resp.stream = new vec_stream(resp.data, 1);
@@ -2948,7 +2949,7 @@ namespace net {
 		return tick;
 	}
 
-	int RPCNAuthAgent::GetServers(SceNpCommunicationId npTitleId, std::optional<NpCallback> cb) {
+	int RPCN::Auth::GetServers(SceNpCommunicationId npTitleId, std::optional<NpCallback> cb) {
 		memcpy(&this->commId, &npTitleId, sizeof(SceNpCommunicationId));
 
 		Packet packet = Packet();
@@ -3019,7 +3020,7 @@ namespace net {
 	}
 
 	// async
-	int RPCNAuthAgent::GetWorldInfo(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, int server_id, SceNpCommunicationId npTitleId) {
+	int RPCN::Auth::GetWorldInfo(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, int server_id, SceNpCommunicationId npTitleId) {
 		memcpy(&this->commId, &npTitleId, sizeof(SceNpCommunicationId));
 
 		Packet packet = Packet();
@@ -3039,7 +3040,7 @@ namespace net {
 		return SCE_NP_MATCHING2_OKAY;
 	}
 
-	int RPCNAuthAgent::GetWorldInfo_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+	int RPCN::Auth::GetWorldInfo_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
 		if (resp.error != (u8)ErrorType::NoError)
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST), 0);
 		resp.stream = new vec_stream(resp.data, 1);
@@ -3129,7 +3130,7 @@ namespace net {
         u32 _size = sizeof(SceNpMatching2RoomMemberUpdateInfo);
         u32 ptr = np_memory.Alloc(_size);
         auto notif_data = PSPPointer<SceNpMatching2RoomMemberUpdateInfo>::Create(ptr);
-        ::np::RoomMemberUpdateInfo_to_SceNpMatching2RoomMemberUpdateInfo(np_memory, notification->update_info(), notif_data, _context->second->include_onlinename, _context->second->include_avatarurl);
+        RPCNHelpers::RoomMemberUpdateInfo_to_SceNpMatching2RoomMemberUpdateInfo(np_memory, notification->update_info(), notif_data, _context->second->include_onlinename, _context->second->include_avatarurl);
 
         /*char buffer[256];
         snprintf(buffer, sizeof(buffer), "%s Joined the room",
@@ -3148,7 +3149,7 @@ namespace net {
         // We initiate signaling if necessary
         if (const auto* SceSignalingPeer = notification->signaling())
         {
-            const u32 addr_p2p = RegisterIp(SceSignalingPeer->ip());
+            const u32 addr_p2p = RPCNHelpers::RegisterIp(SceSignalingPeer->ip());
             u16 port_p2p = SceSignalingPeer->port();
             auto n = GetI18NCategory(I18NCat::NETWORKING);
             if (port_p2p != SCE_SIGN_PORT)
@@ -3213,7 +3214,7 @@ namespace net {
         u32 _size = sizeof(SceNpMatching2RoomMemberUpdateInfo);
         u32 ptr = np_memory.Alloc(_size);
         auto notif_data = PSPPointer<SceNpMatching2RoomMemberUpdateInfo>::Create(ptr);
-        ::np::RoomMemberUpdateInfo_to_SceNpMatching2RoomMemberUpdateInfo(np_memory, update_info, notif_data, _context->second->include_onlinename, _context->second->include_avatarurl);
+        RPCNHelpers::RoomMemberUpdateInfo_to_SceNpMatching2RoomMemberUpdateInfo(np_memory, update_info, notif_data, _context->second->include_onlinename, _context->second->include_avatarurl);
 
         NOTICE_LOG(Log::Signaling, "NOTI UserLeftRoom User %s(%d) left room(%d)", notif_data->roomMemberDataInternal->userInfo.npId.ToString().c_str(), notif_data->roomMemberDataInternal->memberId, room_id);
 
@@ -3275,7 +3276,7 @@ namespace net {
         u32 _size = sizeof(SceNpMatching2RoomUpdateInfo);
         u32 ptr = np_memory.Alloc(_size);
         auto notif_data = PSPPointer<SceNpMatching2RoomUpdateInfo>::Create(ptr);
-        ::np::RoomUpdateInfo_to_SceNpMatching2RoomUpdateInfo(update_info, notif_data);
+        RPCNHelpers::RoomUpdateInfo_to_SceNpMatching2RoomUpdateInfo(update_info, notif_data);
 
         // Remove room from cache - RPCS3 doesn't do this here?
         //npServer->cache.RemoveRoom(room_id);
@@ -3316,7 +3317,7 @@ namespace net {
         u32 ptr = np_memory.Alloc(_size);
         auto notif_data = PSPPointer<SceNpMatching2RoomDataInternalUpdateInfo>::Create(ptr);
         SceNpId* npId = NpGetNpId();
-        ::np::RoomDataInternalUpdateInfo_to_SceNpMatching2RoomDataInternalUpdateInfo(np_memory, update_info, notif_data, npId, _context->second->include_onlinename, _context->second->include_avatarurl);
+        RPCNHelpers::RoomDataInternalUpdateInfo_to_SceNpMatching2RoomDataInternalUpdateInfo(np_memory, update_info, notif_data, npId, _context->second->include_onlinename, _context->second->include_avatarurl);
         print_SceNpMatching2RoomDataInternal(notif_data->newRoomDataInternal);
         //np_cache.insert_room(notif_data->newRoomDataInternal.get_ptr());
         npServer->cache.AddRoom(*notif_data->newRoomDataInternal);
@@ -3364,7 +3365,7 @@ namespace net {
         u32 _size = sizeof(SceNpMatching2RoomMemberDataInternalUpdateInfo);
         u32 ptr = np_memory.Alloc(_size);
         auto notif_data = PSPPointer<SceNpMatching2RoomMemberDataInternalUpdateInfo>::Create(ptr);
-        ::np::RoomMemberDataInternalUpdateInfo_to_SceNpMatching2RoomMemberDataInternalUpdateInfo(np_memory, update_info, notif_data, _context->second->include_onlinename, _context->second->include_avatarurl);
+        RPCNHelpers::RoomMemberDataInternalUpdateInfo_to_SceNpMatching2RoomMemberDataInternalUpdateInfo(np_memory, update_info, notif_data, _context->second->include_onlinename, _context->second->include_avatarurl);
         print_SceNpMatching2RoomMemberDataInternal(notif_data->newRoomMemberDataInternal);
         // Does this room exist?
         if (!npServer->cache.Exists(room_id)) {
@@ -3417,7 +3418,7 @@ namespace net {
         u32 _size = sizeof(SceNpMatching2RoomMessageInfo);
         u32 ptr = np_memory.Alloc(_size);
         auto notif_data = PSPPointer<SceNpMatching2RoomMessageInfo>::Create(ptr);
-        ::np::RoomMessageInfo_to_SceNpMatching2RoomMessageInfo(np_memory, message_info, notif_data, _context->second->include_onlinename, _context->second->include_avatarurl);
+        RPCNHelpers::RoomMessageInfo_to_SceNpMatching2RoomMessageInfo(np_memory, message_info, notif_data, _context->second->include_onlinename, _context->second->include_avatarurl);
 
         auto conn_id = get_conn_id_from_npid(npServer->cache.GetNpId(room_id, member_id));
 
@@ -3440,7 +3441,7 @@ namespace net {
         memset(&npid_p2p, 0, sizeof(npid_p2p));
         memcpy(&npid_p2p, matching_info->npid(), std::min<size_t>(16, matching_info->npid()->Length()));
 
-        const u32 addr_p2p = RegisterIp(matching_info->addr()->ip());
+        const u32 addr_p2p = RPCNHelpers::RegisterIp(matching_info->addr()->ip());
         u16 port_p2p = matching_info->addr()->port();
         //if (port_p2p == SCE_SIGN_PORT)
             //port_p2p = SCE_INTERNAL_PORT;

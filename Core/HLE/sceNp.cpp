@@ -38,6 +38,8 @@
 #include "Core/HLE/FunctionWrappers.h"
 #include "Core/HLE/sceNp.h"
 #include <Core/Net/NPAgent.h>
+#include "Core/Net/NPAgents/RPCN.h"
+#include "Core/Net/NPAgents/RPCNBeta.h"
 #include "Core/HLE/sceKernelThread.h"
 #include "sceKernelMemory.h"
 #include "ErrorCodes.h"
@@ -62,6 +64,9 @@ struct NpConnectJob {
 // The firmware's timing for the connect step. One attempt: the sign-in dialog gives the whole
 // connect the same two seconds.
 static const double NP_HANDSHAKE_TIMEOUT_S = 2.0;
+// The protocol each server announced when we last connected to it, by host.
+static std::mutex npServerVersionsMtx;
+static std::map<std::string, u32> npServerVersions;
 // Only touched from the emulated thread.
 static std::shared_ptr<NpConnectJob> npConnectJob;
 static std::vector<std::shared_ptr<NpConnectJob>> npConnectJobs;
@@ -140,6 +145,10 @@ static void NpConnectWorker(std::shared_ptr<NpConnectJob> job) {
 		error = agent->VersionRefused() ? NpConnectError::VersionMismatch : NpConnectError::ConnectFailed;
 	}
 	if (agent->ServerVersion() != 0) {
+		{
+			std::lock_guard<std::mutex> guard(npServerVersionsMtx);
+			npServerVersions[job->host] = agent->ServerVersion();
+		}
 		InfraSetServerVersion(job->host, (int)agent->ServerVersion());
 	}
 	if (job->abandoned) {
@@ -169,9 +178,37 @@ static void NpConnectReap(bool shuttingDown) {
 	}
 }
 
+// The RPCN protocol a server is known to speak: what it announced last time, or else what the
+// server list says. 0 if neither knows.
+static u32 NpKnownServerVersion(const std::string &host) {
+	{
+		std::lock_guard<std::mutex> guard(npServerVersionsMtx);
+		auto it = npServerVersions.find(host);
+		if (it != npServerVersions.end()) {
+			return it->second;
+		}
+	}
+	InfraServerListEntry entry;
+	if (InfraGetServerByHost(host, &entry) && entry.rpcnVersion > 0) {
+		return (u32)entry.rpcnVersion;
+	}
+	return 0;
+}
+
 std::shared_ptr<net::NPAuthAgent> NpCreateAuthAgent() {
 	// TODO: split address and port from g_Config.proInfraServer
-	return net::CreateNPAuthAgent((net::NPAgentType)g_Config.proInfraServerType, g_Config.proInfraServer, 31313);
+	const net::NPAgentType type = (net::NPAgentType)g_Config.proInfraServerType;
+	const std::string &host = g_Config.proInfraServer;
+	if (type == net::NPAgentType::RPCN && g_Config.bInfraRpcnBeta) {
+		// With the beta allowed it goes first, unless the server is known to speak the other one.
+		// A wrong guess fails the version check, which records the answer for the next try.
+		const u32 known = NpKnownServerVersion(host);
+		const bool stableOnly = known == net::RPCN::GetVersion() && known != net::RPCNBeta::GetVersion();
+		if (!stableOnly) {
+			return std::make_shared<net::RPCNBeta::Auth>(host, 31313);
+		}
+	}
+	return net::CreateNPAuthAgent(type, host, 31313);
 }
 
 void NpConnectBegin(const std::shared_ptr<net::NPAuthAgent> &agent) {

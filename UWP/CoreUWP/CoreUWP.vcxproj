@@ -175,6 +175,9 @@
     <ClInclude Include="..\..\Core\Net\NpMatching2Cache.h" />
     <ClInclude Include="..\..\Core\Net\SIGAgent.h" />
     <ClInclude Include="..\..\Core\Net\NPAgents\RPCNHelpers.h" />
+    <ClInclude Include="..\..\Core\Net\NPAgents\RPCN.h" />
+    <ClInclude Include="..\..\Core\Net\NPAgents\RPCNBeta.h" />
+    <ClInclude Include="..\..\Core\Net\NPAgents\RPCNBetaHelpers.h" />
     <ClInclude Include="..\..\Core\HLE\sceReg.h" />
     <ClInclude Include="..\..\Core\HLE\sceVshBridge.h" />
     <ClInclude Include="..\..\Core\HLE\SocketManager.h" />
@@ -473,6 +476,8 @@
     <ClCompile Include="..\..\Core\Net\NPAgents\PSNAgent.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgents\PSNAuthAgent.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgents\RPCN.cpp" />
+    <ClCompile Include="..\..\Core\Net\NPAgents\RPCNBeta.cpp" />
+    <ClCompile Include="..\..\Core\Net\NPAgents\RPCNBetaHelpers.cpp" />
     <ClCompile Include="..\..\Core\Net\NpMatching2Cache.cpp" />
     <ClCompile Include="..\..\Core\Net\SIGAgent.cpp" />
     <ClCompile Include="..\..\Core\Net\SIGAgents\PSNSigAgent.cpp" />
