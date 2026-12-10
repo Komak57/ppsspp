@@ -59,9 +59,9 @@ struct NpConnectJob {
 	std::atomic<bool> abandoned{false};
 	std::atomic<bool> done{false};
 };
-// RPCN drops a connection that hasn't logged in ten seconds after accepting it, and the sign-in
-// dialog takes up to three of those pacing its screens. The handshake gets what is left.
-static const double NP_HANDSHAKE_TIMEOUT_S = 6.0;
+// The firmware's timing for the connect step. One attempt: the sign-in dialog gives the whole
+// connect the same two seconds.
+static const double NP_HANDSHAKE_TIMEOUT_S = 2.0;
 // Only touched from the emulated thread.
 static std::shared_ptr<NpConnectJob> npConnectJob;
 static std::vector<std::shared_ptr<NpConnectJob>> npConnectJobs;
@@ -136,7 +136,7 @@ static void NpConnectWorker(std::shared_ptr<NpConnectJob> job) {
 		error = NpConnectError::NoServer;
 	} else if (!agent->Resolve()) {
 		error = NpConnectError::ResolveFailed;
-	} else if (!agent->Connect(2, NP_HANDSHAKE_TIMEOUT_S)) {
+	} else if (!agent->Connect(1, NP_HANDSHAKE_TIMEOUT_S)) {
 		error = agent->VersionRefused() ? NpConnectError::VersionMismatch : NpConnectError::ConnectFailed;
 	}
 	if (agent->ServerVersion() != 0) {

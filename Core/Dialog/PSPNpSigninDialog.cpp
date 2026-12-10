@@ -42,13 +42,14 @@ const static int NP_INIT_DELAY_US = 200000;
 const static int NP_SHUTDOWN_DELAY_US = 501000; 
 const static int NP_RUNNING_DELAY_US = 1000000; // faked delay to simulate signin process to give chance for players to read the text on the dialog
 const static int NP_TRANSITION_SPEED = 500;
-// Both are counted from the moment the request is sent, so a slow connect can't use them up.
-// Two seconds is the firmware's timing. RPCN drops a connection that hasn't logged in after ten.
+// The firmware's timing: connecting and each request get two seconds, and their screen stays
+// up for the full two even when the answer comes sooner. Sign-in is then four seconds, well
+// inside the ten RPCN gives a connection to log in.
+const static u64 NP_STAGE_TIME_US = 2000000;
+// Counted from the moment the request is sent.
 const static u64 NP_REQUEST_TIMEOUT_US = 2000000;
-const static u64 NP_LOGIN_TIMEOUT_US = 10000000;
-// Resolve, TCP connect, TLS handshake and the protocol check together. Each has a limit of its
-// own in the agent; this only catches a connect the OS would sit on for minutes.
-const static u64 NP_CONNECT_TIMEOUT_US = 30000000;
+// Resolve, TCP connect, TLS handshake and the protocol check together.
+const static u64 NP_CONNECT_TIMEOUT_US = 2000000;
 
 tempvars tmp;
 
@@ -230,7 +231,8 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 		SigninStage nextStage = SigninStage::INIT;
 		{
 			std::lock_guard<std::mutex> guard(callbackMtx_);
-			if (hasPendingTransition_) {
+			// A reply that came early waits for the stage to have had its time.
+			if (hasPendingTransition_ && now - lastTime >= NP_STAGE_TIME_US) {
 				hasPendingTransition_ = false;
 				doTransition = true;
 				nextStage = pendingStage_;
@@ -299,57 +301,55 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 				Transition(SigninStage::CANCELLED);
 				break;
 			}
-			if (now - lastTime > NP_RUNNING_DELAY_US) {
-				if (runOnce) {
-					if (!EnsureConnected()) {
-						break;
-					}
-					runOnce = false;
-					requestTime_ = now;
-					u64 serial;
-					{
-						std::lock_guard<std::mutex> guard(callbackMtx_);
-						serial = requestSerial_;
-					}
-					int ret = server->SendResetToken(tmp.npid.c_str(), tmp.email.c_str(), net::NpCallback{ [this, serial](net::NpResponse resp) {
-						std::lock_guard<std::mutex> guard(callbackMtx_);
-						if (serial != requestSerial_)
-							return; // Cancelled or transitioned away; ignore stale reply
-						if ((ErrorType)resp.error != ErrorType::NoError) {
-							switch ((ErrorType)resp.error) {
-							case ErrorType::Blocked:
-								failMessage = "Server Disconnected before request.";
-								break;
-							case ErrorType::Invalid:
-								failMessage = "The server has no email verification and doesn't support password changes!";
-								break;
-							case ErrorType::DbFail:
-								failMessage = "A database related error happened on the server!";
-								break;
-							case ErrorType::TooSoon:
-								// This specific error does not constitute a failure
-								failMessage = "You can only ask for a token mail once every 24 hours!";
-								break;
-							case ErrorType::EmailFail:
-								failMessage = "The mail couldn't be sent successfully!";
-								break;
-							case ErrorType::LoginError:
-								failMessage = "The username/email pair is invalid!";
-								break;
-							default:
-								failMessage = "Unknown error sending the token. (" + std::to_string(resp.error) + ")";
-								break;
-							}
-            				pendingStage_ = SigninStage::FAIL;
-						} else {
-							NOTICE_LOG(Log::sceNet, " - Password Token Received");
-            				pendingStage_ = SigninStage::PASSWORD_TOKEN_FORM;
-						}
-						hasPendingTransition_ = true;
-					},
-					10});
+			if (runOnce) {
+				if (!EnsureConnected()) {
 					break;
 				}
+				runOnce = false;
+				requestTime_ = now;
+				u64 serial;
+				{
+					std::lock_guard<std::mutex> guard(callbackMtx_);
+					serial = requestSerial_;
+				}
+				int ret = server->SendResetToken(tmp.npid.c_str(), tmp.email.c_str(), net::NpCallback{ [this, serial](net::NpResponse resp) {
+					std::lock_guard<std::mutex> guard(callbackMtx_);
+					if (serial != requestSerial_)
+						return; // Cancelled or transitioned away; ignore stale reply
+					if ((ErrorType)resp.error != ErrorType::NoError) {
+						switch ((ErrorType)resp.error) {
+						case ErrorType::Blocked:
+							failMessage = "Server Disconnected before request.";
+							break;
+						case ErrorType::Invalid:
+							failMessage = "The server has no email verification and doesn't support password changes!";
+							break;
+						case ErrorType::DbFail:
+							failMessage = "A database related error happened on the server!";
+							break;
+						case ErrorType::TooSoon:
+							// This specific error does not constitute a failure
+							failMessage = "You can only ask for a token mail once every 24 hours!";
+							break;
+						case ErrorType::EmailFail:
+							failMessage = "The mail couldn't be sent successfully!";
+							break;
+						case ErrorType::LoginError:
+							failMessage = "The username/email pair is invalid!";
+							break;
+						default:
+							failMessage = "Unknown error sending the token. (" + std::to_string(resp.error) + ")";
+							break;
+						}
+            				pendingStage_ = SigninStage::FAIL;
+					} else {
+						NOTICE_LOG(Log::sceNet, " - Password Token Received");
+            				pendingStage_ = SigninStage::PASSWORD_TOKEN_FORM;
+					}
+					hasPendingTransition_ = true;
+				},
+				10});
+				break;
 			}
 			if (requestTime_ != 0 && now - requestTime_ > NP_REQUEST_TIMEOUT_US && !transitioning) {
 				failMessage = "Could not request Token. (Request Timeout)";
@@ -369,52 +369,50 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 				Transition(SigninStage::CANCELLED);
 				break;
 			}
-			if (now - lastTime > NP_RUNNING_DELAY_US) {
-				if (runOnce) {
-					if (!EnsureConnected()) {
-						break;
-					}
-					runOnce = false;
-					requestTime_ = now;
-					u64 serial;
-					{
-						std::lock_guard<std::mutex> guard(callbackMtx_);
-						serial = requestSerial_;
-					}
-					// FIXME: Reset Password doesn't really work
-					int ret = server->ResetPassword(tmp.npid.c_str(), tmp.token.c_str(), tmp.password.c_str(), net::NpCallback{ [this, serial](net::NpResponse resp) {
-						std::lock_guard<std::mutex> guard(callbackMtx_);
-						if (serial != requestSerial_)
-							return; // Cancelled or transitioned away; ignore stale reply
-						if ((ErrorType)resp.error != ErrorType::NoError) {
-							switch ((ErrorType)resp.error) {
-							case ErrorType::Invalid:
-								failMessage = "The server has no email verification and doesn't support password changes!";
-								break;
-							case ErrorType::DbFail:
-								failMessage = "A database related error happened on the server!";
-								break;
-							case ErrorType::TooSoon:
-								failMessage = "You can only reset your password once every 24 hours!";
-								break;
-							case ErrorType::EmailFail:
-								failMessage = "The mail couldn't be sent!";
-								break;
-							case ErrorType::LoginError:
-								failMessage = "The username/password pair is invalid!";
-								break;
-							default:
-								failMessage = "Failed to reset the password. (" + std::to_string(resp.error) + ")";
-								break;
-							}
-            				pendingStage_ = SigninStage::FAIL;
-						} else {
-							NOTICE_LOG(Log::sceNet, " - Password Reset Successful");
-							pendingStage_ = SigninStage::LOGIN_FORM;
-						}
-						hasPendingTransition_ = true;
-					}, 10});
+			if (runOnce) {
+				if (!EnsureConnected()) {
+					break;
 				}
+				runOnce = false;
+				requestTime_ = now;
+				u64 serial;
+				{
+					std::lock_guard<std::mutex> guard(callbackMtx_);
+					serial = requestSerial_;
+				}
+				// FIXME: Reset Password doesn't really work
+				int ret = server->ResetPassword(tmp.npid.c_str(), tmp.token.c_str(), tmp.password.c_str(), net::NpCallback{ [this, serial](net::NpResponse resp) {
+					std::lock_guard<std::mutex> guard(callbackMtx_);
+					if (serial != requestSerial_)
+						return; // Cancelled or transitioned away; ignore stale reply
+					if ((ErrorType)resp.error != ErrorType::NoError) {
+						switch ((ErrorType)resp.error) {
+						case ErrorType::Invalid:
+							failMessage = "The server has no email verification and doesn't support password changes!";
+							break;
+						case ErrorType::DbFail:
+							failMessage = "A database related error happened on the server!";
+							break;
+						case ErrorType::TooSoon:
+							failMessage = "You can only reset your password once every 24 hours!";
+							break;
+						case ErrorType::EmailFail:
+							failMessage = "The mail couldn't be sent!";
+							break;
+						case ErrorType::LoginError:
+							failMessage = "The username/password pair is invalid!";
+							break;
+						default:
+							failMessage = "Failed to reset the password. (" + std::to_string(resp.error) + ")";
+							break;
+						}
+            				pendingStage_ = SigninStage::FAIL;
+					} else {
+						NOTICE_LOG(Log::sceNet, " - Password Reset Successful");
+						pendingStage_ = SigninStage::LOGIN_FORM;
+					}
+					hasPendingTransition_ = true;
+				}, 10});
 			}
 			if (requestTime_ != 0 && now - requestTime_ > NP_REQUEST_TIMEOUT_US && !transitioning) {
 				failMessage = "Could not Reset Password. (Request Timeout)";
@@ -437,54 +435,52 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 				Transition(SigninStage::CANCELLED);
 				break;
 			}
-			if (now - lastTime > NP_RUNNING_DELAY_US) {
-				if (runOnce) {
-					if (!EnsureConnected()) {
-						break;
-					}
-					runOnce = false;
-					requestTime_ = now;
-					u64 serial;
-					{
-						std::lock_guard<std::mutex> guard(callbackMtx_);
-						serial = requestSerial_;
-					}
-					int ret = server->CreateAccount(tmp.npid.c_str(), tmp.password.c_str(), tmp.online_name.c_str(), tmp.avatar_url.c_str(), tmp.email.c_str(), net::NpCallback{ [this, serial](net::NpResponse resp) {
-						std::lock_guard<std::mutex> guard(callbackMtx_);
-						if (serial != requestSerial_)
-							return; // Cancelled or transitioned away; ignore stale reply
-						if ((ErrorType)resp.error != ErrorType::NoError) {
-							switch ((ErrorType)resp.error) {
-							case ErrorType::CreationExistingUsername:
-								failMessage = "An account with that username already exists!";
-								break;
-							case ErrorType::CreationBannedEmailProvider:
-								failMessage = "This email provider is unsupported!";
-								break;
-							case ErrorType::CreationExistingEmail:
-								failMessage = "An account with that email already exists!";
-								break;
-							case ErrorType::CreationError:
-								failMessage = "Could not Create Account.";
-								break;
-							default:
-								failMessage = "Could not Create Account. (" + std::to_string(resp.error) + ")";
-								break;
-							}
-            				pendingStage_ = SigninStage::FAIL;
-						} else {
-							// The account exists now, but this connection is not signed in to it.
-							// Close it; signing in opens a new one.
-							NOTICE_LOG(Log::sceNet, " - Account Created Successfuly");
-							server->Disconnect();
-							pendingMessage_ = "Account created! Check your email for your token, then sign in.";
-							noticeNextStage_ = SigninStage::LOGIN_FORM;
-							pendingStage_ = SigninStage::NOTICE;
-							hasPendingTransition_ = true;
-						}
-						hasPendingTransition_ = true;
-					}, 10});
+			if (runOnce) {
+				if (!EnsureConnected()) {
+					break;
 				}
+				runOnce = false;
+				requestTime_ = now;
+				u64 serial;
+				{
+					std::lock_guard<std::mutex> guard(callbackMtx_);
+					serial = requestSerial_;
+				}
+				int ret = server->CreateAccount(tmp.npid.c_str(), tmp.password.c_str(), tmp.online_name.c_str(), tmp.avatar_url.c_str(), tmp.email.c_str(), net::NpCallback{ [this, serial](net::NpResponse resp) {
+					std::lock_guard<std::mutex> guard(callbackMtx_);
+					if (serial != requestSerial_)
+						return; // Cancelled or transitioned away; ignore stale reply
+					if ((ErrorType)resp.error != ErrorType::NoError) {
+						switch ((ErrorType)resp.error) {
+						case ErrorType::CreationExistingUsername:
+							failMessage = "An account with that username already exists!";
+							break;
+						case ErrorType::CreationBannedEmailProvider:
+							failMessage = "This email provider is unsupported!";
+							break;
+						case ErrorType::CreationExistingEmail:
+							failMessage = "An account with that email already exists!";
+							break;
+						case ErrorType::CreationError:
+							failMessage = "Could not Create Account.";
+							break;
+						default:
+							failMessage = "Could not Create Account. (" + std::to_string(resp.error) + ")";
+							break;
+						}
+            				pendingStage_ = SigninStage::FAIL;
+					} else {
+						// The account exists now, but this connection is not signed in to it.
+						// Close it; signing in opens a new one.
+						NOTICE_LOG(Log::sceNet, " - Account Created Successfuly");
+						server->Disconnect();
+						pendingMessage_ = "Account created! Check your email for your token, then sign in.";
+						noticeNextStage_ = SigninStage::LOGIN_FORM;
+						pendingStage_ = SigninStage::NOTICE;
+						hasPendingTransition_ = true;
+					}
+					hasPendingTransition_ = true;
+				}, 10});
 			}
 			if (requestTime_ != 0 && now - requestTime_ > NP_REQUEST_TIMEOUT_US && !transitioning) {
 				failMessage = "Could not Create Account. (Request Timeout)";
@@ -501,16 +497,14 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 				Transition(SigninStage::CANCELLED);
 				break;
 			}
-			if (now - lastTime > NP_RUNNING_DELAY_US) {
-				if (runOnce) {
-					if (!EnsureConnected()) {
-						break;
-					}
-					runOnce = false;
-					requestTime_ = now;
+			if (runOnce) {
+				if (!EnsureConnected()) {
+					break;
 				}
+				runOnce = false;
+				requestTime_ = now;
 			}
-			if (now - lastTime > NP_RUNNING_DELAY_US * 2 && !transitioning) {
+			if (now - lastTime >= NP_STAGE_TIME_US && !transitioning) {
 				Transition(SigninStage::AUTH_REQUEST);
 			}
 			break;
@@ -525,54 +519,52 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 				Transition(SigninStage::CANCELLED);
 				break;
 			}
-			if (now - lastTime > NP_RUNNING_DELAY_US) {
-				if (runOnce) {
-					if (!EnsureConnected()) {
-						break;
-					}
-					runOnce = false;
-					requestTime_ = now;
-					std::string* creds = NpGetLogin();
-					u64 serial;
-					{
-						std::lock_guard<std::mutex> guard(callbackMtx_);
-						serial = requestSerial_;
-					}
-					server->Login(creds[0].c_str(), creds[2].c_str(), creds[1].c_str(), net::NpCallback{ [this, serial](net::NpResponse resp) {
-						std::lock_guard<std::mutex> guard(callbackMtx_);
-						if (serial != requestSerial_)
-							return; // Cancelled or transitioned away; ignore stale reply
-						if ((ErrorType)resp.error != ErrorType::NoError) {
-							switch ((ErrorType)resp.error) {
-							case ErrorType::LoginError:
-								failMessage = "Login Error";
-								break;
-							case ErrorType::LoginAlreadyLoggedIn:
-								failMessage = "User is already signed in";
-								break;
-							case ErrorType::LoginInvalidUsername:
-								failMessage = "Invalid Login Credentials";
-								break;
-							case ErrorType::LoginInvalidPassword:
-								failMessage = "Invalid Login Credentials";
-								break;
-							case ErrorType::LoginInvalidToken:
-								failMessage = "Invalid Token";
-								break;
-							default:
-								failMessage = "Unable to Log In (" + std::to_string(resp.error) + ")";
-							}
-							g_Config.sInfraToken = ""; // Reset the Token to force re-entry
-							pendingStage_ = SigninStage::FAIL;
-						} else {
-							NOTICE_LOG(Log::sceNet, " - Login Successful");
-							pendingStage_ = SigninStage::SUCCESS;
-						}
-						hasPendingTransition_ = true;
-					}, 10});
+			if (runOnce) {
+				if (!EnsureConnected()) {
+					break;
 				}
+				runOnce = false;
+				requestTime_ = now;
+				std::string* creds = NpGetLogin();
+				u64 serial;
+				{
+					std::lock_guard<std::mutex> guard(callbackMtx_);
+					serial = requestSerial_;
+				}
+				server->Login(creds[0].c_str(), creds[2].c_str(), creds[1].c_str(), net::NpCallback{ [this, serial](net::NpResponse resp) {
+					std::lock_guard<std::mutex> guard(callbackMtx_);
+					if (serial != requestSerial_)
+						return; // Cancelled or transitioned away; ignore stale reply
+					if ((ErrorType)resp.error != ErrorType::NoError) {
+						switch ((ErrorType)resp.error) {
+						case ErrorType::LoginError:
+							failMessage = "Login Error";
+							break;
+						case ErrorType::LoginAlreadyLoggedIn:
+							failMessage = "User is already signed in";
+							break;
+						case ErrorType::LoginInvalidUsername:
+							failMessage = "Invalid Login Credentials";
+							break;
+						case ErrorType::LoginInvalidPassword:
+							failMessage = "Invalid Login Credentials";
+							break;
+						case ErrorType::LoginInvalidToken:
+							failMessage = "Invalid Token";
+							break;
+						default:
+							failMessage = "Unable to Log In (" + std::to_string(resp.error) + ")";
+						}
+						g_Config.sInfraToken = ""; // Reset the Token to force re-entry
+						pendingStage_ = SigninStage::FAIL;
+					} else {
+						NOTICE_LOG(Log::sceNet, " - Login Successful");
+						pendingStage_ = SigninStage::SUCCESS;
+					}
+					hasPendingTransition_ = true;
+				}, 10});
 			}
-			if (requestTime_ != 0 && now - requestTime_ > NP_LOGIN_TIMEOUT_US && !transitioning) {
+			if (requestTime_ != 0 && now - requestTime_ > NP_REQUEST_TIMEOUT_US && !transitioning) {
 				failMessage = "Could not Login. (Request Timeout)";
 				Transition(SigninStage::FAIL);
 			}
