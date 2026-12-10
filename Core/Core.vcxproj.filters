@@ -1435,13 +1435,10 @@
     <ClCompile Include="Net\NPAgents\PSNAuthAgent.cpp">
       <Filter>Net\NPAgents</Filter>
     </ClCompile>
-    <ClCompile Include="Net\NPAgents\RPCNAgent.cpp">
+    <ClCompile Include="Net\NPAgents\RPCN.cpp">
       <Filter>Net\NPAgents</Filter>
     </ClCompile>
-    <ClCompile Include="Net\NPAgents\RPCNAuthAgent.cpp">
-      <Filter>Net\NPAgents</Filter>
-    </ClCompile>
-    <ClCompile Include="Net\fb_helpers.cpp">
+    <ClCompile Include="Net\NPAgents\RPCNHelpers.cpp">
       <Filter>Net</Filter>
     </ClCompile>
     <ClCompile Include="Net\NPAgent.cpp">
@@ -2394,7 +2391,7 @@
     <ClInclude Include="Net\NPAgent.h">
       <Filter>Net</Filter>
     </ClInclude>
-    <ClInclude Include="Net\fb_helpers.h">
+    <ClInclude Include="Net\NPAgents\RPCNHelpers.h">
       <Filter>Net</Filter>
     </ClInclude>
     <ClInclude Include="Net\SignalingHandler.h">

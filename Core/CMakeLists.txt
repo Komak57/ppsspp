@@ -722,8 +722,9 @@ add_library(Core STATIC
 	Net/InfraServerList.cpp
 	Net/SIGAgent.h
 	Net/SIGAgent.cpp
-	Net/NPAgents/RPCNAgent.cpp
-	Net/NPAgents/RPCNAuthAgent.cpp
+	Net/NPAgents/RPCN.cpp
+	Net/NPAgents/RPCNHelpers.h
+	Net/NPAgents/RPCNHelpers.cpp
 	Net/NPAgents/PSNAgent.cpp
 	Net/NPAgents/PSNAuthAgent.cpp
 	Net/SIGAgents/PSNSigAgent.cpp
@@ -736,8 +737,6 @@ add_library(Core STATIC
 	Net/HTTPConnection.cpp
 	Net/NpMatching2Cache.h
 	Net/NpMatching2Cache.cpp
-	Net/fb_helpers.h
-	Net/fb_helpers.cpp
 	${CMAKE_SOURCE_DIR}/ext/disarm.cpp
 	${CMAKE_SOURCE_DIR}/ext/disarm.h
 	${CMAKE_SOURCE_DIR}/ext/riscv-disas.cpp

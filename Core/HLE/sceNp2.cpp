@@ -37,7 +37,7 @@
 // #include "Core/Net/SignalingHandler.h"
 #include "Core/HLE/sceKernelMemory.h"
 #include "Core/HLE/sceKernelEventFlag.h"
-#include "Core/Net/fb_helpers.h"
+#include "Core/Net/NPAgents/RPCNHelpers.h"
 #include "Core/HLE/proAdhoc.h" // For Local IP
 #include <Core/Util/PortManager.h>
 #include <Core/Debugger/Np2Printer.h>

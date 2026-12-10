@@ -1021,10 +1021,9 @@ SOURCES_CXX += \
 		   $(COREDIR)/Net/InfraServerList.cpp \
 		   $(COREDIR)/Net/NPAgents/PSNAuthAgent.cpp \
 		   $(COREDIR)/Net/NPAgents/PSNAgent.cpp \
-		   $(COREDIR)/Net/NPAgents/RPCNAgent.cpp \
-		   $(COREDIR)/Net/NPAgents/RPCNAuthAgent.cpp \
+		   $(COREDIR)/Net/NPAgents/RPCN.cpp \
+		   $(COREDIR)/Net/NPAgents/RPCNHelpers.cpp \
 		   $(COREDIR)/Net/HTTPConnection.cpp \
-		   $(COREDIR)/Net/fb_helpers.cpp \
 		   $(COREDIR)/Net/HTTPS.cpp \
 		   $(COREDIR)/Net/SIGAgent.cpp \
 		   $(COREDIR)/Net/SIGAgents/PSNSigAgent.cpp \

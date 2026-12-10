@@ -4,7 +4,7 @@
 #include <Core/HLE/proAdhoc.h>
 #include <Core/HLE/sceNp.h>
 #include <Core/HLE/sceNp2.h>
-#include <Core/Net/fb_helpers.h>
+#include <Core/Net/NPAgents/RPCNHelpers.h>
 #include <Core/Debugger/Np2Printer.h>
 #include "Common/System/OSD.h"
 #include "Common/Data/Text/I18n.h"

@@ -834,10 +834,9 @@ EXEC_AND_LIB_FILES := \
   $(SRC)/Core/Net/InfraServerList.cpp \
   $(SRC)/Core/Net/NPAgents/PSNAuthAgent.cpp \
   $(SRC)/Core/Net/NPAgents/PSNAgent.cpp \
-  $(SRC)/Core/Net/NPAgents/RPCNAgent.cpp \
-  $(SRC)/Core/Net/NPAgents/RPCNAuthAgent.cpp \
+  $(SRC)/Core/Net/NPAgents/RPCN.cpp \
+  $(SRC)/Core/Net/NPAgents/RPCNHelpers.cpp \
   $(SRC)/Core/Net/HTTPConnection.cpp \
-  $(SRC)/Core/Net/fb_helpers.cpp \
   $(SRC)/Core/Net/HTTPS.cpp \
   $(SRC)/Core/Net/SIGAgent.cpp \
   $(SRC)/Core/Net/SIGAgents/PSNSigAgent.cpp \

@@ -174,7 +174,7 @@
     <ClInclude Include="..\..\Core\Net\NPAgent.h" />
     <ClInclude Include="..\..\Core\Net\NpMatching2Cache.h" />
     <ClInclude Include="..\..\Core\Net\SIGAgent.h" />
-    <ClInclude Include="..\..\Core\Net\fb_helpers.h" />
+    <ClInclude Include="..\..\Core\Net\NPAgents\RPCNHelpers.h" />
     <ClInclude Include="..\..\Core\HLE\sceReg.h" />
     <ClInclude Include="..\..\Core\HLE\sceVshBridge.h" />
     <ClInclude Include="..\..\Core\HLE\SocketManager.h" />
@@ -472,13 +472,12 @@
     <ClCompile Include="..\..\Core\Net\InfraServerList.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgents\PSNAgent.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgents\PSNAuthAgent.cpp" />
-    <ClCompile Include="..\..\Core\Net\NPAgents\RPCNAgent.cpp" />
-    <ClCompile Include="..\..\Core\Net\NPAgents\RPCNAuthAgent.cpp" />
+    <ClCompile Include="..\..\Core\Net\NPAgents\RPCN.cpp" />
     <ClCompile Include="..\..\Core\Net\NpMatching2Cache.cpp" />
     <ClCompile Include="..\..\Core\Net\SIGAgent.cpp" />
     <ClCompile Include="..\..\Core\Net\SIGAgents\PSNSigAgent.cpp" />
     <ClCompile Include="..\..\Core\Net\SIGAgents\RPCNSigAgent.cpp" />
-    <ClCompile Include="..\..\Core\Net\fb_helpers.cpp" />
+    <ClCompile Include="..\..\Core\Net\NPAgents\RPCNHelpers.cpp" />
     <ClCompile Include="..\..\ext\mbedtls\library\aes.c">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
