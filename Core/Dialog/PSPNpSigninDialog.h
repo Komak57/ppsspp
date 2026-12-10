@@ -146,6 +146,9 @@ private:
 
 	u64 startTime = 0;
 	u64 lastTime = 0;
+	// When the current stage sent its request and started connecting. 0 if it hasn't.
+	u64 requestTime_ = 0;
+	u64 connectTime_ = 0;
 	bool transitioning = false;
 	SigninStage stage = SigninStage::INIT;
 	SigninStage transitionStage = SigninStage::INIT;

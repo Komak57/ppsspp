@@ -767,6 +767,8 @@ namespace net {
 		virtual u32 ServerVersion() const { return 0; }
 		// The last Connect() failed because the server speaks a protocol this agent doesn't.
 		virtual bool VersionRefused() const { return false; }
+		// Makes a Connect() running on another thread give up. The agent is not used again.
+		void AbortConnect() { abortConnect_ = true; }
 
 		int GetConnPort() { return port_; }
 
@@ -798,6 +800,7 @@ namespace net {
 	protected:
 		uintptr_t sock_ = -1;
 		bool cancelled = false;
+		std::atomic<bool> abortConnect_{false};
 
 		std::string host_;
 		int port_ = -1;

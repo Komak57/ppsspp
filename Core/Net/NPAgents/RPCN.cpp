@@ -2130,7 +2130,7 @@ namespace net {
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
 		{
 			std::unique_lock<std::mutex> lk(buffer_mutex);
-			while (connected && serverVersion_ == 0 && std::chrono::steady_clock::now() < deadline)
+			while (connected && serverVersion_ == 0 && !abortConnect_ && std::chrono::steady_clock::now() < deadline)
 				buffer_cv.wait_for(lk, std::chrono::milliseconds(100));
 		}
 		if (connected && serverVersion_ == RPCN_PROTOCOL_VERSION)
@@ -2393,6 +2393,15 @@ namespace net {
 						ERROR_LOG(Log::sceNet, "SSLConnect - mbedtls_ssl_handshake ERROR -0x%x: %s", (unsigned int)-ret, errbuf);
 						goto sslretry;
 					}
+					if (abortConnect_) {
+						goto sslretry;
+					}
+					if (std::chrono::high_resolution_clock::now() - start_time > std::chrono::duration<double>(timeout)) {
+						ERROR_LOG(Log::sceNet, "SSLConnect - Handshake timed out after %.0fs", timeout);
+						goto sslretry;
+					}
+					// Sleep until the socket can make progress.
+					fd_util::WaitUntilReady(tls.netCtx.fd, 0.05, ret == MBEDTLS_ERR_SSL_WANT_WRITE);
 				}
 				end_time = std::chrono::high_resolution_clock::now();
 				duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();
@@ -2480,6 +2489,10 @@ namespace net {
 				mbedtls_net_free(&tls.netCtx);
 				mbedtls_ssl_free(&tls.sslCtx);
 				mbedtls_ssl_init(&tls.sslCtx);
+				if (abortConnect_) {
+					tries = 1;
+					break;
+				}
 				continue;
 			}
 			sleep_ms(1, "connect");

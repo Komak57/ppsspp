@@ -42,6 +42,13 @@ const static int NP_INIT_DELAY_US = 200000;
 const static int NP_SHUTDOWN_DELAY_US = 501000; 
 const static int NP_RUNNING_DELAY_US = 1000000; // faked delay to simulate signin process to give chance for players to read the text on the dialog
 const static int NP_TRANSITION_SPEED = 500;
+// Both are counted from the moment the request is sent, so a slow connect can't use them up.
+// Two seconds is the firmware's timing. RPCN drops a connection that hasn't logged in after ten.
+const static u64 NP_REQUEST_TIMEOUT_US = 2000000;
+const static u64 NP_LOGIN_TIMEOUT_US = 10000000;
+// Resolve, TCP connect, TLS handshake and the protocol check together. Each has a limit of its
+// own in the agent; this only catches a connect the OS would sit on for minutes.
+const static u64 NP_CONNECT_TIMEOUT_US = 30000000;
 
 tempvars tmp;
 
@@ -73,9 +80,14 @@ bool PSPNpSigninDialog::EnsureConnected() {
 	if (!server) {
 		server = NpCreateAuthAgent();
 	}
+	const u64 now = (u64)(time_now_d() * 1000000.0);
 	NpConnectError error = NpConnectError::None;
 	switch (NpConnectPoll(server, &error)) {
 	case NpConnectState::Connecting:
+		if (now - connectTime_ > NP_CONNECT_TIMEOUT_US) {
+			failMessage = "Connection timed out. Retry?";
+			Transition(SigninStage::FAIL);
+		}
 		return false;
 	case NpConnectState::Failed:
 		failMessage = ConnectFailMessage(error, server.get());
@@ -88,6 +100,7 @@ bool PSPNpSigninDialog::EnsureConnected() {
 	if (server->IsConnected()) {
 		return true;
 	}
+	connectTime_ = now;
 	NpConnectBegin(server);
 	return false;
 }
@@ -174,6 +187,7 @@ void PSPNpSigninDialog::Transition(SigninStage next, bool forced) {
     }
 
 	lastTime = (u64)(time_now_d() * 1000000.0);
+	requestTime_ = 0;
 	transitioning = !forced;	// Continues animating out and in for transition
 	transitionStage = next; 	// Will move here half way through the transition
 	fadeTimer = 0;
@@ -291,6 +305,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 						break;
 					}
 					runOnce = false;
+					requestTime_ = now;
 					u64 serial;
 					{
 						std::lock_guard<std::mutex> guard(callbackMtx_);
@@ -336,7 +351,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 					break;
 				}
 			}
-			if (now - lastTime > NP_RUNNING_DELAY_US * 2 && !transitioning) {
+			if (requestTime_ != 0 && now - requestTime_ > NP_REQUEST_TIMEOUT_US && !transitioning) {
 				failMessage = "Could not request Token. (Request Timeout)";
 				Transition(SigninStage::FAIL);
 			}
@@ -360,6 +375,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 						break;
 					}
 					runOnce = false;
+					requestTime_ = now;
 					u64 serial;
 					{
 						std::lock_guard<std::mutex> guard(callbackMtx_);
@@ -400,7 +416,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 					}, 10});
 				}
 			}
-			if (now - lastTime > NP_RUNNING_DELAY_US * 2 && !transitioning) {
+			if (requestTime_ != 0 && now - requestTime_ > NP_REQUEST_TIMEOUT_US && !transitioning) {
 				failMessage = "Could not Reset Password. (Request Timeout)";
 				Transition(SigninStage::FAIL);
 			}
@@ -427,6 +443,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 						break;
 					}
 					runOnce = false;
+					requestTime_ = now;
 					u64 serial;
 					{
 						std::lock_guard<std::mutex> guard(callbackMtx_);
@@ -469,7 +486,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 					}, 10});
 				}
 			}
-			if (now - lastTime > NP_RUNNING_DELAY_US * 2 && !transitioning) {
+			if (requestTime_ != 0 && now - requestTime_ > NP_REQUEST_TIMEOUT_US && !transitioning) {
 				failMessage = "Could not Create Account. (Request Timeout)";
 				Transition(SigninStage::FAIL);
 			}
@@ -490,6 +507,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 						break;
 					}
 					runOnce = false;
+					requestTime_ = now;
 				}
 			}
 			if (now - lastTime > NP_RUNNING_DELAY_US * 2 && !transitioning) {
@@ -513,6 +531,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 						break;
 					}
 					runOnce = false;
+					requestTime_ = now;
 					std::string* creds = NpGetLogin();
 					u64 serial;
 					{
@@ -553,7 +572,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 					}, 10});
 				}
 			}
-			if (now - lastTime > NP_RUNNING_DELAY_US * 10 && !transitioning) {
+			if (requestTime_ != 0 && now - requestTime_ > NP_LOGIN_TIMEOUT_US && !transitioning) {
 				failMessage = "Could not Login. (Request Timeout)";
 				Transition(SigninStage::FAIL);
 			}

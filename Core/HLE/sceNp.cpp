@@ -59,6 +59,9 @@ struct NpConnectJob {
 	std::atomic<bool> abandoned{false};
 	std::atomic<bool> done{false};
 };
+// RPCN drops a connection that hasn't logged in ten seconds after accepting it, and the sign-in
+// dialog takes up to three of those pacing its screens. The handshake gets what is left.
+static const double NP_HANDSHAKE_TIMEOUT_S = 6.0;
 // Only touched from the emulated thread.
 static std::shared_ptr<NpConnectJob> npConnectJob;
 static std::vector<std::shared_ptr<NpConnectJob>> npConnectJobs;
@@ -133,7 +136,7 @@ static void NpConnectWorker(std::shared_ptr<NpConnectJob> job) {
 		error = NpConnectError::NoServer;
 	} else if (!agent->Resolve()) {
 		error = NpConnectError::ResolveFailed;
-	} else if (!agent->Connect()) {
+	} else if (!agent->Connect(2, NP_HANDSHAKE_TIMEOUT_S)) {
 		error = agent->VersionRefused() ? NpConnectError::VersionMismatch : NpConnectError::ConnectFailed;
 	}
 	if (agent->ServerVersion() != 0) {
@@ -156,6 +159,7 @@ static void NpConnectReap(bool shuttingDown) {
 			job.thread.join();
 		} else if (shuttingDown) {
 			job.abandoned = true;
+			job.agent->AbortConnect();
 			job.thread.detach();
 		} else {
 			++it;
@@ -201,6 +205,7 @@ NpConnectState NpConnectPoll(const std::shared_ptr<net::NPAuthAgent> &agent, NpC
 void NpConnectAbandon(const std::shared_ptr<net::NPAuthAgent> &agent) {
 	if (npConnectJob && npConnectJob->agent == agent) {
 		npConnectJob->abandoned = true;
+		agent->AbortConnect();
 		npConnectJob.reset();
 	}
 	NpConnectReap(false);
