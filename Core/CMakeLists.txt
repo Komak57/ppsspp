@@ -733,7 +733,6 @@ add_library(Core STATIC
 	Net/NPAgents/PSNAgent.cpp
 	Net/NPAgents/PSNAuthAgent.cpp
 	Net/SIGAgents/PSNSigAgent.cpp
-	Net/SIGAgents/RPCNSigAgent.cpp
 	Net/Buffer.h
 	Net/Buffer.cpp
 	Net/HTTPS.h

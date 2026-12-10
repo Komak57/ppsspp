@@ -1029,7 +1029,6 @@ SOURCES_CXX += \
 		   $(COREDIR)/Net/HTTPS.cpp \
 		   $(COREDIR)/Net/SIGAgent.cpp \
 		   $(COREDIR)/Net/SIGAgents/PSNSigAgent.cpp \
-		   $(COREDIR)/Net/SIGAgents/RPCNSigAgent.cpp \
 	       $(COREDIR)/Util/GameDB.cpp \
 	       $(CORE_DIR)/UI/GameInfoCache.cpp
 

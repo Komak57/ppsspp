@@ -1456,9 +1456,6 @@
     <ClCompile Include="Net\SIGAgents\PSNSigAgent.cpp">
       <Filter>Net\NPAgents</Filter>
     </ClCompile>
-    <ClCompile Include="Net\SIGAgents\RPCNSigAgent.cpp">
-      <Filter>Net\NPAgents</Filter>
-    </ClCompile>
     <ClCompile Include="Net\HTTPConnection.cpp">
       <Filter>Net</Filter>
     </ClCompile>

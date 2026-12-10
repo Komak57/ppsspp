@@ -481,7 +481,6 @@
     <ClCompile Include="..\..\Core\Net\NpMatching2Cache.cpp" />
     <ClCompile Include="..\..\Core\Net\SIGAgent.cpp" />
     <ClCompile Include="..\..\Core\Net\SIGAgents\PSNSigAgent.cpp" />
-    <ClCompile Include="..\..\Core\Net\SIGAgents\RPCNSigAgent.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgents\RPCNHelpers.cpp" />
     <ClCompile Include="..\..\ext\mbedtls\library\aes.c">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
