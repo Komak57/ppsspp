@@ -1941,10 +1941,9 @@ namespace net {
             UnregisterSessionPeer(si->alias);
             si->alias = 0;
             // si->sig_status = SCE_NP_SIGNALING_EVENT_DEAD;
-            // Clear the mutual-activation flag too, otherwise a stale op_activated wedges the
-            // next establishment: update_si_status would compute last==now==MUTUAL and never
-            // re-fire Established, producing a join/leave loop on rejoin.
-            // si->op_activated = false;
+            // Quietly, with no PeerDeactivated: a flag left set here stops the next connection
+            // to this peer from reporting MutualActivated.
+            si->op_activated = false;
 
             notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_Dead, error_code);
             retire_all_packets(si);
