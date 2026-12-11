@@ -1302,7 +1302,16 @@ namespace net {
 		}
 		np2::Ref<np2_structs_PresenceOptionData> final_optdata = CreatePresenceOptionData(builder, builder.CreateVector(req->optData.data, 16), req->optData.length);
 
-		auto req_finished = CreateJoinRoomRequest(builder, req->roomId, final_roompassword, final_grouplabel, final_memberbinattrinternal_vec, final_optdata, req->teamId);
+		// Built field by field: np2::CreateJoinRoomRequest is also the view of the message
+		// CreateJoinRoom sends, and MSVC resolves an unqualified call to the wrong one.
+		np2::JoinRoomRequestBuilder req_builder(builder);
+		req_builder.add_roomId(req->roomId);
+		req_builder.add_roomPassword(final_roompassword);
+		req_builder.add_joinRoomGroupLabel(final_grouplabel);
+		req_builder.add_roomMemberBinAttrInternal(final_memberbinattrinternal_vec);
+		req_builder.add_optData(final_optdata);
+		req_builder.add_teamId(req->teamId);
+		auto req_finished = req_builder.Finish();
 		builder.Finish(req_finished);
 
 		// Wrap and send the packet
