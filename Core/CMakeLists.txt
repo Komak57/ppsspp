@@ -740,6 +740,9 @@ add_library(Core STATIC
 	Net/HTTPConnection.cpp
 	Net/NpMatching2Cache.h
 	Net/NpMatching2Cache.cpp
+	../ext/nanopb/pb_common.c
+	../ext/nanopb/pb_encode.c
+	../ext/nanopb/pb_decode.c
 	${CMAKE_SOURCE_DIR}/ext/disarm.cpp
 	${CMAKE_SOURCE_DIR}/ext/disarm.h
 	${CMAKE_SOURCE_DIR}/ext/riscv-disas.cpp

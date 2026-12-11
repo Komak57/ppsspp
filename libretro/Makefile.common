@@ -47,6 +47,9 @@ INCFLAGS += \
 
 INCFLAGS += -I$(EXTDIR)/libzip
 SOURCES_C += \
+	$(EXTDIR)/nanopb/pb_common.c \
+	$(EXTDIR)/nanopb/pb_encode.c \
+	$(EXTDIR)/nanopb/pb_decode.c \
 	$(EXTDIR)/libzip/zip_add.c \
 	$(EXTDIR)/libzip/zip_add_dir.c \
 	$(EXTDIR)/libzip/zip_add_entry.c \
@@ -468,6 +471,7 @@ SOURCES_CXX += \
 	$(EXTDIR)/armips/Parser/Tokenizer.cpp
 
 INCFLAGS += -I$(EXTDIR)/flatbuffers/include
+INCFLAGS += -I$(EXTDIR)/nanopb
 
 ifeq ($(PLATFORM_EXT), android)
 COREFLAGS += -DHAVE_DLFCN_H

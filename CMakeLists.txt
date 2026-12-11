@@ -595,6 +595,9 @@ include_directories(ext/mbedtls/include)
 # on iOS (MACOSX_BUNDLE without BUNDLE DESTINATION) - so just take the headers.
 include_directories(ext/flatbuffers/include)
 
+# nanopb: the protobuf runtime RPCN 29 and later needs. Three C files, built into Core.
+include_directories(ext/nanopb)
+
 # For ext/sol includes, that are usually included as sol/*.hpp
 include_directories(ext)
 

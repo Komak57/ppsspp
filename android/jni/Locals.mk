@@ -26,6 +26,7 @@ LOCAL_C_INCLUDES := \
   $(LOCAL_PATH)/../../ext/rcheevos/include \
   $(LOCAL_PATH)/../../ext/mbedtls/include \
   $(LOCAL_PATH)/../../ext/flatbuffers/include \
+  $(LOCAL_PATH)/../../ext/nanopb \
   $(LOCAL_PATH)
 
 LOCAL_STATIC_LIBRARIES := libzip glslang-build miniupnp-build
