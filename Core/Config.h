@@ -622,6 +622,7 @@ public:
 	bool bWlanPowerSave;
 	bool bEnableNetworkChat;
 	bool bDontDownloadInfraJson;
+	bool bInfraRpcnBeta;
 	int iChatButtonPosition;
 	int iChatScreenPosition;
 	bool bChatTimestamps;

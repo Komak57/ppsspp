@@ -16,10 +16,22 @@
 // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
 
 #pragma once
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 #include "NpTypes.h"
 #include "Np2Types.h"
 #include "Core/HLE/sceNetInet.h"
 #include "Core/HLE/SocketManager.h"
+#include "Core/Util/BlockAllocator.h"
 
 #define SCE_SIGNALING_OKAY									0x00000000
 
@@ -177,6 +189,139 @@ struct PipePacket {
 	PSPPointer<SceNetInetSockaddr> unk4;
 };
 
+// Host-side forms of the PSP's matching structures: the same fields, with every pointer replaced
+// by the value or list it points to. They belong to no server's protocol. A backend fills one
+// in from whatever it received and passes it to sceNpSignalingReceiveNotification().
+struct NpBinAttr {
+	u16 id = 0;
+	std::vector<u8> data;
+};
+
+struct NpRoomBinAttrInternal {
+	u64 updateDate = 0;
+	u16 updateMemberId = 0;
+	NpBinAttr data;
+};
+
+struct NpRoomMemberBinAttrInternal {
+	u64 updateDate = 0;
+	NpBinAttr data;
+};
+
+struct NpRoomGroup {
+	u8 groupId = 0;
+	bool withPassword = false;
+	bool withLabel = false;
+	SceNpMatching2GroupLabel label{};
+	u32 slotNum = 0;
+	u32 curGroupMemberNum = 0;
+};
+
+struct NpUserInfo {
+	SceNpId npId{};
+	bool hasOnlineName = false;
+	SceNpOnlineName onlineName{};
+	bool hasAvatarUrl = false;
+	SceNpAvatarUrl avatarUrl{};
+};
+
+struct NpRoomMemberDataInternal {
+	NpUserInfo userInfo;
+	u64 joinDate = 0;
+	u16 memberId = 0;
+	u8 teamId = 0;
+	bool hasRoomGroup = false;
+	NpRoomGroup roomGroup;
+	u8 natType = 0;
+	u32 flagAttr = 0;
+	std::vector<NpRoomMemberBinAttrInternal> roomMemberBinAttrInternal;
+};
+
+struct NpRoomDataInternal {
+	u16 serverId = 0;
+	u32 worldId = 0;
+	u64 lobbyId = 0;
+	u64 roomId = 0;
+	u64 passwordSlotMask = 0;
+	u32 maxSlot = 0;
+	std::vector<NpRoomMemberDataInternal> members;
+	u16 ownerId = 0;
+	std::vector<NpRoomGroup> roomGroup;
+	u32 flagAttr = 0;
+	std::vector<NpRoomBinAttrInternal> roomBinAttrInternal;
+};
+
+// What each notification carries. The comment names the NpNotificationType it goes with.
+
+// UserJoinedRoom, UserLeftRoom
+struct NpRoomMemberUpdateInfo {
+	u64 roomId = 0;
+	NpRoomMemberDataInternal roomMemberDataInternal;
+	u8 eventCause = 0;
+	SceNpMatching2PresenceOptionData optData{};
+};
+
+// RoomDestroyed
+struct NpRoomUpdateInfo {
+	u64 roomId = 0;
+	u8 eventCause = 0;
+	s32 errorCode = 0;
+	SceNpMatching2PresenceOptionData optData{};
+};
+
+// UpdatedRoomDataInternal
+struct NpRoomDataInternalUpdateInfo {
+	u64 roomId = 0;
+	NpRoomDataInternal newRoomDataInternal;
+	u32 prevFlagAttr = 0;
+	u64 prevRoomPasswordSlotMask = 0;
+	// Ids of the attributes that changed.
+	std::vector<u16> newRoomBinAttrInternal;
+};
+
+// UpdatedRoomMemberDataInternal
+struct NpRoomMemberDataInternalUpdateInfo {
+	u64 roomId = 0;
+	NpRoomMemberDataInternal newRoomMemberDataInternal;
+	u32 prevFlagAttr = 0;
+	u8 prevTeamId = 0;
+	// Ids of the attributes that changed.
+	std::vector<u16> newRoomMemberBinAttrInternal;
+};
+
+// RoomMessageReceived
+struct NpRoomMessageInfo {
+	u64 roomId = 0;
+	u16 memberId = 0;
+	bool filtered = false;
+	u8 castType = 0;
+	// One member id, a list of them, or a team id, as castType says.
+	std::vector<u16> dst;
+	bool hasSrcMember = false;
+	NpUserInfo srcMember;
+	std::vector<u8> msg;
+};
+
+// The order of the function table in sceNpSignaling.cpp.
+enum class NpNotificationType {
+	UserJoinedRoom,
+	UserLeftRoom,
+	RoomDestroyed,
+	UpdatedRoomDataInternal,
+	UpdatedRoomMemberDataInternal,
+	RoomMessageReceived,
+	Count,
+};
+
+// The one way in for every notification, whichever server it came from. `object` is the
+// struct that `type` names above. It is copied into PSP memory and the game's callback for
+// the event is queued. Anything else a server's notification calls for is that backend's job.
+int sceNpSignalingReceiveNotification(NpNotificationType type, const void *object);
+
+// The same deep copy for a request's reply, where the backend has a whole room to hand over.
+// Returns the address of the SceNpMatching2RoomDataInternal, or 0 if the context is unknown.
+u32 sceNpSignalingCopyRoomData(SceNpMatching2ContextId ctxId, const NpRoomDataInternal &room);
+
 int sceNpSignalingInit(int threadStackSize, u32 theadPriority);
 int sceNpSignalingStop();
 int sceNpSignalingTerm();
@@ -192,3 +337,241 @@ int __StartSignalingEchoThread(u32 priority);
 bool sceNpSignalingIsPeerAddress(np_in_addr_t peer_addr);
 
 void Register_sceNpSignaling();
+
+// ---- The signaling agent ----
+
+// Used for things like 10s
+using namespace std::chrono_literals;
+
+namespace net {
+	enum class SIGAgentType { NONE, PSN, RPCN };
+
+	class SIGAgent {
+	public:
+		virtual ~SIGAgent() = default;
+
+		virtual int NATKeepAlive();
+		virtual int MainThreadTick(BlockAllocator* signaling_memory);
+		virtual int EchoThreadTick(BlockAllocator* signaling_memory);
+		virtual int HandleP2PPacket();
+		virtual std::chrono::microseconds ProcessNATResponses();
+		// virtual void ProcessP2PMessages(PSPPointer<PipePacket> packet);
+
+		bool IsRunning();
+		bool IsInitialized();
+
+		bool isSignalingPeer(u32 addr) {
+			for (auto const& [id, peer] : sig_peers) {
+				if (peer && 
+					peer->addr == addr &&
+					peer->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) {
+					
+					return true;
+				}
+			}
+			return false;
+		}
+
+		std::vector<SceNpMatching2RoomMemberId> GetPeerList() {
+			std::vector<SceNpMatching2RoomMemberId> active_members;
+			// Iterate through the unordered_map of shared_ptrs
+			for (auto const& [id, peer] : sig_peers) {
+				if (peer && 
+					// peer->sig_status == SCE_NP_SIGNALING_EVENT_EXT_MUTUAL_ACTIVATED && 
+					peer->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) {
+					
+					active_members.push_back(peer->member_id);
+				}
+			}
+			
+			return active_members;
+		}
+		
+		SceNpMatching2RoomMemberId GetPeerFrom(uint32_t addr, uint16_t port) {
+			for (auto const& [id, peer] : sig_peers) {
+				if (peer && 
+					peer->addr == addr && 
+					peer->port == port &&
+					// peer->sig_status == SCE_NP_SIGNALING_EVENT_EXT_MUTUAL_ACTIVATED && 
+					peer->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) {
+					
+					return peer->member_id;
+				}
+			}
+			
+			return 0; // Return 0 as 'not found' or 'unidentified'
+		}
+		// Signaling Helpers
+
+		virtual u32 init_sig(const SceNpId& npid);
+		virtual u32 init_sig(const SceNpId& npid, SceNpMatching2RoomId room_id, SceNpMatching2RoomMemberId member_id);
+		virtual u32 get_always_conn_id(const SceNpId& npid);
+		virtual std::optional<u32> get_conn_id_from_npid(const SceNpId& npid);
+		virtual std::optional<SceSignalingPeer> get_sig_infos(u32 conn_id);
+		virtual void set_self_sig_info(SceNpId& npid);
+		virtual std::shared_ptr<SceSignalingPeer> get_signaling_ptr(const SignalingPacket* sp);
+		virtual void update_si_addr(std::shared_ptr<SceSignalingPeer>& si, u32 new_addr, u16 new_port);
+		virtual void update_si_mapped_addr(std::shared_ptr<SceSignalingPeer>& si, u32 new_addr, u16 new_port);
+		virtual void update_si_status(std::shared_ptr<SceSignalingPeer>& si, s32 new_status, s32 error_code);
+		virtual void update_ext_si_status(std::shared_ptr<SceSignalingPeer>& si, bool op_activated);
+		
+		// Connection Helpers
+
+		virtual void connect(u32 conn_id, u32 addr, u16 port);
+		// Gives up on a peer the server sent no usable address for.
+		virtual void reject_sig(u32 conn_id);
+		virtual bool create_connection();
+		virtual bool destroy_connection();
+		virtual void stop(const char* reason);
+		virtual void DisconnectUsers(SceNpMatching2RoomId room_id);
+		// Tells a peer where we are, so it can reach us through its NAT.
+		virtual void send_information_packets(u32 addr, u16 port, const SceNpId& npid) {}
+		std::shared_ptr<SceSignalingPeer> GetPeer(u32 conn_id) {
+			auto it = sig_peers.find(conn_id);
+			return it == sig_peers.end() ? nullptr : it->second;
+		}
+
+
+	public:
+		int tries = 0;
+		std::condition_variable sigv;
+
+	private:
+
+	protected:
+		mutable std::mutex rpcn_mtx_;
+		u32 cur_conn_id = 1;
+		std::unordered_map<std::string, u32> npid_to_conn_id;               // (npid, conn_id)
+		std::unordered_map<u32, std::shared_ptr<SceSignalingPeer>> sig_peers; // (conn_id, sig_info)
+
+		bool cancelled = false;
+		bool running = false;
+		bool initialized = false;
+	};
+
+    struct SignalingMessage
+    {
+        u32 src_addr = 0;
+        u16 src_port = 0;
+
+        std::vector<u8> data;
+    };
+
+	struct queued_packet
+	{
+		SignalingPacket packet{};
+		std::shared_ptr<SceSignalingPeer> sig_info;
+	};
+	
+	class RPCNSigAgent : public SIGAgent {
+	public:
+		~RPCNSigAgent();
+		RPCNSigAgent();
+
+        int NATKeepAlive() override;
+		int MainThreadTick(BlockAllocator* signaling_memory) override;
+		int EchoThreadTick(BlockAllocator* signaling_memory) override;
+        int HandleP2PPacket() override;
+		std::chrono::microseconds ProcessNATResponses() override;
+		void ProcessP2PMessages(SignalingMessage msg);
+
+		std::vector<std::vector<u8>> get_rpcn_msgs() {
+			std::vector<std::vector<u8>> msgs;
+			{
+				std::lock_guard lock(rpcn_mtx_);
+				msgs = std::move(rpcn_msgs);
+				rpcn_msgs.clear();
+			}
+			return msgs;
+		}
+		std::vector<SignalingMessage> get_sign_msgs() {
+			std::vector<SignalingMessage> msgs;
+			std::lock_guard lock(sign_mtx_);
+			msgs = std::move(sign_msgs);
+			sign_msgs.clear();
+
+			return msgs;
+		}
+		void handle_ping(const SignalingPacket* sp, SignalingPacket& sent_packet, u32 op_addr, u16 op_port);
+		void handle_pong(const SignalingPacket* sp, std::shared_ptr<SceSignalingPeer> si);
+		void handle_connect(const SignalingPacket* sp, std::shared_ptr<SceSignalingPeer> si, SignalingPacket& sent_packet, u32 op_addr, u16 op_port);
+		void handle_connect_ack(const SignalingPacket* sp, std::shared_ptr<SceSignalingPeer> si, SignalingPacket& sent_packet, u32 op_addr, u16 op_port);
+		void handle_confirm(const SignalingPacket* sp, std::shared_ptr<SceSignalingPeer> si, SignalingPacket& sent_packet, u32 op_addr, u16 op_port);
+		void handle_finished(const SignalingPacket* sp, std::shared_ptr<SceSignalingPeer> si, SignalingPacket& sent_packet, u32 op_addr, u16 op_port);
+		void handle_finished_ack(const SignalingPacket* sp, std::shared_ptr<SceSignalingPeer> si);
+
+		// Signaling Helpers
+
+		u32 init_sig(const SceNpId& npid) override;
+		u32 init_sig(const SceNpId& npid, SceNpMatching2RoomId room_id, SceNpMatching2RoomMemberId member_id) override;
+		u32 get_always_conn_id(const SceNpId& npid) override;
+		std::optional<u32> get_conn_id_from_npid(const SceNpId& npid) override;
+		std::optional<SceSignalingPeer> get_sig_infos(u32 conn_id) override;
+		void set_self_sig_info(SceNpId& npid) override;
+		std::shared_ptr<SceSignalingPeer> get_signaling_ptr(const SignalingPacket* sp) override;
+		void update_si_addr(std::shared_ptr<SceSignalingPeer>& si, u32 new_addr, u16 new_port) override;
+		void update_si_mapped_addr(std::shared_ptr<SceSignalingPeer>& si, u32 new_addr, u16 new_port) override;
+		void update_si_status(std::shared_ptr<SceSignalingPeer>& si, s32 new_status, s32 error_code) override;
+		void update_ext_si_status(std::shared_ptr<SceSignalingPeer>& si, bool op_activated) override;
+
+		// Connection Helpers
+
+		void connect(u32 conn_id, u32 addr, u16 port) override;
+		void reject_sig(u32 conn_id) override;
+		bool create_connection() override;
+		bool destroy_connection() override;
+		void stop(const char* reason) override;
+		// bool send_packet_ipv4(const std::vector<u8>& data, sockaddr_in dest);
+		void DisconnectUsers(SceNpMatching2RoomId room_id) override;
+		void stop_sig_nl(u32 conn_id, bool forceful);
+		void stop_sig(u32 conn_id, bool forceful);
+
+		// Packet Helpers
+
+		static u64 get_micro_timestamp(const std::chrono::steady_clock::time_point& time_point);
+		bool send_upnp_packet(const std::vector<u8>& data, sockaddr_in* dest);
+		void send_signaling_packet(SignalingPacket& sp, u32 addr, u16 port);
+		void send_information_packets(u32 addr, u16 port, const SceNpId& npid) override;
+		void reschedule_packet(std::shared_ptr<SceSignalingPeer>& si, SceNpSignalingCommand cmd, std::chrono::steady_clock::time_point new_timepoint);
+		void retire_packet(std::shared_ptr<SceSignalingPeer>& si, SceNpSignalingCommand cmd);
+		void retire_all_packets(std::shared_ptr<SceSignalingPeer>& si);
+		void queue_signaling_packet(SignalingPacket& sp, std::shared_ptr<SceSignalingPeer> si, std::chrono::steady_clock::time_point wakeup_time);
+
+	private:
+		std::mutex buffer_mutex;
+		std::condition_variable buffer_cv;
+
+		// This mutex handles general Signaling variables
+		mutable std::mutex mtx_;
+
+		// This mutex controls RPCN Message Packets
+		mutable std::mutex rpcn_mtx_;
+		std::condition_variable rpcn_msg_cv;
+		std::vector<std::vector<u8>> rpcn_msgs{};
+
+		mutable std::mutex sign_mtx_;
+		std::condition_variable sign_msg_cv;
+		std::vector<SignalingMessage> sign_msgs{};
+
+		std::map<std::chrono::steady_clock::time_point, queued_packet> qpackets;
+
+		// Event flag the Echo thread signals when a signaling packet arrives (or a queued
+		// retransmit comes due), so the Main thread wakes immediately instead of riding out a
+		// fixed poll - mirrors the OFW SceNpSignalingMain_thread blocking on its MsgPipe.
+		// -1 until lazily created on the Main thread's first tick.
+		int sigWakeEvent = -1;
+
+		std::mutex sig_mutex;
+		std::chrono::steady_clock::time_point last_ping_time_ipv4{}, last_pong_time_ipv4{};
+		std::chrono::steady_clock::time_point last_ping_time_ipv6{}, last_pong_time_ipv6{};
+		bool sendto(const std::vector<u8>& data, sockaddr_in dest);
+	};
+
+	// The one signaling agent, whichever server was signed in to.
+	inline std::unique_ptr<SIGAgent> InitSigAgent() {
+		return std::make_unique<RPCNSigAgent>();
+	}
+
+}
+
+extern std::unique_ptr<net::SIGAgent> sigServer;

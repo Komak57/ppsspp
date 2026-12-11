@@ -47,6 +47,10 @@ INCFLAGS += \
 
 INCFLAGS += -I$(EXTDIR)/libzip
 SOURCES_C += \
+	$(COREDIR)/Net/NPAgents/np2_structs.pb.c \
+	$(EXTDIR)/nanopb/pb_common.c \
+	$(EXTDIR)/nanopb/pb_encode.c \
+	$(EXTDIR)/nanopb/pb_decode.c \
 	$(EXTDIR)/libzip/zip_add.c \
 	$(EXTDIR)/libzip/zip_add_dir.c \
 	$(EXTDIR)/libzip/zip_add_entry.c \
@@ -468,6 +472,8 @@ SOURCES_CXX += \
 	$(EXTDIR)/armips/Parser/Tokenizer.cpp
 
 INCFLAGS += -I$(EXTDIR)/flatbuffers/include
+INCFLAGS += -I$(EXTDIR)/nanopb
+COREFLAGS += -DPB_ENABLE_MALLOC=1
 
 ifeq ($(PLATFORM_EXT), android)
 COREFLAGS += -DHAVE_DLFCN_H
@@ -1019,16 +1025,14 @@ SOURCES_CXX += \
 		   $(COREDIR)/Net/Buffer.cpp \
 		   $(COREDIR)/Net/NPAgent.cpp \
 		   $(COREDIR)/Net/InfraServerList.cpp \
-		   $(COREDIR)/Net/NPAgents/PSNAuthAgent.cpp \
-		   $(COREDIR)/Net/NPAgents/PSNAgent.cpp \
-		   $(COREDIR)/Net/NPAgents/RPCNAgent.cpp \
-		   $(COREDIR)/Net/NPAgents/RPCNAuthAgent.cpp \
+		   $(COREDIR)/Net/NPAgents/PSN.cpp \
+		   $(COREDIR)/Net/NPAgents/FakePSN.cpp \
+		   $(COREDIR)/Net/NPAgents/RPCN.cpp \
+		   $(COREDIR)/Net/NPAgents/RPCNHelpers.cpp \
+		   $(COREDIR)/Net/NPAgents/RPCNBeta.cpp \
+		   $(COREDIR)/Net/NPAgents/RPCNBetaHelpers.cpp \
 		   $(COREDIR)/Net/HTTPConnection.cpp \
-		   $(COREDIR)/Net/fb_helpers.cpp \
 		   $(COREDIR)/Net/HTTPS.cpp \
-		   $(COREDIR)/Net/SIGAgent.cpp \
-		   $(COREDIR)/Net/SIGAgents/PSNSigAgent.cpp \
-		   $(COREDIR)/Net/SIGAgents/RPCNSigAgent.cpp \
 	       $(COREDIR)/Util/GameDB.cpp \
 	       $(CORE_DIR)/UI/GameInfoCache.cpp
 

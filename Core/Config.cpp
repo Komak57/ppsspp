@@ -1058,6 +1058,7 @@ static const ConfigSetting networkSettings[] = {
 	ConfigSetting("AllowSavestateWhileConnected", SETTING(g_Config, bAllowSavestateWhileConnected), false, CfgFlag::DONT_SAVE),
 	ConfigSetting("AllowSpeedControlWhileConnected", SETTING(g_Config, bAllowSpeedControlWhileConnected), false, CfgFlag::PER_GAME),
 	ConfigSetting("DontDownloadInfraJson", SETTING(g_Config, bDontDownloadInfraJson), false, CfgFlag::DONT_SAVE),
+	ConfigSetting("InfraRpcnBeta", SETTING(g_Config, bInfraRpcnBeta), false, CfgFlag::DEFAULT),
 
 	// See comment in header
 	ConfigSetting("infraServerType", SETTING(g_Config, proInfraServerType), 0, CfgFlag::PER_GAME),

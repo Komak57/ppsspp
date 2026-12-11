@@ -37,12 +37,15 @@
 // #include "Core/Net/SignalingHandler.h"
 #include "Core/HLE/sceKernelMemory.h"
 #include "Core/HLE/sceKernelEventFlag.h"
-#include "Core/Net/fb_helpers.h"
+#include "Core/Net/NPAgents/RPCNHelpers.h"
 #include "Core/HLE/proAdhoc.h" // For Local IP
 #include <Core/Util/PortManager.h>
 #include <Core/Debugger/Np2Printer.h>
 #include <Core/HLE/sceNpSignaling.h>
-#include <Core/Net/SIGAgent.h>
+#include "Core/Net/NPAgent.h"
+#include "Core/HLE/sceNpSignaling.h"
+#include "Common/System/OSD.h"
+#include "Common/Data/Text/I18n.h"
 //#include "NpMatchingContext.h"
 //#include "Np2SignalingHandler.h"
 
@@ -821,6 +824,15 @@ static int sceNpMatching2ContextStart(int ctxId)
 	if (ctx_it->second->started.load())
 		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_CONTEXT_ALREADY_STARTED);
 
+	// Matching is where peers start connecting to each other, and nobody can join a member
+	// who has no NAT type. It comes with the server's answer to the signaling keep-alive, so
+	// without one (a firewall dropping UDP) this is as far as the player gets.
+	if (npAuthServer && npAuthServer->NeedsServer() && netInfo.natType.load() == SCE_NP_SIGNALING_NETINFO_NAT_STATUS_UNKNOWN) {
+		auto n = GetI18NCategory(I18NCat::NETWORKING);
+		g_OSD.Show(OSDType::MESSAGE_ERROR, std::string(n->T("SH: No NAT type. A firewall may be blocking UDP.")), 0.0f, "signat");
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, "No NAT type: the server has not answered the signaling keep-alive");
+	}
+
 		// TODO: use sceNpGetUserProfile and check server availability using sceNpService_76867C01
 	ctx_it->second->started.store(1, std::memory_order_release);
 
@@ -829,7 +841,7 @@ static int sceNpMatching2ContextStart(int ctxId)
 		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE);
 
 	int ret = SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE;
-	if (npAuthServer->GetAuthType() == net::NPAgentType::PSN || (npAuthServer->GetAuthType() == net::NPAgentType::RPCN && npServer->IsConnected())) {
+	if (npAuthServer->GetAuthType() != net::NPAgentType::RPCN || npServer->IsConnected()) {
 		ret = npServer->GetServers(npTitleId);
 	}
 

@@ -4,7 +4,7 @@
 #include <Core/HLE/proAdhoc.h>
 #include <Core/HLE/sceNp.h>
 #include <Core/HLE/sceNp2.h>
-#include <Core/Net/fb_helpers.h>
+#include <Core/Net/NPAgents/RPCNHelpers.h>
 #include <Core/Debugger/Np2Printer.h>
 #include "Common/System/OSD.h"
 #include "Common/Data/Text/I18n.h"
@@ -238,62 +238,4 @@ namespace net {
 
     // Notification Functions
 
-    int PSNSigAgent::UserJoinedRoom(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI UNINPLEMENTED");
-        auto noti = resp.stream;
-        return 0;
-    }
-    int PSNSigAgent::UserLeftRoom(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI UNINPLEMENTED");
-        auto noti = resp.stream;
-        return 0;
-    }
-    int PSNSigAgent::RoomDestroyed(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI UNINPLEMENTED");
-        auto noti = resp.stream;
-        return 0;
-    }
-    int PSNSigAgent::UpdatedRoomDataInternal(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI UNINPLEMENTED");
-        auto noti = resp.stream;
-        return 0;
-    }
-    int PSNSigAgent::UpdatedRoomMemberDataInternal(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI UNINPLEMENTED");
-        auto noti = resp.stream;
-        return 0;
-    }
-    int PSNSigAgent::RoomMessageReceived(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI UNINPLEMENTED");
-        auto noti = resp.stream;
-        return 0;
-    }
-    void PSNSigAgent::SignalingHelper(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI UNINPLEMENTED");
-        auto noti = resp.stream;
-    }
-    void PSNSigAgent::MemberJoinedRoomGUI(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI MemberJoinedRoomGUI UNINPLEMENTED");
-        auto noti = resp.stream;
-    }
-    void PSNSigAgent::MemberLeftRoomGUI(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI MemberLeftRoomGUI UNINPLEMENTED");
-        auto noti = resp.stream;
-    }
-    void PSNSigAgent::RoomDisappearedGUI(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI RoomDisappearedGUI UNINPLEMENTED");
-        auto noti = resp.stream;
-    }
-    void PSNSigAgent::RoomOwnerChangedGUI(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI RoomOwnerChangedGUI UNINPLEMENTED");
-        auto noti = resp.stream;
-    }
-    void PSNSigAgent::UserKickedGUI(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI UserKickedGUI UNINPLEMENTED");
-        auto noti = resp.stream;
-    }
-    void PSNSigAgent::QuickMatchCompleteGUI(net::RPCNResponse resp) {
-        ERROR_LOG(Log::Signaling, "NOTI QuickMatchCompleteGUI UNINPLEMENTED");
-        auto noti = resp.stream;
-    }
 }

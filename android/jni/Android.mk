@@ -829,19 +829,21 @@ EXEC_AND_LIB_FILES := \
   $(SRC)/Core/Util/PkgUnpack.cpp \
   $(SRC)/Core/Util/RecentFiles.cpp \
   $(SRC)/Core/Net/NpMatching2Cache.cpp \
+  $(SRC)/Core/Net/NPAgents/np2_structs.pb.c \
+  $(SRC)/ext/nanopb/pb_common.c \
+  $(SRC)/ext/nanopb/pb_encode.c \
+  $(SRC)/ext/nanopb/pb_decode.c \
   $(SRC)/Core/Net/Buffer.cpp \
   $(SRC)/Core/Net/NPAgent.cpp \
   $(SRC)/Core/Net/InfraServerList.cpp \
-  $(SRC)/Core/Net/NPAgents/PSNAuthAgent.cpp \
-  $(SRC)/Core/Net/NPAgents/PSNAgent.cpp \
-  $(SRC)/Core/Net/NPAgents/RPCNAgent.cpp \
-  $(SRC)/Core/Net/NPAgents/RPCNAuthAgent.cpp \
+  $(SRC)/Core/Net/NPAgents/PSN.cpp \
+  $(SRC)/Core/Net/NPAgents/FakePSN.cpp \
+  $(SRC)/Core/Net/NPAgents/RPCN.cpp \
+  $(SRC)/Core/Net/NPAgents/RPCNHelpers.cpp \
+  $(SRC)/Core/Net/NPAgents/RPCNBeta.cpp \
+  $(SRC)/Core/Net/NPAgents/RPCNBetaHelpers.cpp \
   $(SRC)/Core/Net/HTTPConnection.cpp \
-  $(SRC)/Core/Net/fb_helpers.cpp \
   $(SRC)/Core/Net/HTTPS.cpp \
-  $(SRC)/Core/Net/SIGAgent.cpp \
-  $(SRC)/Core/Net/SIGAgents/PSNSigAgent.cpp \
-  $(SRC)/Core/Net/SIGAgents/RPCNSigAgent.cpp \
   $(SRC)/Core/Util/VideoPlayer.cpp \
   $(SRC)/git-version.cpp
 

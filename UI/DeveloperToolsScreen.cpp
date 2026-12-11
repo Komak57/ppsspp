@@ -504,6 +504,7 @@ void DeveloperToolsScreen::CreateNetworkTab(UI::LinearLayout *list) {
 	auto nw = GetI18NCategory(I18NCat::NETWORKING);
 	list->Add(new ItemHeader(ms->T("Networking")));
 	list->Add(new CheckBox(&g_Config.bDontDownloadInfraJson, dev->T("Don't download infra-dns.json")));
+	list->Add(new CheckBox(&g_Config.bInfraRpcnBeta, dev->T("RPCN Beta protocol")));
 
 	// This is shared between RemoteISO and the remote debugger.
 	list->Add(new PopupSliderChoice(&g_Config.iRemoteISOPort, 0, 65535, 0, ri->T("Local Server Port", "Local Server Port"), 100, screenManager()));

@@ -29,3 +29,5 @@ enum class InfraLoadListMode {
 void InfraLoadServerList(InfraLoadListMode loadMode);
 std::vector<InfraServerListEntry> InfraGetServerList(InfraLoadListMode loadMode);
 bool InfraGetServerByHost(std::string_view host, InfraServerListEntry *dest);  // CacheOnlySync is enforced.
+// Records the RPCN protocol a server announced when we connected to it. Not saved to disk.
+void InfraSetServerVersion(std::string_view host, int rpcnVersion);

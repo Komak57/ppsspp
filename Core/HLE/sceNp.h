@@ -20,11 +20,16 @@
 #include <mutex>
 #include <deque>
 #include <map>
+#include <memory>
 #include "Core/HLE/sceRtc.h"
 #include "Common/Net/HTTPClient.h"
 #include "Common/Net/Resolve.h"
 #include "Common/Net/URL.h"
 #include "Core/HLE/NpTypes.h"
+
+namespace net {
+	class NPAuthAgent;
+}
 
 #define	PARENTAL_CONTROL_DISABLED	0
 #define	PARENTAL_CONTROL_ENABLED	1
@@ -60,6 +65,20 @@ void NpSetNpId(std::string newNpId);
 SceNpId* NpGetNpId();
 std::string* NpGetLogin();
 bool NpAuthProcessEvents();
+
+// Every NP connection is made here, on a worker thread, so a slow server can't stall the
+// emulated thread. Start one with NpConnectBegin() and poll for the result.
+enum class NpConnectState { Idle, Connecting, Connected, Failed };
+enum class NpConnectError { None, NoServer, ResolveFailed, ConnectFailed, VersionMismatch };
+
+// A new agent for the server in the config.
+std::shared_ptr<net::NPAuthAgent> NpCreateAuthAgent();
+void NpConnectBegin(const std::shared_ptr<net::NPAuthAgent> &agent);
+// A finished attempt (Connected or Failed) is reported once. After that the state is Idle.
+NpConnectState NpConnectPoll(const std::shared_ptr<net::NPAuthAgent> &agent, NpConnectError *error = nullptr);
+// Gives up on an attempt that is still running. Its agent must not be used again: the worker
+// is still inside it, and disconnects it when done.
+void NpConnectAbandon(const std::shared_ptr<net::NPAuthAgent> &agent);
 
 int sceNpAuthGetMemoryStat(u32 memStatAddr);
 int sceNpAuthCreateStartRequest(u32 paramAddr);

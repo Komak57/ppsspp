@@ -60,7 +60,8 @@
 #include "Core/HLE/sceNetInet.h"
 
 #include "Core/MIPS/MIPSCodeUtils.h" // for macros to implement __CreateHLELoop
-#include "Core/Net/SIGAgent.h"
+#include "Core/Net/NPAgent.h"
+#include "Core/HLE/sceNpSignaling.h"
 #include "Core/HLE/sceNpSignaling.h"
 // #include <Core/Net/SignalingHandler.h>
 

@@ -1,4 +1,7 @@
 #include "Core/Net/NPAgent.h"
+#include "Core/Net/NPAgents/RPCN.h"
+#include "Core/Net/NPAgents/PSN.h"
+#include "Core/Net/NPAgents/FakePSN.h"
 #include "Common/Net/SocketCompat.h"
 #include "Common/Net/URL.h"
 
@@ -47,7 +50,7 @@ Packet::~Packet() {
 }
 // NOTE: no local htonll here - it's a macro on macOS (__DARWIN_OSSwapInt64) and
 // an inline function in winsock2.h on Windows; defining our own breaks both.
-bool Packet::Pack(CommandType command, u64 packet_id) {
+bool Packet::Pack(u16 command, u64 packet_id) {
 	const int packet_size = this->data_length + RPCN_HEADER_SIZE;
 
 	// Transfer data from dataPtr to allocate space for HEADER
@@ -120,6 +123,16 @@ void Packet::Write(const std::vector<u8>& data) {
 	memcpy(dataPtr + data_length, data.data(), data.size());
 	data_length += data.size();
 }
+void Packet::AddCommId(const std::vector<u8>& payload, uint8_t* commId) {
+	std::vector<u8> data(COMMUNICATION_ID_SIZE + sizeof(u32) + payload.size());
+	memcpy(data.data(), commId, COMMUNICATION_ID_SIZE);
+	*reinterpret_cast<u32*>(data.data() + COMMUNICATION_ID_SIZE) = static_cast<u32>(payload.size());
+	if (!payload.empty()) {
+		memcpy(data.data() + COMMUNICATION_ID_SIZE + sizeof(u32), payload.data(), payload.size());
+	}
+	this->Write(data);
+}
+
 void Packet::AddCommId(flatbuffers::FlatBufferBuilder* builder, uint8_t* commId) {
 	auto bufsize = builder->GetSize();
 	std::vector<u8> data(COMMUNICATION_ID_SIZE + sizeof(u32) + bufsize);
@@ -757,4 +770,24 @@ namespace net {
 		return 0;
 	}
 #pragma endregion
+}
+
+namespace net {
+	std::unique_ptr<NPAuthAgent> CreateNPAuthAgent(NPAgentType type, std::string host, int port) {
+		switch (type) {
+		case NPAgentType::PSN: return std::make_unique<PSN::Auth>(host, port);
+		case NPAgentType::RPCN: return std::make_unique<RPCN::Auth>(host, port);
+		case NPAgentType::FAKE_PSN: return std::make_unique<FakePSN::Auth>();
+		}
+		return nullptr;
+	}
+
+	std::unique_ptr<NPAgent> CreateNPAgent(NPAgentType type, std::string host, int port) {
+		switch (type) {
+		case NPAgentType::PSN: return std::make_unique<PSN::Matching>(host, port);
+		case NPAgentType::RPCN: return std::make_unique<RPCN::Matching>(host, port);
+		case NPAgentType::FAKE_PSN: return std::make_unique<FakePSN::Matching>();
+		}
+		return nullptr;
+	}
 }
