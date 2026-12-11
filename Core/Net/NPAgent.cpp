@@ -123,6 +123,16 @@ void Packet::Write(const std::vector<u8>& data) {
 	memcpy(dataPtr + data_length, data.data(), data.size());
 	data_length += data.size();
 }
+void Packet::AddCommId(const std::vector<u8>& payload, uint8_t* commId) {
+	std::vector<u8> data(COMMUNICATION_ID_SIZE + sizeof(u32) + payload.size());
+	memcpy(data.data(), commId, COMMUNICATION_ID_SIZE);
+	*reinterpret_cast<u32*>(data.data() + COMMUNICATION_ID_SIZE) = static_cast<u32>(payload.size());
+	if (!payload.empty()) {
+		memcpy(data.data() + COMMUNICATION_ID_SIZE + sizeof(u32), payload.data(), payload.size());
+	}
+	this->Write(data);
+}
+
 void Packet::AddCommId(flatbuffers::FlatBufferBuilder* builder, uint8_t* commId) {
 	auto bufsize = builder->GetSize();
 	std::vector<u8> data(COMMUNICATION_ID_SIZE + sizeof(u32) + bufsize);

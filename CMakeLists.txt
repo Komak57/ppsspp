@@ -597,6 +597,8 @@ include_directories(ext/flatbuffers/include)
 
 # nanopb: the protobuf runtime RPCN 29 and later needs. Three C files, built into Core.
 include_directories(ext/nanopb)
+# Lists and strings in a decoded message are allocated.
+add_compile_definitions(PB_ENABLE_MALLOC=1)
 
 # For ext/sol includes, that are usually included as sol/*.hpp
 include_directories(ext)

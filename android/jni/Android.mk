@@ -829,6 +829,7 @@ EXEC_AND_LIB_FILES := \
   $(SRC)/Core/Util/PkgUnpack.cpp \
   $(SRC)/Core/Util/RecentFiles.cpp \
   $(SRC)/Core/Net/NpMatching2Cache.cpp \
+  $(SRC)/Core/Net/NPAgents/np2_structs.pb.c \
   $(SRC)/ext/nanopb/pb_common.c \
   $(SRC)/ext/nanopb/pb_encode.c \
   $(SRC)/ext/nanopb/pb_decode.c \

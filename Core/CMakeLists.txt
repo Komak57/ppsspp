@@ -740,6 +740,9 @@ add_library(Core STATIC
 	Net/HTTPConnection.cpp
 	Net/NpMatching2Cache.h
 	Net/NpMatching2Cache.cpp
+	Net/NPAgents/np2_structs.pb.h
+	Net/NPAgents/np2_structs.pb.c
+	Net/NPAgents/np2_structs_view.h
 	../ext/nanopb/pb_common.c
 	../ext/nanopb/pb_encode.c
 	../ext/nanopb/pb_decode.c

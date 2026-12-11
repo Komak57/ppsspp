@@ -47,6 +47,7 @@ INCFLAGS += \
 
 INCFLAGS += -I$(EXTDIR)/libzip
 SOURCES_C += \
+	$(COREDIR)/Net/NPAgents/np2_structs.pb.c \
 	$(EXTDIR)/nanopb/pb_common.c \
 	$(EXTDIR)/nanopb/pb_encode.c \
 	$(EXTDIR)/nanopb/pb_decode.c \
@@ -472,6 +473,7 @@ SOURCES_CXX += \
 
 INCFLAGS += -I$(EXTDIR)/flatbuffers/include
 INCFLAGS += -I$(EXTDIR)/nanopb
+COREFLAGS += -DPB_ENABLE_MALLOC=1
 
 ifeq ($(PLATFORM_EXT), android)
 COREFLAGS += -DHAVE_DLFCN_H

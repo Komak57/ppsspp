@@ -9,7 +9,7 @@
 #include "Core/Net/NPAgent.h"
 #include "Core/HLE/sceNpSignaling.h"
 
-u32 RPCNBetaHelpers::RegisterIp(const flatbuffers::Vector<u8>* vec) {
+u32 RPCNBetaHelpers::RegisterIp(np2::Bytes vec) {
 	if (vec->size() == 4)
 	{
 		// 3-0 is Big-Endian (Network Order)
@@ -35,7 +35,7 @@ u32 RPCNBetaHelpers::RegisterIp(const flatbuffers::Vector<u8>* vec) {
 }
 
 
-void RPCNBetaHelpers::BinAttr_to_SceNpMatching2BinAttr(BlockAllocator& edata, const BinAttr* bin_attr, PSPPointer<SceNpMatching2BinAttr> binattr_info)
+void RPCNBetaHelpers::BinAttr_to_SceNpMatching2BinAttr(BlockAllocator& edata, np2::BinAttr bin_attr, PSPPointer<SceNpMatching2BinAttr> binattr_info)
 {
 	NOTICE_LOG(Log::sceNet, "BinAttr_to_SceNpMatching2BinAttr()");
 	binattr_info->id = bin_attr->id();
@@ -43,21 +43,21 @@ void RPCNBetaHelpers::BinAttr_to_SceNpMatching2BinAttr(BlockAllocator& edata, co
 	NOTICE_LOG(Log::sceNet, " - ID:                    %d", binattr_info->id);
 	NOTICE_LOG(Log::sceNet, " - Size:                  %d", binattr_info->size);
 	if (binattr_info->size > 0) {
-		//auto* ptr = edata.allocate<u8>(binattr_info->size, binattr_info->ptr);
+		//auto ptr = edata.allocate<u8>(binattr_info->size, binattr_info->ptr);
 		u32 alloc = bin_attr->data()->size();
 		binattr_info->ptr = PSPPointer<u8>::Create(edata.Alloc(alloc));
-		for (flatbuffers::uoffset_t i = 0; i < bin_attr->data()->size(); i++)
+		for (u32 i = 0; i < bin_attr->data()->size(); i++)
 		{
 			binattr_info->ptr[i] = bin_attr->data()->Get(i);
 		}
 	}
 }
 
-void RPCNBetaHelpers::BinAttrs_to_SceNpMatching2BinAttrs(BlockAllocator& edata, const flatbuffers::Vector<flatbuffers::Offset<BinAttr>>* fb_attr, PSPPointer<SceNpMatching2BinAttr> binattr_info)
+void RPCNBetaHelpers::BinAttrs_to_SceNpMatching2BinAttrs(BlockAllocator& edata, np2::List<np2::BinAttr, np2_structs_BinAttr> fb_attr, PSPPointer<SceNpMatching2BinAttr> binattr_info)
 {
 	NOTICE_LOG(Log::sceNet, "BinAttrs_to_SceNpMatching2BinAttrs()");
 	NOTICE_LOG(Log::sceNet, " - Size:                  %d", fb_attr->size());
-	for (flatbuffers::uoffset_t i = 0; i < fb_attr->size(); i++)
+	for (u32 i = 0; i < fb_attr->size(); i++)
 	{
 		auto cur_fb_attr = fb_attr->Get(i);
 		auto cur_binattr = binattr_info + i;
@@ -66,7 +66,7 @@ void RPCNBetaHelpers::BinAttrs_to_SceNpMatching2BinAttrs(BlockAllocator& edata, 
 	}
 }
 
-void RPCNBetaHelpers::RoomMemberBinAttrInternal_to_SceNpMatching2RoomMemberBinAttrInternal(BlockAllocator& edata, const RoomMemberBinAttrInternal* fb_attr, PSPPointer<SceNpMatching2RoomMemberBinAttrInternal> binattr_info)
+void RPCNBetaHelpers::RoomMemberBinAttrInternal_to_SceNpMatching2RoomMemberBinAttrInternal(BlockAllocator& edata, np2::RoomMemberBinAttrInternal fb_attr, PSPPointer<SceNpMatching2RoomMemberBinAttrInternal> binattr_info)
 {
 	NOTICE_LOG(Log::sceNet, "RoomMemberBinAttrInternal_to_SceNpMatching2RoomMemberBinAttrInternal()");
 	binattr_info->updateDate.tick = fb_attr->updateDate();
@@ -77,10 +77,10 @@ void RPCNBetaHelpers::RoomMemberBinAttrInternal_to_SceNpMatching2RoomMemberBinAt
 		NOTICE_LOG(Log::sceNet, " - ID:   %d", binattr_info->data.id);
 		NOTICE_LOG(Log::sceNet, " - Size: %d", binattr_info->data.size);
 		if (binattr_info->data.size > 0) {
-			//auto* ptr = edata.allocate<u8>(binattr_info->size, binattr_info->ptr);
+			//auto ptr = edata.allocate<u8>(binattr_info->size, binattr_info->ptr);
 			u32 alloc = binattr_info->data.size;
 			binattr_info->data.ptr = PSPPointer<u8>::Create(edata.Alloc(alloc));
-			for (flatbuffers::uoffset_t i = 0; i < fb_attr->data()->data()->size(); i++)
+			for (u32 i = 0; i < fb_attr->data()->data()->size(); i++)
 			{
 				binattr_info->data.ptr[i] = fb_attr->data()->data()->Get(i);
 			}
@@ -88,7 +88,7 @@ void RPCNBetaHelpers::RoomMemberBinAttrInternal_to_SceNpMatching2RoomMemberBinAt
 	}
 }
 
-void RPCNBetaHelpers::RoomBinAttrInternal_to_SceNpMatching2RoomBinAttrInternal(BlockAllocator& edata, const BinAttrInternal* fb_attr, PSPPointer<SceNpMatching2RoomBinAttrInternal> binattr_info)
+void RPCNBetaHelpers::RoomBinAttrInternal_to_SceNpMatching2RoomBinAttrInternal(BlockAllocator& edata, np2::BinAttrInternal fb_attr, PSPPointer<SceNpMatching2RoomBinAttrInternal> binattr_info)
 {
 	NOTICE_LOG(Log::sceNet, "RoomBinAttrInternal_to_SceNpMatching2RoomBinAttrInternal()");
 	binattr_info->updateDate.tick = fb_attr->updateDate();
@@ -100,10 +100,10 @@ void RPCNBetaHelpers::RoomBinAttrInternal_to_SceNpMatching2RoomBinAttrInternal(B
 		NOTICE_LOG(Log::sceNet, " - ID:   %d", binattr_info->data.id);
 		NOTICE_LOG(Log::sceNet, " - Size: %d", binattr_info->data.size);
 		if (binattr_info->data.size > 0) {
-			//auto* ptr = edata.allocate<u8>(binattr_info->size, binattr_info->ptr);
+			//auto ptr = edata.allocate<u8>(binattr_info->size, binattr_info->ptr);
 			u32 alloc = binattr_info->data.size;
 			binattr_info->data.ptr = PSPPointer<u8>::Create(edata.Alloc(alloc));
-			for (flatbuffers::uoffset_t i = 0; i < fb_attr->data()->data()->size(); i++)
+			for (u32 i = 0; i < fb_attr->data()->data()->size(); i++)
 			{
 				binattr_info->data.ptr[i] = fb_attr->data()->data()->Get(i);
 			}
@@ -111,7 +111,7 @@ void RPCNBetaHelpers::RoomBinAttrInternal_to_SceNpMatching2RoomBinAttrInternal(B
 	}
 }
 
-void RPCNBetaHelpers::RoomGroup_to_SceNpMatching2RoomGroup(const RoomGroup* fb_group, PSPPointer<SceNpMatching2RoomGroup> sce_group)
+void RPCNBetaHelpers::RoomGroup_to_SceNpMatching2RoomGroup(np2::RoomGroup fb_group, PSPPointer<SceNpMatching2RoomGroup> sce_group)
 {
 	NOTICE_LOG(Log::sceNet, "RoomGroup_to_SceNpMatching2RoomGroup(group: %d)", sce_group->groupId);
 	sce_group->groupId = fb_group->groupId();
@@ -119,7 +119,7 @@ void RPCNBetaHelpers::RoomGroup_to_SceNpMatching2RoomGroup(const RoomGroup* fb_g
 	sce_group->withLabel = fb_group->label() ? 1 : 0;
 	if (fb_group->label())
 	{
-		for (flatbuffers::uoffset_t l_index = 0; l_index < fb_group->label()->size(); l_index++)
+		for (u32 l_index = 0; l_index < fb_group->label()->size(); l_index++)
 		{
 			sce_group->label.data[l_index] = fb_group->label()->Get(l_index);
 		}
@@ -128,18 +128,18 @@ void RPCNBetaHelpers::RoomGroup_to_SceNpMatching2RoomGroup(const RoomGroup* fb_g
 	sce_group->curGroupMemberNum = fb_group->curGroupMemberNum();
 }
 
-void RPCNBetaHelpers::RoomGroups_to_SceNpMatching2RoomGroups(const flatbuffers::Vector<flatbuffers::Offset<RoomGroup>>* fb_groups, PSPPointer<SceNpMatching2RoomGroup> sce_groups)
+void RPCNBetaHelpers::RoomGroups_to_SceNpMatching2RoomGroups(np2::List<np2::RoomGroup, np2_structs_RoomGroup> fb_groups, PSPPointer<SceNpMatching2RoomGroup> sce_groups)
 {
 	NOTICE_LOG(Log::sceNet, "RoomGroups_to_SceNpMatching2RoomGroups(groups: %d)", fb_groups->size());
-	for (flatbuffers::uoffset_t i = 0; i < fb_groups->size(); i++)
+	for (u32 i = 0; i < fb_groups->size(); i++)
 	{
-		const auto* fb_group = fb_groups->Get(i);
+		const auto fb_group = fb_groups->Get(i);
 		auto sce_group = sce_groups + i;
 		RoomGroup_to_SceNpMatching2RoomGroup(fb_group, sce_group);
 	}
 }
 
-void RPCNBetaHelpers::UserInfo_to_SceNpUserInfo(const UserInfo* user, SceNpUserInfo* user_info)
+void RPCNBetaHelpers::UserInfo_to_SceNpUserInfo(np2::UserInfo user, SceNpUserInfo* user_info)
 {
 	NOTICE_LOG(Log::sceNet, "UserInfo_to_SceNpUserInfo()");
 	if (const auto npid = user->npId(); npid)
@@ -165,7 +165,7 @@ void RPCNBetaHelpers::UserInfo_to_SceNpUserInfo(const UserInfo* user, SceNpUserI
 }
 
 // This can sometimes recycle memory, and the NpId may contain garbage. Clean it thoroughly before writing data
-void RPCNBetaHelpers::UserInfo_to_SceNpUserInfo2(BlockAllocator& edata, const UserInfo* user, PSPPointer<SceNpUserInfo2> owner, bool include_onlinename, bool include_avatarurl)
+void RPCNBetaHelpers::UserInfo_to_SceNpUserInfo2(BlockAllocator& edata, np2::UserInfo user, PSPPointer<SceNpUserInfo2> owner, bool include_onlinename, bool include_avatarurl)
 {
 	NOTICE_LOG(Log::sceNet, "UserInfo_to_SceNpUserInfo2()");
 	if (user->npId()) {
@@ -191,7 +191,7 @@ void RPCNBetaHelpers::UserInfo_to_SceNpUserInfo2(BlockAllocator& edata, const Us
 		std::memcpy(owner->avatarUrl->data, user->avatarUrl()->c_str(), std::min<std::size_t>(127, user->avatarUrl()->size()));
 	}
 }
-void RPCNBetaHelpers::UserInfo_to_SceNpUserInfo2(BlockAllocator& edata, const UserInfo* user, PSPPointer<SceNpMatching2RoomMemberDataInternal> sce_member_data, bool include_onlinename, bool include_avatarurl)
+void RPCNBetaHelpers::UserInfo_to_SceNpUserInfo2(BlockAllocator& edata, np2::UserInfo user, PSPPointer<SceNpMatching2RoomMemberDataInternal> sce_member_data, bool include_onlinename, bool include_avatarurl)
 {
 	NOTICE_LOG(Log::sceNet, "UserInfo_to_SceNpUserInfo2()");
 	if (user->npId()) {
@@ -218,7 +218,7 @@ void RPCNBetaHelpers::UserInfo_to_SceNpUserInfo2(BlockAllocator& edata, const Us
 	}
 }
 
-void RPCNBetaHelpers::RoomDataExternal_to_SceNpMatching2RoomDataExternal(BlockAllocator& edata, const RoomDataExternal* room, PSPPointer<SceNpMatching2RoomDataExternal> room_info, bool include_onlinename, bool include_avatarurl)
+void RPCNBetaHelpers::RoomDataExternal_to_SceNpMatching2RoomDataExternal(BlockAllocator& edata, np2::RoomDataExternal room, PSPPointer<SceNpMatching2RoomDataExternal> room_info, bool include_onlinename, bool include_avatarurl)
 {
 	NOTICE_LOG(Log::sceNet, "RoomDataExternal_to_SceNpMatching2RoomDataExternal()");
 	room_info->serverId = room->serverId();
@@ -272,7 +272,7 @@ void RPCNBetaHelpers::RoomDataExternal_to_SceNpMatching2RoomDataExternal(BlockAl
 	if (auto owner = room->owner())
 	{
 		INFO_LOG(Log::sceNet, " - room->owner()");
-		//auto* ptr_owner = edata.allocate<SceNpUserInfo2>(sizeof(SceNpUserInfo2), room_info->owner);
+		//auto ptr_owner = edata.allocate<SceNpUserInfo2>(sizeof(SceNpUserInfo2), room_info->owner);
 		u32 alloc = sizeof(SceNpUserInfo2);
 		room_info->owner = PSPPointer<SceNpUserInfo2>::Create(edata.Alloc(alloc));
 		UserInfo_to_SceNpUserInfo2(edata, owner, room_info->owner, include_onlinename, include_avatarurl);
@@ -281,7 +281,7 @@ void RPCNBetaHelpers::RoomDataExternal_to_SceNpMatching2RoomDataExternal(BlockAl
 	if (room->roomGroup() && room->roomGroup()->size() != 0)
 	{
 		room_info->roomGroupNum = room->roomGroup()->size();
-		//auto* ptr_groups = edata.allocate<SceNpMatching2RoomGroup>(sizeof(SceNpMatching2RoomGroup) * room_info->roomGroupNum, room_info->roomGroup);
+		//auto ptr_groups = edata.allocate<SceNpMatching2RoomGroup>(sizeof(SceNpMatching2RoomGroup) * room_info->roomGroupNum, room_info->roomGroup);
 		u32 alloc = sizeof(SceNpMatching2RoomGroup) * room_info->roomGroupNum;
 		room_info->roomGroup = PSPPointer<SceNpMatching2RoomGroup>::Create(edata.Alloc(alloc));
 		RoomGroups_to_SceNpMatching2RoomGroups(room->roomGroup(), room_info->roomGroup);
@@ -292,11 +292,11 @@ void RPCNBetaHelpers::RoomDataExternal_to_SceNpMatching2RoomDataExternal(BlockAl
 	if (room->roomSearchableIntAttrExternal() && room->roomSearchableIntAttrExternal()->size() != 0)
 	{
 		room_info->roomSearchableIntAttrExternalNum = room->roomSearchableIntAttrExternal()->size();
-		//auto* ptr_int_attr = edata.allocate<SceNpMatching2IntAttr>(sizeof(SceNpMatching2IntAttr) * room_info->roomSearchableIntAttrExternalNum, room_info->roomSearchableIntAttrExternal);
+		//auto ptr_int_attr = edata.allocate<SceNpMatching2IntAttr>(sizeof(SceNpMatching2IntAttr) * room_info->roomSearchableIntAttrExternalNum, room_info->roomSearchableIntAttrExternal);
 		u32 alloc = sizeof(SceNpMatching2IntAttr) * room_info->roomSearchableIntAttrExternalNum;
 		auto ptr_int_attr = PSPPointer<SceNpMatching2IntAttr>::Create(edata.Alloc(alloc));
 		room_info->roomSearchableIntAttrExternal = ptr_int_attr;
-		for (flatbuffers::uoffset_t a_index = 0; a_index < room->roomSearchableIntAttrExternal()->size(); a_index++)
+		for (u32 a_index = 0; a_index < room->roomSearchableIntAttrExternal()->size(); a_index++)
 		{
 			auto fb_int_attr = room->roomSearchableIntAttrExternal()->Get(a_index);
 			ptr_int_attr[a_index].id = fb_int_attr->id();
@@ -307,7 +307,7 @@ void RPCNBetaHelpers::RoomDataExternal_to_SceNpMatching2RoomDataExternal(BlockAl
 	if (room->roomSearchableBinAttrExternal() && room->roomSearchableBinAttrExternal()->size() != 0)
 	{
 		room_info->roomSearchableBinAttrExternalNum = room->roomSearchableBinAttrExternal()->size();
-		//auto* ptr_bin_attr = edata.allocate<SceNpMatching2BinAttr>(sizeof(SceNpMatching2BinAttr) * room_info->roomSearchableBinAttrExternalNum, room_info->roomSearchableBinAttrExternal);
+		//auto ptr_bin_attr = edata.allocate<SceNpMatching2BinAttr>(sizeof(SceNpMatching2BinAttr) * room_info->roomSearchableBinAttrExternalNum, room_info->roomSearchableBinAttrExternal);
 		u32 alloc = sizeof(SceNpMatching2BinAttr) * room_info->roomSearchableBinAttrExternalNum;
 		room_info->roomSearchableBinAttrExternal = PSPPointer<SceNpMatching2BinAttr>::Create(edata.Alloc(alloc));
 		BinAttrs_to_SceNpMatching2BinAttrs(edata, room->roomSearchableBinAttrExternal(), room_info->roomSearchableBinAttrExternal);
@@ -316,14 +316,14 @@ void RPCNBetaHelpers::RoomDataExternal_to_SceNpMatching2RoomDataExternal(BlockAl
 	if (room->roomBinAttrExternal() && room->roomBinAttrExternal()->size() != 0)
 	{
 		room_info->roomBinAttrExternalNum = room->roomBinAttrExternal()->size();
-		//auto* ptr_bin_attr = edata.allocate<SceNpMatching2BinAttr>(sizeof(SceNpMatching2BinAttr) * room_info->roomBinAttrExternalNum, room_info->roomBinAttrExternal);
+		//auto ptr_bin_attr = edata.allocate<SceNpMatching2BinAttr>(sizeof(SceNpMatching2BinAttr) * room_info->roomBinAttrExternalNum, room_info->roomBinAttrExternal);
 		u32 alloc = sizeof(SceNpMatching2BinAttr) * room_info->roomBinAttrExternalNum;
 		room_info->roomBinAttrExternal = PSPPointer<SceNpMatching2BinAttr>::Create(edata.Alloc(alloc));
 		BinAttrs_to_SceNpMatching2BinAttrs(edata, room->roomBinAttrExternal(), room_info->roomBinAttrExternal);
 	}
 }
 
-void RPCNBetaHelpers::SearchRoomResponse_to_SceNpMatching2SearchRoomResponse(BlockAllocator& edata, const SearchRoomResponse* resp, PSPPointer<SceNpMatching2SearchRoomResponse> search_resp)
+void RPCNBetaHelpers::SearchRoomResponse_to_SceNpMatching2SearchRoomResponse(BlockAllocator& edata, np2::SearchRoomResponse resp, PSPPointer<SceNpMatching2SearchRoomResponse> search_resp)
 {
 	NOTICE_LOG(Log::sceNet, "SearchRoomResponse_to_SceNpMatching2SearchRoomResponse()");
 	search_resp->range.size = resp->rooms() ? resp->rooms()->size() : 0;
@@ -337,9 +337,9 @@ void RPCNBetaHelpers::SearchRoomResponse_to_SceNpMatching2SearchRoomResponse(Blo
 	u32 alloc = sizeof(SceNpMatching2RoomDataExternal) * search_resp->range.size;
 	search_resp->roomDataExternal = PSPPointer<SceNpMatching2RoomDataExternal>::Create(edata.Alloc(alloc));
 
-	for (flatbuffers::uoffset_t i = 0; i < search_resp->range.size; i++)
+	for (u32 i = 0; i < search_resp->range.size; i++)
 	{
-		auto* fb_room = resp->rooms()->Get(i);
+		auto fb_room = resp->rooms()->Get(i);
 		auto cur_room = search_resp->roomDataExternal + i;
 		//cur_room = edata.allocate<SceNpMatching2RoomDataExternal>(sizeof(SceNpMatching2RoomDataExternal), (i > 0) ? prev_room->next : search_resp->roomDataExternal);
 
@@ -351,15 +351,15 @@ void RPCNBetaHelpers::SearchRoomResponse_to_SceNpMatching2SearchRoomResponse(Blo
 	}
 }
 
-void RPCNBetaHelpers::GetRoomDataExternalListResponse_to_SceNpMatching2GetRoomDataExternalListResponse(BlockAllocator& edata, const GetRoomDataExternalListResponse* resp, PSPPointer<SceNpMatching2GetRoomDataExternalListResponse> get_resp, bool include_onlinename, bool include_avatarurl)
+void RPCNBetaHelpers::GetRoomDataExternalListResponse_to_SceNpMatching2GetRoomDataExternalListResponse(BlockAllocator& edata, np2::GetRoomDataExternalListResponse resp, PSPPointer<SceNpMatching2GetRoomDataExternalListResponse> get_resp, bool include_onlinename, bool include_avatarurl)
 {
 	NOTICE_LOG(Log::sceNet, "GetRoomDataExternalListResponse_to_SceNpMatching2GetRoomDataExternalListResponse()");
 	get_resp->roomDataExternalNum = resp->rooms() ? resp->rooms()->size() : 0;
 
 	PSPPointer<SceNpMatching2RoomDataExternal> prev_room; prev_room.ptr = 0;
-	for (flatbuffers::uoffset_t i = 0; i < get_resp->roomDataExternalNum; i++)
+	for (u32 i = 0; i < get_resp->roomDataExternalNum; i++)
 	{
-		auto* fb_room = resp->rooms()->Get(i);
+		auto fb_room = resp->rooms()->Get(i);
 
 		//cur_room = edata.allocate<SceNpMatching2RoomDataExternal>(sizeof(SceNpMatching2RoomDataExternal), (i > 0) ? prev_room->next : get_resp->roomDataExternal);
 		u32 alloc = sizeof(SceNpMatching2RoomDataExternal);
@@ -374,7 +374,7 @@ void RPCNBetaHelpers::GetRoomDataExternalListResponse_to_SceNpMatching2GetRoomDa
 	}
 }
 
-u16 RPCNBetaHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(BlockAllocator& edata, const RoomDataInternal* resp, PSPPointer<SceNpMatching2RoomDataInternal> room_info, const SceNpId* npid, bool include_onlinename, bool include_avatarurl)
+u16 RPCNBetaHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(BlockAllocator& edata, np2::RoomDataInternal resp, PSPPointer<SceNpMatching2RoomDataInternal> room_info, const SceNpId* npid, bool include_onlinename, bool include_avatarurl)
 {
 	NOTICE_LOG(Log::sceNet, "RoomDataInternal_to_SceNpMatching2RoomDataInternal(server: %d, world: %d, lobby: %d, room: %d)", resp->serverId(), resp->worldId(), resp->lobbyId(), resp->roomId());
 	u16 member_id = 0;
@@ -389,7 +389,7 @@ u16 RPCNBetaHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(BlockAll
 	if (resp->roomGroup() && resp->roomGroup()->size() != 0)
 	{
 		room_info->roomGroupNum = resp->roomGroup()->size();
-		//auto* ptr_groups = edata.allocate<SceNpMatching2RoomGroup>(sizeof(SceNpMatching2RoomGroup) * room_info->roomGroupNum, room_info->roomGroup);
+		//auto ptr_groups = edata.allocate<SceNpMatching2RoomGroup>(sizeof(SceNpMatching2RoomGroup) * room_info->roomGroupNum, room_info->roomGroup);
 		u32 alloc = sizeof(SceNpMatching2RoomGroup) * room_info->roomGroupNum;
 		room_info->roomGroup = PSPPointer<SceNpMatching2RoomGroup>::Create(edata.Alloc(alloc));
 		RoomGroups_to_SceNpMatching2RoomGroups(resp->roomGroup(), room_info->roomGroup);
@@ -401,7 +401,7 @@ u16 RPCNBetaHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(BlockAll
 	u32 alloc = sizeof(SceNpMatching2RoomMemberDataInternal) * room_info->memberList.membersNum;
 	room_info->memberList.members = PSPPointer<SceNpMatching2RoomMemberDataInternal>::Create(edata.Alloc(alloc));
 
-	for (flatbuffers::uoffset_t i = 0; i < resp->memberList()->size(); i++)
+	for (u32 i = 0; i < resp->memberList()->size(); i++)
 	{
 		auto fb_member												= resp->memberList()->Get(i);
 		auto sce_member												= room_info->memberList.members + i;
@@ -452,7 +452,7 @@ u16 RPCNBetaHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(BlockAll
 	if (resp->roomBinAttrInternal() && resp->roomBinAttrInternal()->size() != 0)
 	{
 		room_info->roomBinAttrInternalNum = resp->roomBinAttrInternal()->size();
-		//auto* ptr_bin_attr = edata.allocate<SceNpMatching2RoomBinAttrInternal>(sizeof(SceNpMatching2RoomBinAttrInternal) * room_info->roomBinAttrInternalNum, room_info->roomBinAttrInternal);
+		//auto ptr_bin_attr = edata.allocate<SceNpMatching2RoomBinAttrInternal>(sizeof(SceNpMatching2RoomBinAttrInternal) * room_info->roomBinAttrInternalNum, room_info->roomBinAttrInternal);
 
 		u32 alloc = sizeof(SceNpMatching2RoomBinAttrInternal) * room_info->roomBinAttrInternalNum;
 		SceNpMatching2RoomBinAttrInternal* ptr_bin_attr = room_info->roomBinAttrInternal = PSPPointer<SceNpMatching2RoomBinAttrInternal>::Create(edata.Alloc(alloc));
@@ -465,11 +465,11 @@ u16 RPCNBetaHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(BlockAll
 
 			ptr_bin_attr[b_index].data.id = fb_bin_attr->data()->id();
 			const u32 size = ptr_bin_attr[b_index].data.size = fb_bin_attr->data()->data()->size();
-			//auto* ptr_bin_attr_data = edata.allocate<u8>(ptr_bin_attr[b_index].data.size, ptr_bin_attr[b_index].data.ptr);
+			//auto ptr_bin_attr_data = edata.allocate<u8>(ptr_bin_attr[b_index].data.size, ptr_bin_attr[b_index].data.ptr);
 			if (size > 0) {
 				u32 _alloc = size;
 				u8* ptr_bin_attr_data = ptr_bin_attr[b_index].data.ptr = PSPPointer<u8>::Create(edata.Alloc(_alloc));
-				for (flatbuffers::uoffset_t tmp_index = 0; tmp_index < size; tmp_index++)
+				for (u32 tmp_index = 0; tmp_index < size; tmp_index++)
 				{
 					ptr_bin_attr_data[tmp_index] = fb_bin_attr->data()->data()->Get(tmp_index);
 				}
@@ -480,7 +480,7 @@ u16 RPCNBetaHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(BlockAll
 	return member_id;
 }
 
-void RPCNBetaHelpers::RoomMemberDataInternal_to_SceNpMatching2RoomMemberDataInternal(BlockAllocator& edata, const RoomMemberDataInternal* member_data, const PSPPointer<SceNpMatching2RoomDataInternal> room_info, PSPPointer<SceNpMatching2RoomMemberDataInternal> sce_member_data, bool include_onlinename, bool include_avatarurl)
+void RPCNBetaHelpers::RoomMemberDataInternal_to_SceNpMatching2RoomMemberDataInternal(BlockAllocator& edata, np2::RoomMemberDataInternal member_data, const PSPPointer<SceNpMatching2RoomDataInternal> room_info, PSPPointer<SceNpMatching2RoomMemberDataInternal> sce_member_data, bool include_onlinename, bool include_avatarurl)
 {
 	NOTICE_LOG(Log::sceNet, "RoomMemberDataInternal_to_SceNpMatching2RoomMemberDataInternal(joinDate: %d, memberId: %d, teamId: %d)", member_data->joinDate(), member_data->memberId(), member_data->teamId());
 	UserInfo_to_SceNpUserInfo2(edata, member_data->userInfo(), sce_member_data, include_onlinename, include_avatarurl);
@@ -488,7 +488,7 @@ void RPCNBetaHelpers::RoomMemberDataInternal_to_SceNpMatching2RoomMemberDataInte
 	sce_member_data->memberId = member_data->memberId();
 	sce_member_data->teamId = member_data->teamId();
 
-	if (const auto* fb_roomgroup = member_data->roomGroup())
+	if (const auto fb_roomgroup = member_data->roomGroup())
 	{
 		if (room_info.IsValid())
 		{
@@ -500,7 +500,7 @@ void RPCNBetaHelpers::RoomMemberDataInternal_to_SceNpMatching2RoomMemberDataInte
 		{
 			INFO_LOG(Log::sceNet, " - Invalid Room, Creating");
 			// Otherwise we allocate for it
-			//auto* ptr_group = edata.allocate<SceNpMatching2RoomGroup>(sizeof(SceNpMatching2RoomGroup), sce_member_data->roomGroup);
+			//auto ptr_group = edata.allocate<SceNpMatching2RoomGroup>(sizeof(SceNpMatching2RoomGroup), sce_member_data->roomGroup);
 			u32 alloc = sizeof(SceNpMatching2RoomGroup);
 			sce_member_data->roomGroup = PSPPointer<SceNpMatching2RoomGroup>::Create(edata.Alloc(alloc));
 			RoomGroup_to_SceNpMatching2RoomGroup(fb_roomgroup, sce_member_data->roomGroup);
@@ -513,7 +513,7 @@ void RPCNBetaHelpers::RoomMemberDataInternal_to_SceNpMatching2RoomMemberDataInte
 	if (member_data->roomMemberBinAttrInternal() && member_data->roomMemberBinAttrInternal()->size() != 0)
 	{
 		sce_member_data->roomMemberBinAttrInternalNum = member_data->roomMemberBinAttrInternal()->size();
-		//auto* sce_binattrs = edata.allocate<SceNpMatching2RoomMemberBinAttrInternal>(sizeof(SceNpMatching2RoomMemberBinAttrInternal) * sce_member_data->roomMemberBinAttrInternalNum, sce_member_data->roomMemberBinAttrInternal);
+		//auto sce_binattrs = edata.allocate<SceNpMatching2RoomMemberBinAttrInternal>(sizeof(SceNpMatching2RoomMemberBinAttrInternal) * sce_member_data->roomMemberBinAttrInternalNum, sce_member_data->roomMemberBinAttrInternal);
 		u32 alloc = sizeof(SceNpMatching2RoomMemberBinAttrInternal) * sce_member_data->roomMemberBinAttrInternalNum;
 		sce_member_data->roomMemberBinAttrInternal = PSPPointer<SceNpMatching2RoomMemberBinAttrInternal>::Create(edata.Alloc(alloc));
 		for (u32 b_index = 0; b_index < sce_member_data->roomMemberBinAttrInternalNum; b_index++)
@@ -524,11 +524,11 @@ void RPCNBetaHelpers::RoomMemberDataInternal_to_SceNpMatching2RoomMemberDataInte
 
 			binAttr->data.id = fb_battr->data()->id();
 			binAttr->data.size = fb_battr->data()->data()->size();
-			//auto* sce_binattr_data = edata.allocate<u8>(sce_binattrs[b_index].data.size, sce_binattrs[b_index].data.ptr);
+			//auto sce_binattr_data = edata.allocate<u8>(sce_binattrs[b_index].data.size, sce_binattrs[b_index].data.ptr);
 			if (binAttr->data.size > 0) {
 				u32 alloc = binAttr->data.size;
 				binAttr->data.ptr = PSPPointer<u8>::Create(edata.Alloc(alloc));
-				for (flatbuffers::uoffset_t tmp_index = 0; tmp_index < binAttr->data.size; tmp_index++)
+				for (u32 tmp_index = 0; tmp_index < binAttr->data.size; tmp_index++)
 				{
 					binAttr->data.ptr[tmp_index] = fb_battr->data()->data()->Get(tmp_index);
 				}
@@ -539,14 +539,14 @@ void RPCNBetaHelpers::RoomMemberDataInternal_to_SceNpMatching2RoomMemberDataInte
 	INFO_LOG(Log::sceNet, " - roomMemberBinAttrInternal has %d entries", sce_member_data->roomMemberBinAttrInternalNum);
 }
 
-void RPCNBetaHelpers::RoomMemberUpdateInfo_to_SceNpMatching2RoomMemberUpdateInfo(BlockAllocator& edata, const RoomMemberUpdateInfo* update_info, SceNpMatching2RoomMemberUpdateInfo* sce_update_info, bool include_onlinename, bool include_avatarurl)
+void RPCNBetaHelpers::RoomMemberUpdateInfo_to_SceNpMatching2RoomMemberUpdateInfo(BlockAllocator& edata, np2::RoomMemberUpdateInfo update_info, SceNpMatching2RoomMemberUpdateInfo* sce_update_info, bool include_onlinename, bool include_avatarurl)
 {
 	NOTICE_LOG(Log::sceNet, "RoomMemberUpdateInfo_to_SceNpMatching2RoomMemberUpdateInfo()");
 	sce_update_info->eventCause = 0;
 	if (update_info->optData())
 	{
 		sce_update_info->optData.length = update_info->optData()->data()->size();
-		for (flatbuffers::uoffset_t i = 0; i < 16; i++)
+		for (u32 i = 0; i < 16; i++)
 		{
 			sce_update_info->optData.data[i] = update_info->optData()->data()->Get(i);
 		}
@@ -555,7 +555,7 @@ void RPCNBetaHelpers::RoomMemberUpdateInfo_to_SceNpMatching2RoomMemberUpdateInfo
 	if (update_info->roomMemberDataInternal())
 	{
 		auto fb_member = update_info->roomMemberDataInternal();
-		//auto* ptr_roomemberinternal = edata.allocate<SceNpMatching2RoomMemberDataInternal>(sizeof(SceNpMatching2RoomMemberDataInternal), sce_update_info->roomMemberDataInternal);
+		//auto ptr_roomemberinternal = edata.allocate<SceNpMatching2RoomMemberDataInternal>(sizeof(SceNpMatching2RoomMemberDataInternal), sce_update_info->roomMemberDataInternal);
 		u32 alloc = sizeof(SceNpMatching2RoomMemberDataInternal);
 		auto ptr_roomemberinternal = PSPPointer<SceNpMatching2RoomMemberDataInternal>::Create(edata.Alloc(alloc));
 		sce_update_info->roomMemberDataInternal = ptr_roomemberinternal;
@@ -565,7 +565,7 @@ void RPCNBetaHelpers::RoomMemberUpdateInfo_to_SceNpMatching2RoomMemberUpdateInfo
 	}
 }
 
-void RPCNBetaHelpers::RoomUpdateInfo_to_SceNpMatching2RoomUpdateInfo(const RoomUpdateInfo* update_info, SceNpMatching2RoomUpdateInfo* sce_update_info)
+void RPCNBetaHelpers::RoomUpdateInfo_to_SceNpMatching2RoomUpdateInfo(np2::RoomUpdateInfo update_info, SceNpMatching2RoomUpdateInfo* sce_update_info)
 {
 	NOTICE_LOG(Log::sceNet, "RoomUpdateInfo_to_SceNpMatching2RoomUpdateInfo()");
 	sce_update_info->errorCode = 0;
@@ -573,17 +573,17 @@ void RPCNBetaHelpers::RoomUpdateInfo_to_SceNpMatching2RoomUpdateInfo(const RoomU
 	if (update_info->optData())
 	{
 		sce_update_info->optData.length = update_info->optData()->data()->size();
-		for (flatbuffers::uoffset_t i = 0; i < 16; i++)
+		for (u32 i = 0; i < 16; i++)
 		{
 			sce_update_info->optData.data[i] = update_info->optData()->data()->Get(i);
 		}
 	}
 }
 
-void RPCNBetaHelpers::RoomDataInternalUpdateInfo_to_SceNpMatching2RoomDataInternalUpdateInfo(BlockAllocator& edata, const RoomDataInternalUpdateInfo* update_info, SceNpMatching2RoomDataInternalUpdateInfo* sce_update_info, const SceNpId* npid, bool include_onlinename, bool include_avatarurl)
+void RPCNBetaHelpers::RoomDataInternalUpdateInfo_to_SceNpMatching2RoomDataInternalUpdateInfo(BlockAllocator& edata, np2::RoomDataInternalUpdateInfo update_info, SceNpMatching2RoomDataInternalUpdateInfo* sce_update_info, const SceNpId* npid, bool include_onlinename, bool include_avatarurl)
 {
 	NOTICE_LOG(Log::sceNet, "RoomDataInternalUpdateInfo_to_SceNpMatching2RoomDataInternalUpdateInfo()");
-	//auto* sce_room_data = edata.allocate<SceNpMatching2RoomDataInternal>(sizeof(SceNpMatching2RoomDataInternal), sce_update_info->newRoomDataInternal);
+	//auto sce_room_data = edata.allocate<SceNpMatching2RoomDataInternal>(sizeof(SceNpMatching2RoomDataInternal), sce_update_info->newRoomDataInternal);
 	u32 alloc = sizeof(SceNpMatching2RoomDataInternal);
 	auto sce_room_data = PSPPointer<SceNpMatching2RoomDataInternal>::Create(edata.Alloc(alloc));
 	sce_update_info->newRoomDataInternal = sce_room_data;
@@ -593,7 +593,7 @@ void RPCNBetaHelpers::RoomDataInternalUpdateInfo_to_SceNpMatching2RoomDataIntern
 	{
 		/*sce_update_info->newFlagAttr = sce_update_info->newRoomDataInternal.ptr(&SceNpMatching2RoomDataInternal::flagAttr);
 		edata.add_relocation<u32>(sce_update_info->newFlagAttr);
-		auto* ptr_sce_prevflag = edata.allocate<SceNpMatching2FlagAttr>(sizeof(SceNpMatching2FlagAttr), sce_update_info->prevFlagAttr);
+		auto ptr_sce_prevflag = edata.allocate<SceNpMatching2FlagAttr>(sizeof(SceNpMatching2FlagAttr), sce_update_info->prevFlagAttr);
 		*ptr_sce_prevflag = update_info->prevFlagAttr();*/
 
 		//sce_update_info->newFlagAttr.ptr = sce_update_info->newRoomDataInternal.ptr(&SceNpMatching2RoomDataInternal::flagAttr);
@@ -609,7 +609,7 @@ void RPCNBetaHelpers::RoomDataInternalUpdateInfo_to_SceNpMatching2RoomDataIntern
 		//sce_update_info->newRoomPasswordSlotMask = sce_update_info->newRoomDataInternal.ptr(&SceNpMatching2RoomDataInternal::passwordSlotMask);
 		sce_update_info->newRoomPasswordSlotMask.ptr = sce_update_info->newRoomDataInternal.ptr + offsetof(SceNpMatching2RoomDataInternal, passwordSlotMask);
 		//edata.add_relocation<u64>(sce_update_info->newRoomPasswordSlotMask);
-		//auto* ptr_sce_prevpass = edata.allocate<SceNpMatching2RoomPasswordSlotMask>(sizeof(SceNpMatching2RoomPasswordSlotMask), sce_update_info->prevRoomPasswordSlotMask);
+		//auto ptr_sce_prevpass = edata.allocate<SceNpMatching2RoomPasswordSlotMask>(sizeof(SceNpMatching2RoomPasswordSlotMask), sce_update_info->prevRoomPasswordSlotMask);
 		u32 alloc = sizeof(SceNpMatching2RoomPasswordSlotMask);
 		auto ptr_sce_prevpass = PSPPointer<SceNpMatching2RoomPasswordSlotMask>::Create(edata.Alloc(alloc));
 		sce_update_info->prevRoomPasswordSlotMask = ptr_sce_prevpass;
@@ -653,10 +653,10 @@ void RPCNBetaHelpers::RoomDataInternalUpdateInfo_to_SceNpMatching2RoomDataIntern
 	}
 }
 
-void RPCNBetaHelpers::RoomMemberDataInternalUpdateInfo_to_SceNpMatching2RoomMemberDataInternalUpdateInfo(BlockAllocator& edata, const RoomMemberDataInternalUpdateInfo* update_info, SceNpMatching2RoomMemberDataInternalUpdateInfo* sce_update_info, bool include_onlinename, bool include_avatarurl)
+void RPCNBetaHelpers::RoomMemberDataInternalUpdateInfo_to_SceNpMatching2RoomMemberDataInternalUpdateInfo(BlockAllocator& edata, np2::RoomMemberDataInternalUpdateInfo update_info, SceNpMatching2RoomMemberDataInternalUpdateInfo* sce_update_info, bool include_onlinename, bool include_avatarurl)
 {
 	NOTICE_LOG(Log::sceNet, "RoomMemberDataInternalUpdateInfo_to_SceNpMatching2RoomMemberDataInternalUpdateInfo()");
-	//auto* sce_room_member_data = edata.allocate<SceNpMatching2RoomMemberDataInternal>(sizeof(SceNpMatching2RoomMemberDataInternal), sce_update_info->newRoomMemberDataInternal);
+	//auto sce_room_member_data = edata.allocate<SceNpMatching2RoomMemberDataInternal>(sizeof(SceNpMatching2RoomMemberDataInternal), sce_update_info->newRoomMemberDataInternal);
 	u32 alloc = sizeof(SceNpMatching2RoomMemberDataInternal);
 	auto sce_room_member_data = PSPPointer<SceNpMatching2RoomMemberDataInternal>::Create(edata.Alloc(alloc));
 	sce_update_info->newRoomMemberDataInternal = sce_room_member_data;
@@ -667,7 +667,7 @@ void RPCNBetaHelpers::RoomMemberDataInternalUpdateInfo_to_SceNpMatching2RoomMemb
 		sce_update_info->newFlagAttr = sce_update_info->newRoomMemberDataInternal.ptr + offsetof(SceNpMatching2RoomMemberDataInternal, flagAttr);
 		//sce_update_info->newFlagAttr = sce_update_info->newRoomMemberDataInternal->flagAttr;
 		//edata.add_relocation<u32>(sce_update_info->newFlagAttr);
-		//auto* ptr_sce_prevflag = edata.allocate<SceNpMatching2FlagAttr>(sizeof(SceNpMatching2FlagAttr), sce_update_info->prevFlagAttr);
+		//auto ptr_sce_prevflag = edata.allocate<SceNpMatching2FlagAttr>(sizeof(SceNpMatching2FlagAttr), sce_update_info->prevFlagAttr);
 		u32 alloc = sizeof(SceNpMatching2FlagAttr);
 		auto ptr_sce_prevflag = PSPPointer<SceNpMatching2FlagAttr>::Create(edata.Alloc(alloc));
 		sce_update_info->prevFlagAttr = ptr_sce_prevflag;
@@ -709,7 +709,7 @@ void RPCNBetaHelpers::RoomMemberDataInternalUpdateInfo_to_SceNpMatching2RoomMemb
 	}
 }
 
-void RPCNBetaHelpers::GetPingInfoResponse_to_SceNpMatching2SignalingGetPingInfoResponse(const GetPingInfoResponse* resp, SceNpMatching2SignalingGetPingInfoResponse* sce_resp)
+void RPCNBetaHelpers::GetPingInfoResponse_to_SceNpMatching2SignalingGetPingInfoResponse(np2::GetPingInfoResponse resp, SceNpMatching2SignalingGetPingInfoResponse* sce_resp)
 {
 	NOTICE_LOG(Log::sceNet, "GetPingInfoResponse_to_SceNpMatching2SignalingGetPingInfoResponse()");
 	sce_resp->serverId = resp->serverId();
@@ -718,7 +718,7 @@ void RPCNBetaHelpers::GetPingInfoResponse_to_SceNpMatching2SignalingGetPingInfoR
 	sce_resp->rtt = resp->rtt();
 }
 
-void RPCNBetaHelpers::RoomMessageInfo_to_SceNpMatching2RoomMessageInfo(BlockAllocator& edata, const RoomMessageInfo* mi, SceNpMatching2RoomMessageInfo* sce_mi, bool include_onlinename, bool include_avatarurl)
+void RPCNBetaHelpers::RoomMessageInfo_to_SceNpMatching2RoomMessageInfo(BlockAllocator& edata, np2::RoomMessageInfo mi, SceNpMatching2RoomMessageInfo* sce_mi, bool include_onlinename, bool include_avatarurl)
 {
 	NOTICE_LOG(Log::sceNet, "RoomMessageInfo_to_SceNpMatching2RoomMessageInfo()");
 	sce_mi->filtered = mi->filtered();
@@ -756,7 +756,7 @@ void RPCNBetaHelpers::RoomMessageInfo_to_SceNpMatching2RoomMessageInfo(BlockAllo
 
 	if (auto src_member = mi->srcMember())
 	{
-		//auto* ptr_sce_userinfo = edata.allocate<SceNpUserInfo2>(sizeof(SceNpUserInfo2), sce_mi->srcMember);
+		//auto ptr_sce_userinfo = edata.allocate<SceNpUserInfo2>(sizeof(SceNpUserInfo2), sce_mi->srcMember);
 		u32 alloc = sizeof(SceNpUserInfo2);
 		auto ptr_sce_userinfo = PSPPointer<SceNpUserInfo2>::Create(edata.Alloc(alloc));
 		sce_mi->srcMember = ptr_sce_userinfo;
@@ -770,7 +770,7 @@ void RPCNBetaHelpers::RoomMessageInfo_to_SceNpMatching2RoomMessageInfo(BlockAllo
 		NOTICE_HEXLOG(Log::sceNet, " - Message:", msg->Data(), msg->size(), msg->size());
 		sce_mi->msgLen = msg->size();
 		if (sce_mi->msgLen > 0) {
-			//auto* ptr_msg_data = static_cast<u8*>(edata.allocate<void>(msg->size(), sce_mi->msg));
+			//auto ptr_msg_data = static_cast<u8*>(edata.allocate<void>(msg->size(), sce_mi->msg));
 			u32 alloc = msg->size();
 			sce_mi->msg = PSPPointer<u8>::Create(edata.Alloc(alloc));
 			for (u32 i = 0; i < msg->size(); i++)
@@ -783,24 +783,24 @@ void RPCNBetaHelpers::RoomMessageInfo_to_SceNpMatching2RoomMessageInfo(BlockAllo
 
 //void MatchingRoomStatus_to_SceNpMatchingRoomStatus(BlockAllocator& edata, const MatchingRoomStatus* resp, SceNpMatchingRoomStatus* room_status)
 //{
-//	const auto* vec_id = resp->id();
+//	const auto vec_id = resp->id();
 //	ensure(vec_id && vec_id->size() == 28, "Invalid room id in MatchingRoomStatus");
 
-//	for (flatbuffers::uoffset_t i = 0; i < 28; i++)
+//	for (u32 i = 0; i < 28; i++)
 //	{
 //		room_status->id.opt[i] = vec_id->Get(i);
 //	}
 
 //	// In some events the member list can be empty
-//	if (const auto* members = resp->members(); members && members->size())
+//	if (const auto members = resp->members(); members && members->size())
 //	{
 //		room_status->num = members->size();
 //		SceNpMatchingRoomMember* prev_member{};
 
-//		for (flatbuffers::uoffset_t i = 0; i < members->size(); i++)
+//		for (u32 i = 0; i < members->size(); i++)
 //		{
-//			auto* cur_member = edata.allocate<SceNpMatchingRoomMember>(sizeof(SceNpMatchingRoomMember), (i > 0) ? prev_member->next : room_status->members);
-//			const auto* member = members->Get(i);
+//			auto cur_member = edata.allocate<SceNpMatchingRoomMember>(sizeof(SceNpMatchingRoomMember), (i > 0) ? prev_member->next : room_status->members);
+//			const auto member = members->Get(i);
 //			ensure(member && member->info(), "Invalid member in MatchingRoomStatus list");
 
 //			cur_member->owner = member->owner() ? 1 : 0;
@@ -810,18 +810,18 @@ void RPCNBetaHelpers::RoomMessageInfo_to_SceNpMatching2RoomMessageInfo(BlockAllo
 //		}
 //	}
 
-//	if (const auto* kick_npid = resp->kick_actor(); kick_npid)
+//	if (const auto kick_npid = resp->kick_actor(); kick_npid)
 //	{
-//		auto* npid = edata.allocate<SceNpId>(sizeof(SceNpId), room_status->kick_actor);
+//		auto npid = edata.allocate<SceNpId>(sizeof(SceNpId), room_status->kick_actor);
 //		std::memcpy(npid->handle.data, kick_npid->c_str(), std::min<std::size_t>(16, kick_npid->size()));
 //	}
 
-//	if (const auto* opt = resp->opt(); opt && opt->size())
+//	if (const auto opt = resp->opt(); opt && opt->size())
 //	{
 //		room_status->opt_len = opt->size();
 //		u8* opt_data = static_cast<u8*>(edata.allocate<void>(opt->size(), room_status->opt));
 
-//		for (flatbuffers::uoffset_t i = 0; i < opt->size(); i++)
+//		for (u32 i = 0; i < opt->size(); i++)
 //		{
 //			opt_data[i] = opt->Get(i);
 //		}
@@ -835,15 +835,15 @@ void RPCNBetaHelpers::RoomMessageInfo_to_SceNpMatching2RoomMessageInfo(BlockAllo
 //	MatchingRoomStatus_to_SceNpMatchingRoomStatus(edata, resp, &room_info->room_status);
 //}
 
-//void MatchingAttr_to_SceNpMatchingAttr(BlockAllocator& edata, const flatbuffers::Vector<flatbuffers::Offset<MatchingAttr>>* attr_list, vm::bptr<SceNpMatchingAttr>& first_attr)
+//void MatchingAttr_to_SceNpMatchingAttr(BlockAllocator& edata, np2::List<np2::MatchingAttr, np2_structs_MatchingAttr> attr_list, vm::bptr<SceNpMatchingAttr>& first_attr)
 //{
 //	if (attr_list)
 //	{
 //		SceNpMatchingAttr* cur_attr = nullptr;
 
-//		for (flatbuffers::uoffset_t i_attr = 0; i_attr < attr_list->size(); i_attr++)
+//		for (u32 i_attr = 0; i_attr < attr_list->size(); i_attr++)
 //		{
-//			const auto* attr = attr_list->Get(i_attr);
+//			const auto attr = attr_list->Get(i_attr);
 //			cur_attr = edata.allocate<SceNpMatchingAttr>(sizeof(SceNpMatchingAttr), cur_attr ? cur_attr->next : first_attr);
 
 //			ensure(attr);
@@ -886,9 +886,9 @@ void RPCNBetaHelpers::RoomMessageInfo_to_SceNpMatching2RoomMessageInfo(BlockAllo
 
 //		SceNpMatchingRoom* cur_room = nullptr;
 
-//		for (flatbuffers::uoffset_t i = 0; i < rooms->size(); i++)
+//		for (u32 i = 0; i < rooms->size(); i++)
 //		{
-//			const auto* room = rooms->Get(i);
+//			const auto room = rooms->Get(i);
 //			cur_room = edata.allocate<SceNpMatchingRoom>(sizeof(SceNpMatchingRoom), cur_room ? cur_room->next : room_list->head);
 //			MatchingRoom_to_SceNpMatchingRoom(edata, room, cur_room);
 //		}
