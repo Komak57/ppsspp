@@ -480,10 +480,18 @@
     <ClCompile Include="..\..\Core\Net\NPAgents\RPCNBeta.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgents\RPCNBetaHelpers.cpp" />
     <ClCompile Include="..\..\Core\Net\NpMatching2Cache.cpp" />
-    <ClCompile Include="..\..\Core\Net\NPAgents\np2_structs.pb.c" />
-    <ClCompile Include="..\..\ext\nanopb\pb_common.c" />
-    <ClCompile Include="..\..\ext\nanopb\pb_encode.c" />
-    <ClCompile Include="..\..\ext\nanopb\pb_decode.c" />
+    <ClCompile Include="..\..\Core\Net\NPAgents\np2_structs.pb.c">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\..\ext\nanopb\pb_common.c">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\..\ext\nanopb\pb_encode.c">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\..\ext\nanopb\pb_decode.c">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="..\..\Core\Net\NPAgents\RPCNHelpers.cpp" />
     <ClCompile Include="..\..\ext\mbedtls\library\aes.c">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
