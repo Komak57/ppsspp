@@ -107,6 +107,7 @@ namespace np2 {
 	struct SearchRoomRequest;
 	struct SearchRoomResponse;
 	struct CreateJoinRoomRequest;
+	struct CreateRoomResponse;
 	struct JoinRoomRequest;
 	struct JoinRoomResponse;
 	struct LeaveRoomRequest;
@@ -172,6 +173,7 @@ namespace np2 {
 	struct QuickMatchGUIRequest;
 	struct SearchJoinRoomGUIRequest;
 	struct MatchingSearchJoinRoomInfo;
+	struct RoomMemberDataExternal;
 
 	struct SignalingAddr {
 		const np2_structs_SignalingAddr* m;
@@ -465,6 +467,17 @@ namespace np2 {
 		inline OptParam sigOptParam() const;
 	};
 
+	struct CreateRoomResponse {
+		const np2_structs_CreateRoomResponse* m;
+		bool present;
+		CreateRoomResponse(const np2_structs_CreateRoomResponse* p = nullptr) : m(p ? p : &Empty()), present(p != nullptr) {}
+		static const np2_structs_CreateRoomResponse& Empty() { static const np2_structs_CreateRoomResponse empty{}; return empty; }
+		explicit operator bool() const { return present; }
+		const CreateRoomResponse* operator->() const { return this; }
+		inline RoomDataInternal internal() const;
+		inline OptParam opt_param() const;
+	};
+
 	struct JoinRoomRequest {
 		const np2_structs_JoinRoomRequest* m;
 		bool present;
@@ -489,6 +502,7 @@ namespace np2 {
 		const JoinRoomResponse* operator->() const { return this; }
 		inline RoomDataInternal room_data() const;
 		inline List<Matching2SignalingInfo, np2_structs_Matching2SignalingInfo> signaling_data() const;
+		inline OptParam opt_param() const;
 	};
 
 	struct LeaveRoomRequest {
@@ -1273,6 +1287,18 @@ namespace np2 {
 		inline List<MatchingAttr, np2_structs_MatchingAttr> attr() const;
 	};
 
+	struct RoomMemberDataExternal {
+		const np2_structs_RoomMemberDataExternal* m;
+		bool present;
+		RoomMemberDataExternal(const np2_structs_RoomMemberDataExternal* p = nullptr) : m(p ? p : &Empty()), present(p != nullptr) {}
+		static const np2_structs_RoomMemberDataExternal& Empty() { static const np2_structs_RoomMemberDataExternal empty{}; return empty; }
+		explicit operator bool() const { return present; }
+		const RoomMemberDataExternal* operator->() const { return this; }
+		inline UserInfo userInfo() const;
+		uint64_t joinDate() const { return m->joinDate; }
+		uint32_t role() const { return m->has_role ? m->role.value : 0; }
+	};
+
 	inline SignalingAddr MatchingSignalingInfo::addr() const { return { m->has_addr ? &m->addr : nullptr }; }
 	inline SignalingAddr Matching2SignalingInfo::addr() const { return { m->has_addr ? &m->addr : nullptr }; }
 	inline BinAttr RoomMemberBinAttrInternal::data() const { return { m->has_data ? &m->data : nullptr }; }
@@ -1300,10 +1326,13 @@ namespace np2 {
 	inline List<GroupConfig, np2_structs_GroupConfig> CreateJoinRoomRequest::groupConfig() const { return { m->groupConfig, m->groupConfig_count }; }
 	inline List<BinAttr, np2_structs_BinAttr> CreateJoinRoomRequest::roomMemberBinAttrInternal() const { return { m->roomMemberBinAttrInternal, m->roomMemberBinAttrInternal_count }; }
 	inline OptParam CreateJoinRoomRequest::sigOptParam() const { return { m->has_sigOptParam ? &m->sigOptParam : nullptr }; }
+	inline RoomDataInternal CreateRoomResponse::internal() const { return { m->has_internal ? &m->internal : nullptr }; }
+	inline OptParam CreateRoomResponse::opt_param() const { return { m->has_opt_param ? &m->opt_param : nullptr }; }
 	inline List<BinAttr, np2_structs_BinAttr> JoinRoomRequest::roomMemberBinAttrInternal() const { return { m->roomMemberBinAttrInternal, m->roomMemberBinAttrInternal_count }; }
 	inline PresenceOptionData JoinRoomRequest::optData() const { return { m->has_optData ? &m->optData : nullptr }; }
 	inline RoomDataInternal JoinRoomResponse::room_data() const { return { m->has_room_data ? &m->room_data : nullptr }; }
 	inline List<Matching2SignalingInfo, np2_structs_Matching2SignalingInfo> JoinRoomResponse::signaling_data() const { return { m->signaling_data, m->signaling_data_count }; }
+	inline OptParam JoinRoomResponse::opt_param() const { return { m->has_opt_param ? &m->opt_param : nullptr }; }
 	inline PresenceOptionData LeaveRoomRequest::optData() const { return { m->has_optData ? &m->optData : nullptr }; }
 	inline List<RoomDataExternal, np2_structs_RoomDataExternal> GetRoomDataExternalListResponse::rooms() const { return { m->rooms, m->rooms_count }; }
 	inline List<IntAttr, np2_structs_IntAttr> SetRoomDataExternalRequest::roomSearchableIntAttrExternal() const { return { m->roomSearchableIntAttrExternal, m->roomSearchableIntAttrExternal_count }; }
@@ -1350,6 +1379,7 @@ namespace np2 {
 	inline List<MatchingAttr, np2_structs_MatchingAttr> SearchJoinRoomGUIRequest::attrs() const { return { m->attrs, m->attrs_count }; }
 	inline MatchingRoomStatus MatchingSearchJoinRoomInfo::room() const { return { m->has_room ? &m->room : nullptr }; }
 	inline List<MatchingAttr, np2_structs_MatchingAttr> MatchingSearchJoinRoomInfo::attr() const { return { m->attr, m->attr_count }; }
+	inline UserInfo RoomMemberDataExternal::userInfo() const { return { m->has_userInfo ? &m->userInfo : nullptr }; }
 
 	// A decoded message and the view of it. The memory decoding allocated goes with it.
 	template <typename View, typename Raw>
@@ -1959,6 +1989,21 @@ namespace np2 {
 		Ref<np2_structs_CreateJoinRoomRequest> Finish() { return { m }; }
 	};
 
+	template <> struct Fields<np2_structs_CreateRoomResponse> { static const pb_msgdesc_t* get() { return np2_structs_CreateRoomResponse_fields; } };
+	inline Ref<np2_structs_CreateRoomResponse> CreateCreateRoomResponse(Builder& b, Ref<np2_structs_RoomDataInternal> internal = 0, Ref<np2_structs_OptParam> opt_param = 0) {
+		np2_structs_CreateRoomResponse* m = b.New<np2_structs_CreateRoomResponse>();
+		if (internal.p) { m->has_internal = true; m->internal = *internal.p; }
+		if (opt_param.p) { m->has_opt_param = true; m->opt_param = *opt_param.p; }
+		return { m };
+	}
+	struct CreateRoomResponseBuilder {
+		np2_structs_CreateRoomResponse* m;
+		explicit CreateRoomResponseBuilder(Builder& b) : m(b.New<np2_structs_CreateRoomResponse>()) {  }
+		void add_internal(Ref<np2_structs_RoomDataInternal> internal) { if (internal.p) { m->has_internal = true; m->internal = *internal.p; } }
+		void add_opt_param(Ref<np2_structs_OptParam> opt_param) { if (opt_param.p) { m->has_opt_param = true; m->opt_param = *opt_param.p; } }
+		Ref<np2_structs_CreateRoomResponse> Finish() { return { m }; }
+	};
+
 	template <> struct Fields<np2_structs_JoinRoomRequest> { static const pb_msgdesc_t* get() { return np2_structs_JoinRoomRequest_fields; } };
 	inline Ref<np2_structs_JoinRoomRequest> CreateJoinRoomRequest(Builder& b, uint64_t roomId = 0, BytesRef roomPassword = 0, BytesRef joinRoomGroupLabel = 0, Vec<np2_structs_BinAttr> roomMemberBinAttrInternal = 0, Ref<np2_structs_PresenceOptionData> optData = 0, uint32_t teamId = 0) {
 		np2_structs_JoinRoomRequest* m = b.New<np2_structs_JoinRoomRequest>();
@@ -1983,10 +2028,11 @@ namespace np2 {
 	};
 
 	template <> struct Fields<np2_structs_JoinRoomResponse> { static const pb_msgdesc_t* get() { return np2_structs_JoinRoomResponse_fields; } };
-	inline Ref<np2_structs_JoinRoomResponse> CreateJoinRoomResponse(Builder& b, Ref<np2_structs_RoomDataInternal> room_data = 0, Vec<np2_structs_Matching2SignalingInfo> signaling_data = 0) {
+	inline Ref<np2_structs_JoinRoomResponse> CreateJoinRoomResponse(Builder& b, Ref<np2_structs_RoomDataInternal> room_data = 0, Vec<np2_structs_Matching2SignalingInfo> signaling_data = 0, Ref<np2_structs_OptParam> opt_param = 0) {
 		np2_structs_JoinRoomResponse* m = b.New<np2_structs_JoinRoomResponse>();
 		if (room_data.p) { m->has_room_data = true; m->room_data = *room_data.p; }
 		m->signaling_data = signaling_data.p; m->signaling_data_count = signaling_data.n;
+		if (opt_param.p) { m->has_opt_param = true; m->opt_param = *opt_param.p; }
 		return { m };
 	}
 	struct JoinRoomResponseBuilder {
@@ -1994,6 +2040,7 @@ namespace np2 {
 		explicit JoinRoomResponseBuilder(Builder& b) : m(b.New<np2_structs_JoinRoomResponse>()) {  }
 		void add_room_data(Ref<np2_structs_RoomDataInternal> room_data) { if (room_data.p) { m->has_room_data = true; m->room_data = *room_data.p; } }
 		void add_signaling_data(Vec<np2_structs_Matching2SignalingInfo> signaling_data) { m->signaling_data = signaling_data.p; m->signaling_data_count = signaling_data.n; }
+		void add_opt_param(Ref<np2_structs_OptParam> opt_param) { if (opt_param.p) { m->has_opt_param = true; m->opt_param = *opt_param.p; } }
 		Ref<np2_structs_JoinRoomResponse> Finish() { return { m }; }
 	};
 
@@ -3118,6 +3165,23 @@ namespace np2 {
 		void add_room(Ref<np2_structs_MatchingRoomStatus> room) { if (room.p) { m->has_room = true; m->room = *room.p; } }
 		void add_attr(Vec<np2_structs_MatchingAttr> attr) { m->attr = attr.p; m->attr_count = attr.n; }
 		Ref<np2_structs_MatchingSearchJoinRoomInfo> Finish() { return { m }; }
+	};
+
+	template <> struct Fields<np2_structs_RoomMemberDataExternal> { static const pb_msgdesc_t* get() { return np2_structs_RoomMemberDataExternal_fields; } };
+	inline Ref<np2_structs_RoomMemberDataExternal> CreateRoomMemberDataExternal(Builder& b, Ref<np2_structs_UserInfo> userInfo = 0, uint64_t joinDate = 0, uint32_t role = 0) {
+		np2_structs_RoomMemberDataExternal* m = b.New<np2_structs_RoomMemberDataExternal>();
+		if (userInfo.p) { m->has_userInfo = true; m->userInfo = *userInfo.p; }
+		m->joinDate = joinDate;
+		m->has_role = true; m->role.value = role;
+		return { m };
+	}
+	struct RoomMemberDataExternalBuilder {
+		np2_structs_RoomMemberDataExternal* m;
+		explicit RoomMemberDataExternalBuilder(Builder& b) : m(b.New<np2_structs_RoomMemberDataExternal>()) { m->has_role = true; }
+		void add_userInfo(Ref<np2_structs_UserInfo> userInfo) { if (userInfo.p) { m->has_userInfo = true; m->userInfo = *userInfo.p; } }
+		void add_joinDate(uint64_t joinDate) { m->joinDate = joinDate; }
+		void add_role(uint32_t role) { m->has_role = true; m->role.value = role; }
+		Ref<np2_structs_RoomMemberDataExternal> Finish() { return { m }; }
 	};
 
 }

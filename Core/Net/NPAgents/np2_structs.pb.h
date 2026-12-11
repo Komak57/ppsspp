@@ -19,21 +19,18 @@ typedef struct _np2_structs_uint16 {
     uint32_t value;
 } np2_structs_uint16;
 
-/* SignalingAddr */
 typedef struct _np2_structs_SignalingAddr {
     pb_bytes_array_t *ip;
     bool has_port;
     np2_structs_uint16 port;
 } np2_structs_SignalingAddr;
 
-/* MatchingSignalingInfo */
 typedef struct _np2_structs_MatchingSignalingInfo {
     char *npid;
     bool has_addr;
     np2_structs_SignalingAddr addr;
 } np2_structs_MatchingSignalingInfo;
 
-/* Matching2SignalingInfo */
 typedef struct _np2_structs_Matching2SignalingInfo {
     bool has_member_id;
     np2_structs_uint16 member_id;
@@ -41,28 +38,24 @@ typedef struct _np2_structs_Matching2SignalingInfo {
     np2_structs_SignalingAddr addr;
 } np2_structs_Matching2SignalingInfo;
 
-/* BinAttr */
 typedef struct _np2_structs_BinAttr {
     bool has_id;
     np2_structs_uint16 id;
     pb_bytes_array_t *data;
 } np2_structs_BinAttr;
 
-/* IntAttr */
 typedef struct _np2_structs_IntAttr {
     bool has_id;
     np2_structs_uint16 id;
     uint32_t num;
 } np2_structs_IntAttr;
 
-/* RoomMemberBinAttrInternal */
 typedef struct _np2_structs_RoomMemberBinAttrInternal {
     uint64_t updateDate;
     bool has_data;
     np2_structs_BinAttr data;
 } np2_structs_RoomMemberBinAttrInternal;
 
-/* BinAttrInternal */
 typedef struct _np2_structs_BinAttrInternal {
     uint64_t updateDate;
     bool has_updateMemberId;
@@ -71,7 +64,6 @@ typedef struct _np2_structs_BinAttrInternal {
     np2_structs_BinAttr data;
 } np2_structs_BinAttrInternal;
 
-/* OptParam */
 typedef struct _np2_structs_OptParam {
     bool has_type;
     np2_structs_uint8 type;
@@ -81,21 +73,18 @@ typedef struct _np2_structs_OptParam {
     np2_structs_uint16 hubMemberId;
 } np2_structs_OptParam;
 
-/* GroupConfig */
 typedef struct _np2_structs_GroupConfig {
     uint32_t slotNum;
     pb_bytes_array_t *label;
     bool withPassword;
 } np2_structs_GroupConfig;
 
-/* UserInfo */
 typedef struct _np2_structs_UserInfo {
     char *npId;
     char *onlineName;
     char *avatarUrl;
 } np2_structs_UserInfo;
 
-/* RoomGroup */
 typedef struct _np2_structs_RoomGroup {
     bool has_groupId;
     np2_structs_uint8 groupId;
@@ -105,7 +94,6 @@ typedef struct _np2_structs_RoomGroup {
     uint32_t curGroupMemberNum;
 } np2_structs_RoomGroup;
 
-/* RoomMemberDataInternal */
 typedef struct _np2_structs_RoomMemberDataInternal {
     bool has_userInfo;
     np2_structs_UserInfo userInfo;
@@ -122,7 +110,6 @@ typedef struct _np2_structs_RoomMemberDataInternal {
     struct _np2_structs_RoomMemberBinAttrInternal *roomMemberBinAttrInternal;
 } np2_structs_RoomMemberDataInternal;
 
-/* RoomDataInternal */
 typedef struct _np2_structs_RoomDataInternal {
     bool has_serverId;
     np2_structs_uint16 serverId;
@@ -142,7 +129,6 @@ typedef struct _np2_structs_RoomDataInternal {
     struct _np2_structs_BinAttrInternal *roomBinAttrInternal;
 } np2_structs_RoomDataInternal;
 
-/* RoomDataExternal */
 typedef struct _np2_structs_RoomDataExternal {
     bool has_serverId;
     np2_structs_uint16 serverId;
@@ -175,7 +161,6 @@ typedef struct _np2_structs_RoomDataExternal {
     struct _np2_structs_BinAttr *roomBinAttrExternal;
 } np2_structs_RoomDataExternal;
 
-/* IntSearchFilter */
 typedef struct _np2_structs_IntSearchFilter {
     bool has_searchOperator;
     np2_structs_uint8 searchOperator;
@@ -183,7 +168,6 @@ typedef struct _np2_structs_IntSearchFilter {
     np2_structs_IntAttr attr;
 } np2_structs_IntSearchFilter;
 
-/* BinSearchFilter */
 typedef struct _np2_structs_BinSearchFilter {
     bool has_searchOperator;
     np2_structs_uint8 searchOperator;
@@ -191,20 +175,17 @@ typedef struct _np2_structs_BinSearchFilter {
     np2_structs_BinAttr attr;
 } np2_structs_BinSearchFilter;
 
-/* PresenceOptionData */
 typedef struct _np2_structs_PresenceOptionData {
     pb_bytes_array_t *data;
     uint32_t len;
 } np2_structs_PresenceOptionData;
 
-/* RoomGroupPasswordConfig */
 typedef struct _np2_structs_RoomGroupPasswordConfig {
     bool has_groupId;
     np2_structs_uint8 groupId;
     bool withPassword;
 } np2_structs_RoomGroupPasswordConfig;
 
-/* SearchRoomRequest */
 typedef struct _np2_structs_SearchRoomRequest {
     int32_t option;
     uint32_t worldId;
@@ -221,7 +202,6 @@ typedef struct _np2_structs_SearchRoomRequest {
     struct _np2_structs_uint16 *attrId;
 } np2_structs_SearchRoomRequest;
 
-/* SearchRoomResponse */
 typedef struct _np2_structs_SearchRoomResponse {
     uint32_t startIndex;
     uint32_t total;
@@ -229,7 +209,6 @@ typedef struct _np2_structs_SearchRoomResponse {
     struct _np2_structs_RoomDataExternal *rooms;
 } np2_structs_SearchRoomResponse;
 
-/* CreateJoinRoomRequest */
 typedef struct _np2_structs_CreateJoinRoomRequest {
     uint32_t worldId;
     uint64_t lobbyId;
@@ -260,7 +239,14 @@ typedef struct _np2_structs_CreateJoinRoomRequest {
     np2_structs_OptParam sigOptParam;
 } np2_structs_CreateJoinRoomRequest;
 
-/* JoinRoomRequest */
+/* Reply on creating a room */
+typedef struct _np2_structs_CreateRoomResponse {
+    bool has_internal;
+    np2_structs_RoomDataInternal internal;
+    bool has_opt_param;
+    np2_structs_OptParam opt_param;
+} np2_structs_CreateRoomResponse;
+
 typedef struct _np2_structs_JoinRoomRequest {
     uint64_t roomId;
     pb_bytes_array_t *roomPassword;
@@ -273,22 +259,21 @@ typedef struct _np2_structs_JoinRoomRequest {
     np2_structs_uint8 teamId;
 } np2_structs_JoinRoomRequest;
 
-/* JoinRoomResponse */
 typedef struct _np2_structs_JoinRoomResponse {
     bool has_room_data;
     np2_structs_RoomDataInternal room_data;
     pb_size_t signaling_data_count;
     struct _np2_structs_Matching2SignalingInfo *signaling_data;
+    bool has_opt_param;
+    np2_structs_OptParam opt_param;
 } np2_structs_JoinRoomResponse;
 
-/* LeaveRoomRequest */
 typedef struct _np2_structs_LeaveRoomRequest {
     uint64_t roomId;
     bool has_optData;
     np2_structs_PresenceOptionData optData;
 } np2_structs_LeaveRoomRequest;
 
-/* GetRoomDataExternalListRequest */
 typedef struct _np2_structs_GetRoomDataExternalListRequest {
     pb_size_t roomIds_count;
     uint64_t *roomIds;
@@ -296,13 +281,11 @@ typedef struct _np2_structs_GetRoomDataExternalListRequest {
     struct _np2_structs_uint16 *attrIds;
 } np2_structs_GetRoomDataExternalListRequest;
 
-/* GetRoomDataExternalListResponse */
 typedef struct _np2_structs_GetRoomDataExternalListResponse {
     pb_size_t rooms_count;
     struct _np2_structs_RoomDataExternal *rooms;
 } np2_structs_GetRoomDataExternalListResponse;
 
-/* SetRoomDataExternalRequest */
 typedef struct _np2_structs_SetRoomDataExternalRequest {
     uint64_t roomId;
     pb_size_t roomSearchableIntAttrExternal_count;
@@ -313,7 +296,6 @@ typedef struct _np2_structs_SetRoomDataExternalRequest {
     struct _np2_structs_BinAttr *roomBinAttrExternal;
 } np2_structs_SetRoomDataExternalRequest;
 
-/* SetRoomDataInternalRequest */
 typedef struct _np2_structs_SetRoomDataInternalRequest {
     uint64_t roomId;
     uint32_t flagFilter;
@@ -328,7 +310,6 @@ typedef struct _np2_structs_SetRoomDataInternalRequest {
     struct _np2_structs_uint16 *ownerPrivilegeRank;
 } np2_structs_SetRoomDataInternalRequest;
 
-/* GetRoomMemberDataInternalRequest */
 typedef struct _np2_structs_GetRoomMemberDataInternalRequest {
     uint64_t roomId;
     bool has_memberId;
@@ -337,7 +318,6 @@ typedef struct _np2_structs_GetRoomMemberDataInternalRequest {
     struct _np2_structs_uint16 *attrId;
 } np2_structs_GetRoomMemberDataInternalRequest;
 
-/* SetRoomMemberDataInternalRequest */
 typedef struct _np2_structs_SetRoomMemberDataInternalRequest {
     uint64_t roomId;
     bool has_memberId;
@@ -348,7 +328,6 @@ typedef struct _np2_structs_SetRoomMemberDataInternalRequest {
     struct _np2_structs_BinAttr *roomMemberBinAttrInternal;
 } np2_structs_SetRoomMemberDataInternalRequest;
 
-/* SetUserInfo */
 typedef struct _np2_structs_SetUserInfo {
     bool has_serverId;
     np2_structs_uint16 serverId;
@@ -356,14 +335,12 @@ typedef struct _np2_structs_SetUserInfo {
     struct _np2_structs_BinAttr *userBinAttr;
 } np2_structs_SetUserInfo;
 
-/* GetRoomDataInternalRequest */
 typedef struct _np2_structs_GetRoomDataInternalRequest {
     uint64_t roomId;
     pb_size_t attrId_count;
     struct _np2_structs_uint16 *attrId;
 } np2_structs_GetRoomDataInternalRequest;
 
-/* RoomMemberUpdateInfo */
 typedef struct _np2_structs_RoomMemberUpdateInfo {
     bool has_roomMemberDataInternal;
     np2_structs_RoomMemberDataInternal roomMemberDataInternal;
@@ -373,7 +350,6 @@ typedef struct _np2_structs_RoomMemberUpdateInfo {
     np2_structs_PresenceOptionData optData;
 } np2_structs_RoomMemberUpdateInfo;
 
-/* NotificationUserJoinedRoom */
 typedef struct _np2_structs_NotificationUserJoinedRoom {
     uint64_t room_id;
     bool has_update_info;
@@ -382,7 +358,6 @@ typedef struct _np2_structs_NotificationUserJoinedRoom {
     np2_structs_SignalingAddr signaling;
 } np2_structs_NotificationUserJoinedRoom;
 
-/* RoomUpdateInfo */
 typedef struct _np2_structs_RoomUpdateInfo {
     bool has_eventCause;
     np2_structs_uint8 eventCause;
@@ -391,7 +366,6 @@ typedef struct _np2_structs_RoomUpdateInfo {
     np2_structs_PresenceOptionData optData;
 } np2_structs_RoomUpdateInfo;
 
-/* RoomDataInternalUpdateInfo */
 typedef struct _np2_structs_RoomDataInternalUpdateInfo {
     bool has_newRoomDataInternal;
     np2_structs_RoomDataInternal newRoomDataInternal;
@@ -402,7 +376,6 @@ typedef struct _np2_structs_RoomDataInternalUpdateInfo {
     struct _np2_structs_uint16 *newRoomBinAttrInternal;
 } np2_structs_RoomDataInternalUpdateInfo;
 
-/* RoomMemberDataInternalUpdateInfo */
 typedef struct _np2_structs_RoomMemberDataInternalUpdateInfo {
     bool has_newRoomMemberDataInternal;
     np2_structs_RoomMemberDataInternal newRoomMemberDataInternal;
@@ -413,7 +386,6 @@ typedef struct _np2_structs_RoomMemberDataInternalUpdateInfo {
     struct _np2_structs_uint16 *newRoomMemberBinAttrInternal;
 } np2_structs_RoomMemberDataInternalUpdateInfo;
 
-/* GetPingInfoResponse */
 typedef struct _np2_structs_GetPingInfoResponse {
     bool has_serverId;
     np2_structs_uint16 serverId;
@@ -422,7 +394,6 @@ typedef struct _np2_structs_GetPingInfoResponse {
     uint32_t rtt;
 } np2_structs_GetPingInfoResponse;
 
-/* SendRoomMessageRequest */
 typedef struct _np2_structs_SendRoomMessageRequest {
     uint64_t roomId;
     bool has_castType;
@@ -434,7 +405,6 @@ typedef struct _np2_structs_SendRoomMessageRequest {
     np2_structs_uint8 option;
 } np2_structs_SendRoomMessageRequest;
 
-/* RoomMessageInfo */
 typedef struct _np2_structs_RoomMessageInfo {
     bool filtered;
     bool has_castType;
@@ -446,7 +416,6 @@ typedef struct _np2_structs_RoomMessageInfo {
     pb_bytes_array_t *msg;
 } np2_structs_RoomMessageInfo;
 
-/* MessageDetails */
 typedef struct _np2_structs_MessageDetails {
     char *communicationId;
     uint64_t msgId;
@@ -460,14 +429,12 @@ typedef struct _np2_structs_MessageDetails {
     pb_bytes_array_t *data;
 } np2_structs_MessageDetails;
 
-/* SendMessageRequest */
 typedef struct _np2_structs_SendMessageRequest {
     pb_bytes_array_t *message;
     pb_size_t npids_count;
     char **npids;
 } np2_structs_SendMessageRequest;
 
-/* BoardInfo */
 typedef struct _np2_structs_BoardInfo {
     uint32_t rankLimit;
     uint32_t updateMode;
@@ -476,7 +443,6 @@ typedef struct _np2_structs_BoardInfo {
     uint32_t uploadSizeLimit;
 } np2_structs_BoardInfo;
 
-/* RecordScoreRequest */
 typedef struct _np2_structs_RecordScoreRequest {
     uint32_t boardId;
     int32_t pcId;
@@ -485,7 +451,6 @@ typedef struct _np2_structs_RecordScoreRequest {
     pb_bytes_array_t *data;
 } np2_structs_RecordScoreRequest;
 
-/* GetScoreRangeRequest */
 typedef struct _np2_structs_GetScoreRangeRequest {
     uint32_t boardId;
     uint32_t startRank;
@@ -494,13 +459,11 @@ typedef struct _np2_structs_GetScoreRangeRequest {
     bool withGameInfo;
 } np2_structs_GetScoreRangeRequest;
 
-/* ScoreNpIdPcId */
 typedef struct _np2_structs_ScoreNpIdPcId {
     char *npid;
     int32_t pcId;
 } np2_structs_ScoreNpIdPcId;
 
-/* GetScoreNpIdRequest */
 typedef struct _np2_structs_GetScoreNpIdRequest {
     uint32_t boardId;
     pb_size_t npids_count;
@@ -509,7 +472,6 @@ typedef struct _np2_structs_GetScoreNpIdRequest {
     bool withGameInfo;
 } np2_structs_GetScoreNpIdRequest;
 
-/* GetScoreFriendsRequest */
 typedef struct _np2_structs_GetScoreFriendsRequest {
     uint32_t boardId;
     bool include_self;
@@ -518,7 +480,6 @@ typedef struct _np2_structs_GetScoreFriendsRequest {
     bool withGameInfo;
 } np2_structs_GetScoreFriendsRequest;
 
-/* ScoreRankData */
 typedef struct _np2_structs_ScoreRankData {
     char *npId;
     char *onlineName;
@@ -529,12 +490,10 @@ typedef struct _np2_structs_ScoreRankData {
     uint64_t recordDate;
 } np2_structs_ScoreRankData;
 
-/* ScoreInfo */
 typedef struct _np2_structs_ScoreInfo {
     pb_bytes_array_t *data;
 } np2_structs_ScoreInfo;
 
-/* GetScoreResponse */
 typedef struct _np2_structs_GetScoreResponse {
     pb_size_t rankArray_count;
     struct _np2_structs_ScoreRankData *rankArray;
@@ -546,27 +505,23 @@ typedef struct _np2_structs_GetScoreResponse {
     uint32_t totalRecord;
 } np2_structs_GetScoreResponse;
 
-/* RecordScoreGameDataRequest */
 typedef struct _np2_structs_RecordScoreGameDataRequest {
     uint32_t boardId;
     int32_t pcId;
     int64_t score;
 } np2_structs_RecordScoreGameDataRequest;
 
-/* GetScoreGameDataRequest */
 typedef struct _np2_structs_GetScoreGameDataRequest {
     uint32_t boardId;
     char *npId;
     int32_t pcId;
 } np2_structs_GetScoreGameDataRequest;
 
-/* TusUser */
 typedef struct _np2_structs_TusUser {
     bool vuser;
     char *npid;
 } np2_structs_TusUser;
 
-/* TusVariable */
 typedef struct _np2_structs_TusVariable {
     char *ownerId;
     bool hasData;
@@ -576,13 +531,11 @@ typedef struct _np2_structs_TusVariable {
     int64_t oldVariable;
 } np2_structs_TusVariable;
 
-/* TusVarResponse */
 typedef struct _np2_structs_TusVarResponse {
     pb_size_t vars_count;
     struct _np2_structs_TusVariable *vars;
 } np2_structs_TusVarResponse;
 
-/* TusSetMultiSlotVariableRequest */
 typedef struct _np2_structs_TusSetMultiSlotVariableRequest {
     bool has_user;
     np2_structs_TusUser user;
@@ -592,7 +545,6 @@ typedef struct _np2_structs_TusSetMultiSlotVariableRequest {
     int64_t *variableArray;
 } np2_structs_TusSetMultiSlotVariableRequest;
 
-/* TusGetMultiSlotVariableRequest */
 typedef struct _np2_structs_TusGetMultiSlotVariableRequest {
     bool has_user;
     np2_structs_TusUser user;
@@ -600,14 +552,12 @@ typedef struct _np2_structs_TusGetMultiSlotVariableRequest {
     int32_t *slotIdArray;
 } np2_structs_TusGetMultiSlotVariableRequest;
 
-/* TusGetMultiUserVariableRequest */
 typedef struct _np2_structs_TusGetMultiUserVariableRequest {
     pb_size_t users_count;
     struct _np2_structs_TusUser *users;
     int32_t slotId;
 } np2_structs_TusGetMultiUserVariableRequest;
 
-/* TusGetFriendsVariableRequest */
 typedef struct _np2_structs_TusGetFriendsVariableRequest {
     int32_t slotId;
     bool includeSelf;
@@ -615,7 +565,6 @@ typedef struct _np2_structs_TusGetFriendsVariableRequest {
     uint32_t arrayNum;
 } np2_structs_TusGetFriendsVariableRequest;
 
-/* TusAddAndGetVariableRequest */
 typedef struct _np2_structs_TusAddAndGetVariableRequest {
     bool has_user;
     np2_structs_TusUser user;
@@ -626,7 +575,6 @@ typedef struct _np2_structs_TusAddAndGetVariableRequest {
     char *isLastChangedAuthorId;
 } np2_structs_TusAddAndGetVariableRequest;
 
-/* TusTryAndSetVariableRequest */
 typedef struct _np2_structs_TusTryAndSetVariableRequest {
     bool has_user;
     np2_structs_TusUser user;
@@ -640,7 +588,6 @@ typedef struct _np2_structs_TusTryAndSetVariableRequest {
     int64_t *compareValue;
 } np2_structs_TusTryAndSetVariableRequest;
 
-/* TusDeleteMultiSlotVariableRequest */
 typedef struct _np2_structs_TusDeleteMultiSlotVariableRequest {
     bool has_user;
     np2_structs_TusUser user;
@@ -648,7 +595,6 @@ typedef struct _np2_structs_TusDeleteMultiSlotVariableRequest {
     int32_t *slotIdArray;
 } np2_structs_TusDeleteMultiSlotVariableRequest;
 
-/* TusSetDataRequest */
 typedef struct _np2_structs_TusSetDataRequest {
     bool has_user;
     np2_structs_TusUser user;
@@ -660,7 +606,6 @@ typedef struct _np2_structs_TusSetDataRequest {
     char *isLastChangedAuthorId;
 } np2_structs_TusSetDataRequest;
 
-/* TusDataStatus */
 typedef struct _np2_structs_TusDataStatus {
     char *ownerId;
     bool hasData;
@@ -669,27 +614,23 @@ typedef struct _np2_structs_TusDataStatus {
     pb_bytes_array_t *info;
 } np2_structs_TusDataStatus;
 
-/* TusData */
 typedef struct _np2_structs_TusData {
     bool has_status;
     np2_structs_TusDataStatus status;
     pb_bytes_array_t *data;
 } np2_structs_TusData;
 
-/* TusDataStatusResponse */
 typedef struct _np2_structs_TusDataStatusResponse {
     pb_size_t status_count;
     struct _np2_structs_TusDataStatus *status;
 } np2_structs_TusDataStatusResponse;
 
-/* TusGetDataRequest */
 typedef struct _np2_structs_TusGetDataRequest {
     bool has_user;
     np2_structs_TusUser user;
     int32_t slotId;
 } np2_structs_TusGetDataRequest;
 
-/* TusGetMultiSlotDataStatusRequest */
 typedef struct _np2_structs_TusGetMultiSlotDataStatusRequest {
     bool has_user;
     np2_structs_TusUser user;
@@ -697,14 +638,12 @@ typedef struct _np2_structs_TusGetMultiSlotDataStatusRequest {
     int32_t *slotIdArray;
 } np2_structs_TusGetMultiSlotDataStatusRequest;
 
-/* TusGetMultiUserDataStatusRequest */
 typedef struct _np2_structs_TusGetMultiUserDataStatusRequest {
     pb_size_t users_count;
     struct _np2_structs_TusUser *users;
     int32_t slotId;
 } np2_structs_TusGetMultiUserDataStatusRequest;
 
-/* TusGetFriendsDataStatusRequest */
 typedef struct _np2_structs_TusGetFriendsDataStatusRequest {
     int32_t slotId;
     bool includeSelf;
@@ -712,7 +651,6 @@ typedef struct _np2_structs_TusGetFriendsDataStatusRequest {
     uint32_t arrayNum;
 } np2_structs_TusGetFriendsDataStatusRequest;
 
-/* TusDeleteMultiSlotDataRequest */
 typedef struct _np2_structs_TusDeleteMultiSlotDataRequest {
     bool has_user;
     np2_structs_TusUser user;
@@ -720,7 +658,6 @@ typedef struct _np2_structs_TusDeleteMultiSlotDataRequest {
     int32_t *slotIdArray;
 } np2_structs_TusDeleteMultiSlotDataRequest;
 
-/* SetPresenceRequest */
 typedef struct _np2_structs_SetPresenceRequest {
     char *title;
     char *status;
@@ -728,7 +665,6 @@ typedef struct _np2_structs_SetPresenceRequest {
     pb_bytes_array_t *data;
 } np2_structs_SetPresenceRequest;
 
-/* MatchingSearchCondition */
 typedef struct _np2_structs_MatchingSearchCondition {
     uint32_t attr_type;
     uint32_t attr_id;
@@ -736,7 +672,6 @@ typedef struct _np2_structs_MatchingSearchCondition {
     uint32_t comp_value;
 } np2_structs_MatchingSearchCondition;
 
-/* MatchingAttr */
 typedef struct _np2_structs_MatchingAttr {
     uint32_t attr_type;
     uint32_t attr_id;
@@ -744,7 +679,6 @@ typedef struct _np2_structs_MatchingAttr {
     pb_bytes_array_t *data;
 } np2_structs_MatchingAttr;
 
-/* CreateRoomGUIRequest */
 typedef struct _np2_structs_CreateRoomGUIRequest {
     uint32_t total_slots;
     uint32_t private_slots;
@@ -754,14 +688,12 @@ typedef struct _np2_structs_CreateRoomGUIRequest {
     struct _np2_structs_MatchingAttr *game_attrs;
 } np2_structs_CreateRoomGUIRequest;
 
-/* GUIUserInfo */
 typedef struct _np2_structs_GUIUserInfo {
     bool has_info;
     np2_structs_UserInfo info;
     bool owner;
 } np2_structs_GUIUserInfo;
 
-/* MatchingRoomStatus */
 typedef struct _np2_structs_MatchingRoomStatus {
     pb_bytes_array_t *id;
     pb_size_t members_count;
@@ -770,7 +702,6 @@ typedef struct _np2_structs_MatchingRoomStatus {
     pb_bytes_array_t *opt;
 } np2_structs_MatchingRoomStatus;
 
-/* GetRoomListGUIRequest */
 typedef struct _np2_structs_GetRoomListGUIRequest {
     uint32_t range_start;
     uint32_t range_max;
@@ -780,14 +711,12 @@ typedef struct _np2_structs_GetRoomListGUIRequest {
     struct _np2_structs_MatchingAttr *attrs;
 } np2_structs_GetRoomListGUIRequest;
 
-/* MatchingRoom */
 typedef struct _np2_structs_MatchingRoom {
     pb_bytes_array_t *id;
     pb_size_t attr_count;
     struct _np2_structs_MatchingAttr *attr;
 } np2_structs_MatchingRoom;
 
-/* MatchingRoomList */
 typedef struct _np2_structs_MatchingRoomList {
     uint32_t start;
     uint32_t total;
@@ -795,25 +724,21 @@ typedef struct _np2_structs_MatchingRoomList {
     struct _np2_structs_MatchingRoom *rooms;
 } np2_structs_MatchingRoomList;
 
-/* MatchingGuiRoomId */
 typedef struct _np2_structs_MatchingGuiRoomId {
     pb_bytes_array_t *id;
 } np2_structs_MatchingGuiRoomId;
 
-/* SetRoomSearchFlagGUI */
 typedef struct _np2_structs_SetRoomSearchFlagGUI {
     pb_bytes_array_t *roomid;
     bool stealth;
 } np2_structs_SetRoomSearchFlagGUI;
 
-/* QuickMatchGUIRequest */
 typedef struct _np2_structs_QuickMatchGUIRequest {
     pb_size_t conds_count;
     struct _np2_structs_MatchingSearchCondition *conds;
     uint32_t available_num;
 } np2_structs_QuickMatchGUIRequest;
 
-/* SearchJoinRoomGUIRequest */
 typedef struct _np2_structs_SearchJoinRoomGUIRequest {
     pb_size_t conds_count;
     struct _np2_structs_MatchingSearchCondition *conds;
@@ -821,13 +746,24 @@ typedef struct _np2_structs_SearchJoinRoomGUIRequest {
     struct _np2_structs_MatchingAttr *attrs;
 } np2_structs_SearchJoinRoomGUIRequest;
 
-/* MatchingSearchJoinRoomInfo */
 typedef struct _np2_structs_MatchingSearchJoinRoomInfo {
     bool has_room;
     np2_structs_MatchingRoomStatus room;
     pb_size_t attr_count;
     struct _np2_structs_MatchingAttr *attr;
 } np2_structs_MatchingSearchJoinRoomInfo;
+
+typedef struct _np2_structs_RoomMemberDataExternal {
+    bool has_userInfo;
+    np2_structs_UserInfo userInfo;
+    uint64_t joinDate;
+    bool has_role;
+    np2_structs_uint8 role;
+} np2_structs_RoomMemberDataExternal;
+
+typedef struct _np2_structs_GetRoomMemberDataExternalListResponse {
+    pb_callback_t members;
+} np2_structs_GetRoomMemberDataExternalListResponse;
 
 
 #ifdef __cplusplus
@@ -858,8 +794,9 @@ extern "C" {
 #define np2_structs_SearchRoomRequest_init_default {0, 0, 0, 0, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL}
 #define np2_structs_SearchRoomResponse_init_default {0, 0, 0, NULL}
 #define np2_structs_CreateJoinRoomRequest_init_default {0, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0, NULL, NULL, 0, NULL, 0, 0, NULL, 0, NULL, NULL, 0, NULL, false, np2_structs_uint8_init_default, false, np2_structs_OptParam_init_default}
+#define np2_structs_CreateRoomResponse_init_default {false, np2_structs_RoomDataInternal_init_default, false, np2_structs_OptParam_init_default}
 #define np2_structs_JoinRoomRequest_init_default {0, NULL, NULL, 0, NULL, false, np2_structs_PresenceOptionData_init_default, false, np2_structs_uint8_init_default}
-#define np2_structs_JoinRoomResponse_init_default {false, np2_structs_RoomDataInternal_init_default, 0, NULL}
+#define np2_structs_JoinRoomResponse_init_default {false, np2_structs_RoomDataInternal_init_default, 0, NULL, false, np2_structs_OptParam_init_default}
 #define np2_structs_LeaveRoomRequest_init_default {0, false, np2_structs_PresenceOptionData_init_default}
 #define np2_structs_GetRoomDataExternalListRequest_init_default {0, NULL, 0, NULL}
 #define np2_structs_GetRoomDataExternalListResponse_init_default {0, NULL}
@@ -923,6 +860,8 @@ extern "C" {
 #define np2_structs_QuickMatchGUIRequest_init_default {0, NULL, 0}
 #define np2_structs_SearchJoinRoomGUIRequest_init_default {0, NULL, 0, NULL}
 #define np2_structs_MatchingSearchJoinRoomInfo_init_default {false, np2_structs_MatchingRoomStatus_init_default, 0, NULL}
+#define np2_structs_RoomMemberDataExternal_init_default {false, np2_structs_UserInfo_init_default, 0, false, np2_structs_uint8_init_default}
+#define np2_structs_GetRoomMemberDataExternalListResponse_init_default {{{NULL}, NULL}}
 #define np2_structs_uint8_init_zero              {0}
 #define np2_structs_uint16_init_zero             {0}
 #define np2_structs_SignalingAddr_init_zero      {NULL, false, np2_structs_uint16_init_zero}
@@ -946,8 +885,9 @@ extern "C" {
 #define np2_structs_SearchRoomRequest_init_zero  {0, 0, 0, 0, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL}
 #define np2_structs_SearchRoomResponse_init_zero {0, 0, 0, NULL}
 #define np2_structs_CreateJoinRoomRequest_init_zero {0, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0, NULL, NULL, 0, NULL, 0, 0, NULL, 0, NULL, NULL, 0, NULL, false, np2_structs_uint8_init_zero, false, np2_structs_OptParam_init_zero}
+#define np2_structs_CreateRoomResponse_init_zero {false, np2_structs_RoomDataInternal_init_zero, false, np2_structs_OptParam_init_zero}
 #define np2_structs_JoinRoomRequest_init_zero    {0, NULL, NULL, 0, NULL, false, np2_structs_PresenceOptionData_init_zero, false, np2_structs_uint8_init_zero}
-#define np2_structs_JoinRoomResponse_init_zero   {false, np2_structs_RoomDataInternal_init_zero, 0, NULL}
+#define np2_structs_JoinRoomResponse_init_zero   {false, np2_structs_RoomDataInternal_init_zero, 0, NULL, false, np2_structs_OptParam_init_zero}
 #define np2_structs_LeaveRoomRequest_init_zero   {0, false, np2_structs_PresenceOptionData_init_zero}
 #define np2_structs_GetRoomDataExternalListRequest_init_zero {0, NULL, 0, NULL}
 #define np2_structs_GetRoomDataExternalListResponse_init_zero {0, NULL}
@@ -1011,6 +951,8 @@ extern "C" {
 #define np2_structs_QuickMatchGUIRequest_init_zero {0, NULL, 0}
 #define np2_structs_SearchJoinRoomGUIRequest_init_zero {0, NULL, 0, NULL}
 #define np2_structs_MatchingSearchJoinRoomInfo_init_zero {false, np2_structs_MatchingRoomStatus_init_zero, 0, NULL}
+#define np2_structs_RoomMemberDataExternal_init_zero {false, np2_structs_UserInfo_init_zero, 0, false, np2_structs_uint8_init_zero}
+#define np2_structs_GetRoomMemberDataExternalListResponse_init_zero {{{NULL}, NULL}}
 
 /* Field tags (for use in manual encoding/decoding) */
 #define np2_structs_uint8_value_tag              1
@@ -1118,6 +1060,8 @@ extern "C" {
 #define np2_structs_CreateJoinRoomRequest_roomMemberBinAttrInternal_tag 15
 #define np2_structs_CreateJoinRoomRequest_teamId_tag 16
 #define np2_structs_CreateJoinRoomRequest_sigOptParam_tag 17
+#define np2_structs_CreateRoomResponse_internal_tag 1
+#define np2_structs_CreateRoomResponse_opt_param_tag 2
 #define np2_structs_JoinRoomRequest_roomId_tag   1
 #define np2_structs_JoinRoomRequest_roomPassword_tag 2
 #define np2_structs_JoinRoomRequest_joinRoomGroupLabel_tag 3
@@ -1126,6 +1070,7 @@ extern "C" {
 #define np2_structs_JoinRoomRequest_teamId_tag   6
 #define np2_structs_JoinRoomResponse_room_data_tag 1
 #define np2_structs_JoinRoomResponse_signaling_data_tag 2
+#define np2_structs_JoinRoomResponse_opt_param_tag 3
 #define np2_structs_LeaveRoomRequest_roomId_tag  1
 #define np2_structs_LeaveRoomRequest_optData_tag 2
 #define np2_structs_GetRoomDataExternalListRequest_roomIds_tag 1
@@ -1341,6 +1286,10 @@ extern "C" {
 #define np2_structs_SearchJoinRoomGUIRequest_attrs_tag 2
 #define np2_structs_MatchingSearchJoinRoomInfo_room_tag 1
 #define np2_structs_MatchingSearchJoinRoomInfo_attr_tag 2
+#define np2_structs_RoomMemberDataExternal_userInfo_tag 1
+#define np2_structs_RoomMemberDataExternal_joinDate_tag 2
+#define np2_structs_RoomMemberDataExternal_role_tag 3
+#define np2_structs_GetRoomMemberDataExternalListResponse_members_tag 1
 
 /* Struct field encoding specification for nanopb */
 #define np2_structs_uint8_FIELDLIST(X, a) \
@@ -1592,6 +1541,14 @@ X(a, STATIC,   OPTIONAL, MESSAGE,  sigOptParam,      17)
 #define np2_structs_CreateJoinRoomRequest_teamId_MSGTYPE np2_structs_uint8
 #define np2_structs_CreateJoinRoomRequest_sigOptParam_MSGTYPE np2_structs_OptParam
 
+#define np2_structs_CreateRoomResponse_FIELDLIST(X, a) \
+X(a, STATIC,   OPTIONAL, MESSAGE,  internal,          1) \
+X(a, STATIC,   OPTIONAL, MESSAGE,  opt_param,         2)
+#define np2_structs_CreateRoomResponse_CALLBACK NULL
+#define np2_structs_CreateRoomResponse_DEFAULT NULL
+#define np2_structs_CreateRoomResponse_internal_MSGTYPE np2_structs_RoomDataInternal
+#define np2_structs_CreateRoomResponse_opt_param_MSGTYPE np2_structs_OptParam
+
 #define np2_structs_JoinRoomRequest_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, UINT64,   roomId,            1) \
 X(a, POINTER,  SINGULAR, BYTES,    roomPassword,      2) \
@@ -1607,11 +1564,13 @@ X(a, STATIC,   OPTIONAL, MESSAGE,  teamId,            6)
 
 #define np2_structs_JoinRoomResponse_FIELDLIST(X, a) \
 X(a, STATIC,   OPTIONAL, MESSAGE,  room_data,         1) \
-X(a, POINTER,  REPEATED, MESSAGE,  signaling_data,    2)
+X(a, POINTER,  REPEATED, MESSAGE,  signaling_data,    2) \
+X(a, STATIC,   OPTIONAL, MESSAGE,  opt_param,         3)
 #define np2_structs_JoinRoomResponse_CALLBACK NULL
 #define np2_structs_JoinRoomResponse_DEFAULT NULL
 #define np2_structs_JoinRoomResponse_room_data_MSGTYPE np2_structs_RoomDataInternal
 #define np2_structs_JoinRoomResponse_signaling_data_MSGTYPE np2_structs_Matching2SignalingInfo
+#define np2_structs_JoinRoomResponse_opt_param_MSGTYPE np2_structs_OptParam
 
 #define np2_structs_LeaveRoomRequest_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, UINT64,   roomId,            1) \
@@ -2147,6 +2106,21 @@ X(a, POINTER,  REPEATED, MESSAGE,  attr,              2)
 #define np2_structs_MatchingSearchJoinRoomInfo_room_MSGTYPE np2_structs_MatchingRoomStatus
 #define np2_structs_MatchingSearchJoinRoomInfo_attr_MSGTYPE np2_structs_MatchingAttr
 
+#define np2_structs_RoomMemberDataExternal_FIELDLIST(X, a) \
+X(a, STATIC,   OPTIONAL, MESSAGE,  userInfo,          1) \
+X(a, STATIC,   SINGULAR, UINT64,   joinDate,          2) \
+X(a, STATIC,   OPTIONAL, MESSAGE,  role,              3)
+#define np2_structs_RoomMemberDataExternal_CALLBACK NULL
+#define np2_structs_RoomMemberDataExternal_DEFAULT NULL
+#define np2_structs_RoomMemberDataExternal_userInfo_MSGTYPE np2_structs_UserInfo
+#define np2_structs_RoomMemberDataExternal_role_MSGTYPE np2_structs_uint8
+
+#define np2_structs_GetRoomMemberDataExternalListResponse_FIELDLIST(X, a) \
+X(a, CALLBACK, REPEATED, MESSAGE,  members,           1)
+#define np2_structs_GetRoomMemberDataExternalListResponse_CALLBACK pb_default_field_callback
+#define np2_structs_GetRoomMemberDataExternalListResponse_DEFAULT NULL
+#define np2_structs_GetRoomMemberDataExternalListResponse_members_MSGTYPE np2_structs_RoomMemberDataExternal
+
 extern const pb_msgdesc_t np2_structs_uint8_msg;
 extern const pb_msgdesc_t np2_structs_uint16_msg;
 extern const pb_msgdesc_t np2_structs_SignalingAddr_msg;
@@ -2170,6 +2144,7 @@ extern const pb_msgdesc_t np2_structs_RoomGroupPasswordConfig_msg;
 extern const pb_msgdesc_t np2_structs_SearchRoomRequest_msg;
 extern const pb_msgdesc_t np2_structs_SearchRoomResponse_msg;
 extern const pb_msgdesc_t np2_structs_CreateJoinRoomRequest_msg;
+extern const pb_msgdesc_t np2_structs_CreateRoomResponse_msg;
 extern const pb_msgdesc_t np2_structs_JoinRoomRequest_msg;
 extern const pb_msgdesc_t np2_structs_JoinRoomResponse_msg;
 extern const pb_msgdesc_t np2_structs_LeaveRoomRequest_msg;
@@ -2235,6 +2210,8 @@ extern const pb_msgdesc_t np2_structs_SetRoomSearchFlagGUI_msg;
 extern const pb_msgdesc_t np2_structs_QuickMatchGUIRequest_msg;
 extern const pb_msgdesc_t np2_structs_SearchJoinRoomGUIRequest_msg;
 extern const pb_msgdesc_t np2_structs_MatchingSearchJoinRoomInfo_msg;
+extern const pb_msgdesc_t np2_structs_RoomMemberDataExternal_msg;
+extern const pb_msgdesc_t np2_structs_GetRoomMemberDataExternalListResponse_msg;
 
 /* Defines for backwards compatibility with code written before nanopb-0.4.0 */
 #define np2_structs_uint8_fields &np2_structs_uint8_msg
@@ -2260,6 +2237,7 @@ extern const pb_msgdesc_t np2_structs_MatchingSearchJoinRoomInfo_msg;
 #define np2_structs_SearchRoomRequest_fields &np2_structs_SearchRoomRequest_msg
 #define np2_structs_SearchRoomResponse_fields &np2_structs_SearchRoomResponse_msg
 #define np2_structs_CreateJoinRoomRequest_fields &np2_structs_CreateJoinRoomRequest_msg
+#define np2_structs_CreateRoomResponse_fields &np2_structs_CreateRoomResponse_msg
 #define np2_structs_JoinRoomRequest_fields &np2_structs_JoinRoomRequest_msg
 #define np2_structs_JoinRoomResponse_fields &np2_structs_JoinRoomResponse_msg
 #define np2_structs_LeaveRoomRequest_fields &np2_structs_LeaveRoomRequest_msg
@@ -2325,6 +2303,8 @@ extern const pb_msgdesc_t np2_structs_MatchingSearchJoinRoomInfo_msg;
 #define np2_structs_QuickMatchGUIRequest_fields &np2_structs_QuickMatchGUIRequest_msg
 #define np2_structs_SearchJoinRoomGUIRequest_fields &np2_structs_SearchJoinRoomGUIRequest_msg
 #define np2_structs_MatchingSearchJoinRoomInfo_fields &np2_structs_MatchingSearchJoinRoomInfo_msg
+#define np2_structs_RoomMemberDataExternal_fields &np2_structs_RoomMemberDataExternal_msg
+#define np2_structs_GetRoomMemberDataExternalListResponse_fields &np2_structs_GetRoomMemberDataExternalListResponse_msg
 
 /* Maximum encoded size of messages (where known) */
 /* np2_structs_SignalingAddr_size depends on runtime parameters */
@@ -2344,6 +2324,7 @@ extern const pb_msgdesc_t np2_structs_MatchingSearchJoinRoomInfo_msg;
 /* np2_structs_SearchRoomRequest_size depends on runtime parameters */
 /* np2_structs_SearchRoomResponse_size depends on runtime parameters */
 /* np2_structs_CreateJoinRoomRequest_size depends on runtime parameters */
+/* np2_structs_CreateRoomResponse_size depends on runtime parameters */
 /* np2_structs_JoinRoomRequest_size depends on runtime parameters */
 /* np2_structs_JoinRoomResponse_size depends on runtime parameters */
 /* np2_structs_LeaveRoomRequest_size depends on runtime parameters */
@@ -2401,6 +2382,8 @@ extern const pb_msgdesc_t np2_structs_MatchingSearchJoinRoomInfo_msg;
 /* np2_structs_QuickMatchGUIRequest_size depends on runtime parameters */
 /* np2_structs_SearchJoinRoomGUIRequest_size depends on runtime parameters */
 /* np2_structs_MatchingSearchJoinRoomInfo_size depends on runtime parameters */
+/* np2_structs_RoomMemberDataExternal_size depends on runtime parameters */
+/* np2_structs_GetRoomMemberDataExternalListResponse_size depends on runtime parameters */
 #define NP2_STRUCTS_NP2_STRUCTS_PB_H_MAX_SIZE    np2_structs_GetPingInfoResponse_size
 #define np2_structs_BoardInfo_size               30
 #define np2_structs_GetPingInfoResponse_size     31

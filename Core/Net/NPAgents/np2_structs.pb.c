@@ -75,6 +75,9 @@ PB_BIND(np2_structs_SearchRoomResponse, np2_structs_SearchRoomResponse, AUTO)
 PB_BIND(np2_structs_CreateJoinRoomRequest, np2_structs_CreateJoinRoomRequest, AUTO)
 
 
+PB_BIND(np2_structs_CreateRoomResponse, np2_structs_CreateRoomResponse, AUTO)
+
+
 PB_BIND(np2_structs_JoinRoomRequest, np2_structs_JoinRoomRequest, AUTO)
 
 
@@ -268,6 +271,12 @@ PB_BIND(np2_structs_SearchJoinRoomGUIRequest, np2_structs_SearchJoinRoomGUIReque
 
 
 PB_BIND(np2_structs_MatchingSearchJoinRoomInfo, np2_structs_MatchingSearchJoinRoomInfo, AUTO)
+
+
+PB_BIND(np2_structs_RoomMemberDataExternal, np2_structs_RoomMemberDataExternal, AUTO)
+
+
+PB_BIND(np2_structs_GetRoomMemberDataExternalListResponse, np2_structs_GetRoomMemberDataExternalListResponse, AUTO)
 
 
 
