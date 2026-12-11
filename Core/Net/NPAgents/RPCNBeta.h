@@ -6,7 +6,7 @@ namespace net {
 	// A copy of RPCN that is taken to the next protocol version first. See RPCN.h.
 	class RPCNBeta {
 	public:
-		static u32 GetVersion() { return 27; }
+		static u32 GetVersion() { return 28; }
 
 		// The ids this version of the protocol gives its commands and notifications.
 		enum class CommandType : u16
@@ -14,6 +14,7 @@ namespace net {
 			Login,
 			Terminate,
 			Create,
+			Delete,
 			SendToken,
 			SendResetToken,
 			ResetPassword,
