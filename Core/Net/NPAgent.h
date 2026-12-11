@@ -678,6 +678,15 @@ namespace net {
 		virtual u32 ServerVersion() const { return 0; }
 		// The last Connect() failed because the server speaks a protocol this agent doesn't.
 		virtual bool VersionRefused() const { return false; }
+		// What the server itself needs from the signaling socket, so it can tell peers where
+		// we are. The signaling code in sceNpSignaling.cpp sends and times these.
+		// Where the UDP keep-alive goes. Null when this server has none, or it didn't resolve.
+		virtual addrinfo* SignalingServer() { return nullptr; }
+		// The keep-alive datagram. Empty when one can't be sent right now.
+		virtual std::vector<u8> SignalingPing() { return {}; }
+		// Reads the reply to the keep-alive: our address (network order) and port (host order)
+		// as the server sees them. False when msg is not that reply.
+		virtual bool SignalingPong(const std::vector<u8>& msg, u32* addr, u16* port) { return false; }
 		// Makes a Connect() running on another thread give up. The agent is not used again.
 		void AbortConnect() { abortConnect_ = true; }
 

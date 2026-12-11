@@ -2294,6 +2294,51 @@ namespace net {
 		}
 	}
 
+	addrinfo* RPCNBeta::Auth::SignalingServer() {
+		char port_str[16];
+		snprintf(port_str, sizeof(port_str), "%d", SCE_RPCN_PORT);
+		std::string err;
+		addrinfo* resolved = nullptr;
+		if (!net::DNSResolve(host_.c_str(), port_str, &resolved, err, DNSType::IPV4)) {
+			WARN_LOG(Log::IO, "Failed to resolve host '%s:%s': '%s' (IPV4)", host_.c_str(), port_str, err.c_str());
+			return nullptr;
+		}
+		reinterpret_cast<sockaddr_in*>(resolved->ai_addr)->sin_port = htons(SCE_RPCN_PORT);
+		return resolved;
+	}
+
+	// 1, our user id, our local address. RPCN only records it for a signed-in session.
+	std::vector<u8> RPCNBeta::Auth::SignalingPing() {
+		if (!IsLoggedIn()) {
+			ERROR_LOG(Log::Signaling, "Signaling keep-alive held back: not signed in");
+			return {};
+		}
+		const u32 localAddr = netInfo.localAddr.load();
+		// NEVER send 0.0.0.0 as your localAddr
+		if (localAddr == INADDR_ANY) {
+			ERROR_LOG(Log::Signaling, "Signaling keep-alive held back: no local address (user id %lld)", (long long)user_id.load());
+			return {};
+		}
+		std::vector<u8> ping(13);
+		ping[0] = 1;
+		const s64_le id = user_id.load();
+		memcpy(&ping[1], &id, sizeof(id));
+		memcpy(&ping[9], &localAddr, sizeof(localAddr));
+		return ping;
+	}
+
+	// Address, then port in network order.
+	bool RPCNBeta::Auth::SignalingPong(const std::vector<u8>& msg, u32* addr, u16* port) {
+		if (msg.size() != 6) {
+			return false;
+		}
+		u16 netPort;
+		memcpy(addr, &msg[0], sizeof(*addr));
+		memcpy(&netPort, &msg[4], sizeof(netPort));
+		*port = ntohs(netPort);
+		return true;
+	}
+
 	// RPCN is one server and one login: the matching agent shares this connection.
 	std::unique_ptr<NPAgent> RPCNBeta::Auth::CreateAgent() {
 		auto agent = std::make_unique<RPCNBeta::Matching>(this->host_, this->port_, this);

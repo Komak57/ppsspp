@@ -703,34 +703,11 @@ namespace net {
             return;
         }
 
-        std::string hostDomain = g_Config.proInfraServer.c_str();
-		if (!hostDomain.c_str()) {
-			ERROR_LOG(Log::IO, "Resolve: Unable to resolve %s", hostDomain.c_str());
-			return;
-		}
-
-		char port_str[16];
-		snprintf(port_str, sizeof(port_str), "%d", SCE_RPCN_PORT);
-		std::string err;
-		addrinfo* resolved_;
-        net::DNSType type = DNSType::IPV4;
-		if (!net::DNSResolve(hostDomain.c_str(), port_str, &STUN_addr, err, type)) {
-			switch (type) {
-			case DNSType::IPV4:
-				WARN_LOG(Log::IO, "Failed to resolve host '%s:%s': '%s' (IPV4)", hostDomain.c_str(), port_str, err.c_str());
-				break;
-			case DNSType::IPV6:
-				WARN_LOG(Log::IO, "Failed to resolve host '%s:%s': '%s' (IPV6)", hostDomain.c_str(), port_str, err.c_str());
-				break;
-			case DNSType::ANY:
-				WARN_LOG(Log::IO, "Failed to resolve host '%s:%s': '%s' (ANY)", hostDomain.c_str(), port_str, err.c_str());
-				break;
-			default:
-				WARN_LOG(Log::IO, "Failed to resolve host '%s:%s': '%s' (N/A)", hostDomain.c_str(), port_str, err.c_str());
-				break;
-			}
-			return;
-		}
+        // The server we signed in to says where its keep-alive goes.
+        STUN_addr = npAuthServer ? npAuthServer->SignalingServer() : nullptr;
+        if (!STUN_addr) {
+            return;
+        }
 
         initialized = true;
     }
@@ -1082,13 +1059,12 @@ namespace net {
                 WARN_LOG(Log::Signaling, "RPCN Cancelling");
                 return std::chrono::duration_cast<std::chrono::microseconds>(5s);
             }
-            if (msg.size() == 6)
+            // Address in network order, port in host order.
+            u32 new_addr_sig = 0;
+            u16 new_port_sig = 0;
+            if (npAuthServer && npAuthServer->SignalingPong(msg, &new_addr_sig, &new_port_sig))
             {
                 DEBUG_LOG(Log::Signaling, "RPCN Signal Pong Received");
-                // Pull addr in Network Order
-                const u32 new_addr_sig = read_from_ptr<u32_le>(&msg[0]);
-                // Pull port in Host Order
-                const u16 new_port_sig = read_from_ptr<u16_be>(&msg[4]);
                 const u32 old_addr_sig = netInfo.publicAddr.load();
                 const u16 old_port_sig = netInfo.publicPort.load();
                 netInfo.latency.store(std::chrono::duration_cast<std::chrono::microseconds>(now - last_ping_time_ipv4).count() / 2);
@@ -1141,15 +1117,6 @@ namespace net {
 
                 last_pong_time_ipv4 = std::chrono::steady_clock::now();
             }
-            else if (msg.size() == 18)
-            {
-                // We don't really need ipv6 info stored so we just update the pong data
-                // std::array<u8, 16> new_ipv6_addr;
-                // std::memcpy(new_ipv6_addr.data(), &msg[3], 16);
-                // const u32 new_ipv6_port = read_from_ptr<be_t<u16>>(&msg[16]);
-
-                //last_pong_time_ipv6 = now;
-            }
             else
             {
                 VERBOSE_HEXLOG(Log::Signaling, "Received faulty RPCN UDP message!", msg.data(), msg.size(), 256);
@@ -1158,39 +1125,17 @@ namespace net {
 
         const std::chrono::nanoseconds time_since_last_ipv4_ping = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_ping_time_ipv4);
         const std::chrono::nanoseconds time_since_last_ipv4_pong = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_pong_time_ipv4);
-        auto forge_ping_packet = [&]() -> std::vector<u8>
-            {
-                std::vector<u8> ping(13);
-                ping[0] = 1;
-                //ping.emplace(ping.begin() + 1, _user_id);
-                //ping.emplace(ping.begin() + 9, +local_addr);
-                write_to_ptr<s64_le>(ping, 1, user_id.load());
-                if (netInfo.localAddr == INADDR_ANY)
-                    WARN_LOG(Log::sceNet, "null-ip detected");
-                write_to_ptr<u32_le>(ping, 9, +netInfo.localAddr.load());
-                return ping;
-            };
-
         // Send a packet every 5 seconds and then every 500 ms until reply is received
         if (time_since_last_ipv4_pong >= 5s && time_since_last_ipv4_ping > 500ms)
         {
             // Counts as an attempt either way, so a ping held back below is retried in 500ms.
             last_ping_time_ipv4 = std::chrono::steady_clock::now();
 
-            // RPCN only records a ping for a signed-in session, so the keep-alive lives and dies
-            // with it. The first one goes out as soon as this agent exists, right after login.
-            if (!npAuthServer || !npAuthServer->IsLoggedIn()) {
-                ERROR_LOG(Log::Signaling, "ProcessNATResponses called while not signed in");
-            }
-            // NEVER send 0.0.0.0 as your localAddr
-            else if (netInfo.localAddr == INADDR_ANY) {
-                ERROR_LOG(Log::Signaling, "ProcessNATResponses called without a localAddr: user id %lld, local address %s, server %s",
-                    (long long)user_id.load(), ip2str(netInfo.localAddr.load()).c_str(), STUN_addr ? "resolved" : "unresolved");
-            } else {
-                const auto ping = forge_ping_packet();
-
+            // The server decides what goes in it, and whether one can go out at all. The first
+            // is sent as soon as this agent exists, right after login.
+            const std::vector<u8> ping = npAuthServer ? npAuthServer->SignalingPing() : std::vector<u8>();
+            if (!ping.empty() && STUN_addr) {
                 struct sockaddr_in* addr = reinterpret_cast<struct sockaddr_in*>(STUN_addr->ai_addr);
-                addr->sin_port = htons(SCE_RPCN_PORT);
 
                 INFO_LOG(Log::Signaling, "PING -> RPCN");
                 if (!send_upnp_packet(ping, addr))

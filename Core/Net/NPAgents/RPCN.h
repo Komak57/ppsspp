@@ -127,6 +127,9 @@ namespace net {
 			bool IsLoggedIn() const override { return loggedIn; }
 			u32 ServerVersion() const override { return serverVersion_; }
 			bool VersionRefused() const override { return versionRefused_; }
+			addrinfo* SignalingServer() override;
+			std::vector<u8> SignalingPing() override;
+			bool SignalingPong(const std::vector<u8>& msg, u32* addr, u16* port) override;
 			void start_read_thread();
 			void stop_read_thread();
 
