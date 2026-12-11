@@ -832,8 +832,8 @@ EXEC_AND_LIB_FILES := \
   $(SRC)/Core/Net/Buffer.cpp \
   $(SRC)/Core/Net/NPAgent.cpp \
   $(SRC)/Core/Net/InfraServerList.cpp \
-  $(SRC)/Core/Net/NPAgents/PSNAuthAgent.cpp \
-  $(SRC)/Core/Net/NPAgents/PSNAgent.cpp \
+  $(SRC)/Core/Net/NPAgents/PSN.cpp \
+  $(SRC)/Core/Net/NPAgents/FakePSN.cpp \
   $(SRC)/Core/Net/NPAgents/RPCN.cpp \
   $(SRC)/Core/Net/NPAgents/RPCNHelpers.cpp \
   $(SRC)/Core/Net/NPAgents/RPCNBeta.cpp \

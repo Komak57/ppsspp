@@ -730,8 +730,10 @@ add_library(Core STATIC
 	Net/NPAgents/RPCNBeta.cpp
 	Net/NPAgents/RPCNBetaHelpers.h
 	Net/NPAgents/RPCNBetaHelpers.cpp
-	Net/NPAgents/PSNAgent.cpp
-	Net/NPAgents/PSNAuthAgent.cpp
+	Net/NPAgents/PSN.h
+	Net/NPAgents/PSN.cpp
+	Net/NPAgents/FakePSN.h
+	Net/NPAgents/FakePSN.cpp
 	Net/SIGAgents/PSNSigAgent.cpp
 	Net/Buffer.h
 	Net/Buffer.cpp

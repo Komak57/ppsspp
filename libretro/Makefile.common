@@ -1019,8 +1019,8 @@ SOURCES_CXX += \
 		   $(COREDIR)/Net/Buffer.cpp \
 		   $(COREDIR)/Net/NPAgent.cpp \
 		   $(COREDIR)/Net/InfraServerList.cpp \
-		   $(COREDIR)/Net/NPAgents/PSNAuthAgent.cpp \
-		   $(COREDIR)/Net/NPAgents/PSNAgent.cpp \
+		   $(COREDIR)/Net/NPAgents/PSN.cpp \
+		   $(COREDIR)/Net/NPAgents/FakePSN.cpp \
 		   $(COREDIR)/Net/NPAgents/RPCN.cpp \
 		   $(COREDIR)/Net/NPAgents/RPCNHelpers.cpp \
 		   $(COREDIR)/Net/NPAgents/RPCNBeta.cpp \

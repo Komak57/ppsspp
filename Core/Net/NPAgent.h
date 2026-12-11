@@ -615,27 +615,6 @@ namespace net {
 
 	};
 
-	class PSNAgent : public NPAgent {
-	public:
-		~PSNAgent();
-		PSNAgent(std::string host, int port);
-
-		bool Connect(int maxTries = 1, double timeout = 10.0f, bool* cancelConnect = nullptr) override;
-		void Disconnect() override;
-		bool Login(const char* npid, const char* token, const char* password, std::optional<NpCallback> cb = std::nullopt) override;
-		int GetServers(SceNpCommunicationId npTitleId, std::optional<NpCallback> cb = std::nullopt) override;
-
-		int GetWorldInfo(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, int server_id, SceNpCommunicationId npTitleId) override;
-		int RequestSignalingInfo(std::string npid, u32 conn_id, bool isNetInfo = false) override;
-		int SearchRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2SearchRoomRequest> req) override;
-		int CreateJoinRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2CreateJoinRoomRequest> req) override;
-
-		void start_read_thread() override;
-		void stop_read_thread() override;
-	private:
-		bool running = false;
-	};
-
 	class NPAuthAgent : public HTTPS {
 	public:
 		virtual ~NPAuthAgent() = default;
@@ -672,6 +651,8 @@ namespace net {
 		// Only to be used for bring-up and debugging.
 		uintptr_t sock() const { if (tls.enabled) return tls.netCtx.fd; else return sock_; }
 		bool IsConnected() { return connected; }
+		// False for a backend that answers everything itself: there is nothing to resolve.
+		virtual bool NeedsServer() const { return true; }
 		// Connected and signed in. False again after any error, until the next sign-in.
 		virtual bool IsLoggedIn() const { return connected; }
 		// The protocol version the server announced on the last Connect(), 0 if it has none.
@@ -730,21 +711,6 @@ namespace net {
 		SceNpCommunicationId commId;
 		// One writer at a time: requests come from the emulated threads and from reply callbacks.
 		std::mutex sendMtx_;
-	};
-	class PSNAuthAgent : public NPAuthAgent {
-	public:
-		~PSNAuthAgent();
-		PSNAuthAgent(std::string host, int port);
-		std::unique_ptr<NPAgent> CreateAgent() override;
-		bool Connect(int maxTries = 2, double timeout = 20.0f, bool* cancelConnect = nullptr) override;
-		void Disconnect() override;
-		bool Login(const char* npid, const char* token, const char* password, std::optional<NpCallback> cb = std::nullopt) override;
-		NPAgentType GetAuthType() const override { return NPAgentType::PSN; }
-		int GetServers(SceNpCommunicationId npTitleId, std::optional<NpCallback> cb = std::nullopt) override;
-		bool RequestTicket(const NpTicketRequest& request, NpTicketCallback cb) override;
-		// The unsigned ticket this agent hands out. Also what sceNpAuth falls back to when a
-		// real server gives none.
-		static std::vector<u8> BuildTicket(const NpTicketRequest& request);
 	};
 	std::unique_ptr<NPAuthAgent> CreateNPAuthAgent(NPAgentType type, std::string host = "", int port = 0);
 	std::unique_ptr<NPAgent> CreateNPAgent(NPAgentType type, std::string host = "", int port = 0);

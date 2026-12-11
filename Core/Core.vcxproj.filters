@@ -1429,10 +1429,10 @@
     <ClCompile Include="HW\GranularMixer.cpp">
       <Filter>HW</Filter>
     </ClCompile>
-    <ClCompile Include="Net\NPAgents\PSNAgent.cpp">
+    <ClCompile Include="Net\NPAgents\PSN.cpp">
       <Filter>Net\NPAgents</Filter>
     </ClCompile>
-    <ClCompile Include="Net\NPAgents\PSNAuthAgent.cpp">
+    <ClCompile Include="Net\NPAgents\FakePSN.cpp">
       <Filter>Net\NPAgents</Filter>
     </ClCompile>
     <ClCompile Include="Net\NPAgents\RPCN.cpp">
@@ -2398,6 +2398,12 @@
       <Filter>Net</Filter>
     </ClInclude>
     <ClInclude Include="Net\NPAgents\RPCN.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\NPAgents\PSN.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\NPAgents\FakePSN.h">
       <Filter>Net</Filter>
     </ClInclude>
     <ClInclude Include="Net\NPAgents\RPCNBeta.h">

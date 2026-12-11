@@ -137,9 +137,9 @@ static void NpConnectWorker(std::shared_ptr<NpConnectJob> job) {
 	SetCurrentThreadName("NpConnect");
 	net::NPAuthAgent *agent = job->agent.get();
 	NpConnectError error = NpConnectError::None;
-	if (job->host.empty()) {
+	if (agent->NeedsServer() && job->host.empty()) {
 		error = NpConnectError::NoServer;
-	} else if (!agent->Resolve()) {
+	} else if (agent->NeedsServer() && !agent->Resolve()) {
 		error = NpConnectError::ResolveFailed;
 	} else if (!agent->Connect(1, NP_HANDSHAKE_TIMEOUT_S)) {
 		error = agent->VersionRefused() ? NpConnectError::VersionMismatch : NpConnectError::ConnectFailed;

@@ -176,6 +176,8 @@
     <ClInclude Include="..\..\Core\Net\SIGAgent.h" />
     <ClInclude Include="..\..\Core\Net\NPAgents\RPCNHelpers.h" />
     <ClInclude Include="..\..\Core\Net\NPAgents\RPCN.h" />
+    <ClInclude Include="..\..\Core\Net\NPAgents\PSN.h" />
+    <ClInclude Include="..\..\Core\Net\NPAgents\FakePSN.h" />
     <ClInclude Include="..\..\Core\Net\NPAgents\RPCNBeta.h" />
     <ClInclude Include="..\..\Core\Net\NPAgents\RPCNBetaHelpers.h" />
     <ClInclude Include="..\..\Core\HLE\sceReg.h" />
@@ -473,8 +475,8 @@
     <ClCompile Include="..\..\Core\Net\HTTPS.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgent.cpp" />
     <ClCompile Include="..\..\Core\Net\InfraServerList.cpp" />
-    <ClCompile Include="..\..\Core\Net\NPAgents\PSNAgent.cpp" />
-    <ClCompile Include="..\..\Core\Net\NPAgents\PSNAuthAgent.cpp" />
+    <ClCompile Include="..\..\Core\Net\NPAgents\PSN.cpp" />
+    <ClCompile Include="..\..\Core\Net\NPAgents\FakePSN.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgents\RPCN.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgents\RPCNBeta.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgents\RPCNBetaHelpers.cpp" />

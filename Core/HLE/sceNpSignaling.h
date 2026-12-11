@@ -310,6 +310,10 @@ enum class NpNotificationType {
 // the event is queued. Anything else a server's notification calls for is that backend's job.
 int sceNpSignalingReceiveNotification(NpNotificationType type, const void *object);
 
+// The same deep copy for a request's reply, where the backend has a whole room to hand over.
+// Returns the address of the SceNpMatching2RoomDataInternal, or 0 if the context is unknown.
+u32 sceNpSignalingCopyRoomData(SceNpMatching2ContextId ctxId, const NpRoomDataInternal &room);
+
 int sceNpSignalingInit(int threadStackSize, u32 theadPriority);
 int sceNpSignalingStop();
 int sceNpSignalingTerm();

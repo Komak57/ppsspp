@@ -829,7 +829,7 @@ static int sceNpMatching2ContextStart(int ctxId)
 		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE);
 
 	int ret = SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE;
-	if (npAuthServer->GetAuthType() == net::NPAgentType::PSN || (npAuthServer->GetAuthType() == net::NPAgentType::RPCN && npServer->IsConnected())) {
+	if (npAuthServer->GetAuthType() != net::NPAgentType::RPCN || npServer->IsConnected()) {
 		ret = npServer->GetServers(npTitleId);
 	}
 

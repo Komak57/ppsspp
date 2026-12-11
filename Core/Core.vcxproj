@@ -559,8 +559,8 @@
     <ClCompile Include="Net\NpMatching2Cache.cpp" />
     <ClCompile Include="Net\NPAgent.cpp" />
     <ClCompile Include="Net\InfraServerList.cpp" />
-    <ClCompile Include="Net\NPAgents\PSNAgent.cpp" />
-    <ClCompile Include="Net\NPAgents\PSNAuthAgent.cpp" />
+    <ClCompile Include="Net\NPAgents\PSN.cpp" />
+    <ClCompile Include="Net\NPAgents\FakePSN.cpp" />
     <ClCompile Include="Net\NPAgents\RPCN.cpp" />
     <ClCompile Include="Net\NPAgents\RPCNBeta.cpp" />
     <ClCompile Include="Net\NPAgents\RPCNBetaHelpers.cpp" />
@@ -1100,6 +1100,8 @@
     <ClInclude Include="Net\Buffer.h" />
     <ClInclude Include="Net\NPAgents\RPCNHelpers.h" />
     <ClInclude Include="Net\NPAgents\RPCN.h" />
+    <ClInclude Include="Net\NPAgents\PSN.h" />
+    <ClInclude Include="Net\NPAgents\FakePSN.h" />
     <ClInclude Include="Net\NPAgents\RPCNBeta.h" />
     <ClInclude Include="Net\NPAgents\RPCNBetaHelpers.h" />
     <ClInclude Include="Net\HTTPConnection.h" />

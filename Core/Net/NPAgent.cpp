@@ -1,5 +1,7 @@
 #include "Core/Net/NPAgent.h"
 #include "Core/Net/NPAgents/RPCN.h"
+#include "Core/Net/NPAgents/PSN.h"
+#include "Core/Net/NPAgents/FakePSN.h"
 #include "Common/Net/SocketCompat.h"
 #include "Common/Net/URL.h"
 
@@ -763,18 +765,18 @@ namespace net {
 namespace net {
 	std::unique_ptr<NPAuthAgent> CreateNPAuthAgent(NPAgentType type, std::string host, int port) {
 		switch (type) {
-		case NPAgentType::PSN: return std::make_unique<PSNAuthAgent>(host, port);
+		case NPAgentType::PSN: return std::make_unique<PSN::Auth>(host, port);
 		case NPAgentType::RPCN: return std::make_unique<RPCN::Auth>(host, port);
-		case NPAgentType::FAKE_PSN: return std::make_unique<PSNAuthAgent>(host, port);
+		case NPAgentType::FAKE_PSN: return std::make_unique<FakePSN::Auth>();
 		}
 		return nullptr;
 	}
 
 	std::unique_ptr<NPAgent> CreateNPAgent(NPAgentType type, std::string host, int port) {
 		switch (type) {
-		case NPAgentType::PSN: return std::make_unique<PSNAgent>(host, port);
+		case NPAgentType::PSN: return std::make_unique<PSN::Matching>(host, port);
 		case NPAgentType::RPCN: return std::make_unique<RPCN::Matching>(host, port);
-		case NPAgentType::FAKE_PSN: return std::make_unique<PSNAgent>(host, port);
+		case NPAgentType::FAKE_PSN: return std::make_unique<FakePSN::Matching>();
 		}
 		return nullptr;
 	}

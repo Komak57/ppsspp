@@ -575,6 +575,16 @@ int sceNpSignalingReceiveNotification(NpNotificationType type, const void *objec
 	return notifyRoomEventHandler(roomId, memberId, (SceNpMatching2Event)entry.event, ptr);
 }
 
+u32 sceNpSignalingCopyRoomData(SceNpMatching2ContextId ctxId, const NpRoomDataInternal &room) {
+	auto context = ctx.find(ctxId);
+	if (context == ctx.end()) {
+		return 0;
+	}
+	auto sce = NpAlloc<SceNpMatching2RoomDataInternal>();
+	CopyRoomData(room, sce, NpGetNpId(), context->second->include_onlinename, context->second->include_avatarurl);
+	return sce.ptr;
+}
+
 InetSocket* CreateSignalingSocket(u16 port, u16 vport, int domain, int type, int protocol) {
 	int index;
 	int hostErrno = 0;
