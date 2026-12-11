@@ -33,115 +33,6 @@ enum class PacketType : u8
 	ServerInfo,
 };
 
-enum class CommandType : u16
-{
-	Login,
-	Terminate,
-	Create,
-	SendToken,
-	SendResetToken,
-	ResetPassword,
-	ResetState,
-	AddFriend,
-	RemoveFriend,
-	AddBlock,
-	RemoveBlock,
-	GetServerList,
-	GetWorldList,
-	CreateRoom,
-	JoinRoom,
-	LeaveRoom,
-	SearchRoom,
-	GetRoomDataExternalList,
-	SetRoomDataExternal,
-	GetRoomDataInternal,
-	SetRoomDataInternal,
-	GetRoomMemberDataInternal,
-	SetRoomMemberDataInternal,
-	SetUserInfo,
-	PingRoomOwner,
-	SendRoomMessage,
-	RequestSignalingInfos,
-	RequestTicket,
-	SendMessage,
-	GetBoardInfos,
-	RecordScore,
-	RecordScoreData,
-	GetScoreData,
-	GetScoreRange,
-	GetScoreFriends,
-	GetScoreNpid,
-	GetNetworkTime,
-	TusSetMultiSlotVariable,
-	TusGetMultiSlotVariable,
-	TusGetMultiUserVariable,
-	TusGetFriendsVariable,
-	TusAddAndGetVariable,
-	TusTryAndSetVariable,
-	TusDeleteMultiSlotVariable,
-	TusSetData,
-	TusGetData,
-	TusGetMultiSlotDataStatus,
-	TusGetMultiUserDataStatus,
-	TusGetFriendsDataStatus,
-	TusDeleteMultiSlotData,
-	SetPresence,
-	CreateRoomGUI,
-	JoinRoomGUI,
-	LeaveRoomGUI,
-	GetRoomListGUI,
-	SetRoomSearchFlagGUI,
-	GetRoomSearchFlagGUI,
-	SetRoomInfoGUI,
-	GetRoomInfoGUI,
-	QuickMatchGUI,
-	SearchJoinRoomGUI,
-};
-
-enum class NotificationType : u16
-{
-	UserJoinedRoom,
-	UserLeftRoom,
-	RoomDestroyed,
-	UpdatedRoomDataInternal,
-	UpdatedRoomMemberDataInternal,
-	FriendQuery,  // Other user sent a friend request
-	FriendNew,    // Add a friend to the friendlist(either accepted a friend request or friend accepted it)
-	FriendLost,   // Remove friend from the friendlist(user removed friend or friend removed friend)
-	FriendStatus, // Set status of friend to Offline or Online
-	RoomMessageReceived,
-	MessageReceived,
-	FriendPresenceChanged,
-	SignalingHelper,
-	MemberJoinedRoomGUI,
-	MemberLeftRoomGUI,
-	RoomDisappearedGUI,
-	RoomOwnerChangedGUI,
-	UserKickedGUI,
-	QuickMatchCompleteGUI,
-};
-constexpr const char* NotificationTypeNames[] = {
-	"UserJoinedRoom",
-	"UserLeftRoom",
-	"RoomDestroyed",
-	"UpdatedRoomDataInternal",
-	"UpdatedRoomMemberDataInternal",
-	"FriendQuery",
-	"FriendNew",
-	"FriendLost",
-	"FriendStatus",
-	"RoomMessageReceived",
-	"MessageReceived",
-	"FriendPresenceChanged",
-	"SignalingHelper",
-	"MemberJoinedRoomGUI",
-	"MemberLeftRoomGUI",
-	"RoomDisappearedGUI",
-	"RoomOwnerChangedGUI",
-	"UserKickedGUI",
-	"QuickMatchCompleteGUI",
-};
-
 enum class rpcn_state
 {
 	failure_no_failure,
@@ -284,7 +175,10 @@ public:
 	~Packet();
 
 	// Supplies header to packet data
-	bool Pack(CommandType command, u64 packet_id);
+	bool Pack(u16 command, u64 packet_id);
+	// Each backend has its own table of command ids.
+	template <typename Command>
+	bool Pack(Command command, u64 packet_id) { return Pack(static_cast<u16>(command), packet_id); }
 
 	void Write(u8 data);
 	void Write(u16 data);

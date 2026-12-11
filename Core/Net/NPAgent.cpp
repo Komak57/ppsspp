@@ -50,7 +50,7 @@ Packet::~Packet() {
 }
 // NOTE: no local htonll here - it's a macro on macOS (__DARWIN_OSSwapInt64) and
 // an inline function in winsock2.h on Windows; defining our own breaks both.
-bool Packet::Pack(CommandType command, u64 packet_id) {
+bool Packet::Pack(u16 command, u64 packet_id) {
 	const int packet_size = this->data_length + RPCN_HEADER_SIZE;
 
 	// Transfer data from dataPtr to allocate space for HEADER
