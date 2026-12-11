@@ -20,7 +20,8 @@
 #include <Core/Config.h>
 #include <Core/Util/PortManager.h>
 #include <Core/Debugger/Np2Printer.h>
-#include <Core/Net/SIGAgent.h>
+#include "Core/Net/NPAgent.h"
+#include "Core/HLE/sceNpSignaling.h"
 #include <Core/System.h>
 #include "Core/HLE/sceRtc.h"
 #include <Core/HLE/SocketManager.h>
@@ -2307,16 +2308,21 @@ namespace net {
 		return resolved;
 	}
 
-	// 1, our user id, our local address. RPCN only records it for a signed-in session.
+	// 1, our user id, our local address. RPCN only records it for a signed-in session. The
+	// signaling agent only exists while signed in, so being asked without one is a fault
+	// worth showing.
 	std::vector<u8> RPCNBeta::Auth::SignalingPing() {
+		auto n = GetI18NCategory(I18NCat::NETWORKING);
 		if (!IsLoggedIn()) {
 			ERROR_LOG(Log::Signaling, "Signaling keep-alive held back: not signed in");
+			g_OSD.Show(OSDType::MESSAGE_ERROR, std::string(n->T("SH: Keep-alive held back, not signed in")), 0.0f, "sigkeepalive");
 			return {};
 		}
 		const u32 localAddr = netInfo.localAddr.load();
 		// NEVER send 0.0.0.0 as your localAddr
 		if (localAddr == INADDR_ANY) {
 			ERROR_LOG(Log::Signaling, "Signaling keep-alive held back: no local address (user id %lld)", (long long)user_id.load());
+			g_OSD.Show(OSDType::MESSAGE_ERROR, std::string(n->T("SH: Keep-alive held back, no local address")), 0.0f, "sigkeepalive");
 			return {};
 		}
 		std::vector<u8> ping(13);

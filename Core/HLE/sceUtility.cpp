@@ -67,7 +67,8 @@
 // #include "Core/Net/SignalingHandler.h"
 #include "Core/HLE/sceNp.h"
 #include "Core/HLE/SocketManager.h"
-#include "Core/Net/SIGAgent.h"
+#include "Core/Net/NPAgent.h"
+#include "Core/HLE/sceNpSignaling.h"
 
 #define PSP_AV_MODULE_AVCODEC     0
 #define PSP_AV_MODULE_SASCORE     1
@@ -1602,7 +1603,7 @@ static int sceUtilityNpSigninShutdownStart() {
 		if (g_socketManager.CreateP2PSocket() == INVALID_SOCKET)
 			return hleLogError(Log::sceNet, SCE_NP_SIGNALING_ERROR_TOO_MANY_CONN, "P2P Socket could not be created");
 
-		sigServer = InitSigAgent((net::NPAgentType)g_Config.proInfraServerType);
+		sigServer = net::InitSigAgent();
 		if (!sigServer || !sigServer->IsInitialized())
 			return hleLogError(Log::sceNet, SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND, "UPnP Signaling agent could not be started");
 		// The login reply set our NP ID before this agent existed.

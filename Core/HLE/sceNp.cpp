@@ -43,7 +43,8 @@
 #include "Core/HLE/sceKernelThread.h"
 #include "sceKernelMemory.h"
 #include "ErrorCodes.h"
-#include "Core/Net/SIGAgent.h"
+#include "Core/Net/NPAgent.h"
+#include "Core/HLE/sceNpSignaling.h"
 // #include <Core/Net/SignalingHandler.h>
 
 

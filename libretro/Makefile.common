@@ -1027,8 +1027,6 @@ SOURCES_CXX += \
 		   $(COREDIR)/Net/NPAgents/RPCNBetaHelpers.cpp \
 		   $(COREDIR)/Net/HTTPConnection.cpp \
 		   $(COREDIR)/Net/HTTPS.cpp \
-		   $(COREDIR)/Net/SIGAgent.cpp \
-		   $(COREDIR)/Net/SIGAgents/PSNSigAgent.cpp \
 	       $(COREDIR)/Util/GameDB.cpp \
 	       $(CORE_DIR)/UI/GameInfoCache.cpp
 

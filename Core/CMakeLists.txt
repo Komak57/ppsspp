@@ -720,8 +720,6 @@ add_library(Core STATIC
 	Net/NPAgent.cpp
 	Net/InfraServerList.h
 	Net/InfraServerList.cpp
-	Net/SIGAgent.h
-	Net/SIGAgent.cpp
 	Net/NPAgents/RPCN.h
 	Net/NPAgents/RPCN.cpp
 	Net/NPAgents/RPCNHelpers.h
@@ -734,7 +732,6 @@ add_library(Core STATIC
 	Net/NPAgents/PSN.cpp
 	Net/NPAgents/FakePSN.h
 	Net/NPAgents/FakePSN.cpp
-	Net/SIGAgents/PSNSigAgent.cpp
 	Net/Buffer.h
 	Net/Buffer.cpp
 	Net/HTTPS.h

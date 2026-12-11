@@ -564,8 +564,6 @@
     <ClCompile Include="Net\NPAgents\RPCN.cpp" />
     <ClCompile Include="Net\NPAgents\RPCNBeta.cpp" />
     <ClCompile Include="Net\NPAgents\RPCNBetaHelpers.cpp" />
-    <ClCompile Include="Net\SIGAgent.cpp" />
-    <ClCompile Include="Net\SIGAgents\PSNSigAgent.cpp" />
     <ClCompile Include="Replay.cpp" />
     <ClCompile Include="Compatibility.cpp" />
     <ClCompile Include="Config.cpp" />

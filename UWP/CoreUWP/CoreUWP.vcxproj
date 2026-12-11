@@ -173,7 +173,6 @@
     <ClInclude Include="..\..\Core\Net\HTTPS.h" />
     <ClInclude Include="..\..\Core\Net\NPAgent.h" />
     <ClInclude Include="..\..\Core\Net\NpMatching2Cache.h" />
-    <ClInclude Include="..\..\Core\Net\SIGAgent.h" />
     <ClInclude Include="..\..\Core\Net\NPAgents\RPCNHelpers.h" />
     <ClInclude Include="..\..\Core\Net\NPAgents\RPCN.h" />
     <ClInclude Include="..\..\Core\Net\NPAgents\PSN.h" />
@@ -481,8 +480,6 @@
     <ClCompile Include="..\..\Core\Net\NPAgents\RPCNBeta.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgents\RPCNBetaHelpers.cpp" />
     <ClCompile Include="..\..\Core\Net\NpMatching2Cache.cpp" />
-    <ClCompile Include="..\..\Core\Net\SIGAgent.cpp" />
-    <ClCompile Include="..\..\Core\Net\SIGAgents\PSNSigAgent.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgents\RPCNHelpers.cpp" />
     <ClCompile Include="..\..\ext\mbedtls\library\aes.c">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>

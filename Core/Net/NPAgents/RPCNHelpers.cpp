@@ -6,7 +6,8 @@
 #include <Core/Config.h>
 #include <Core/HLE/sceRtc.h>
 #include <Core/HLE/sceKernelMemory.h>
-#include <Core/Net/SIGAgent.h>
+#include "Core/Net/NPAgent.h"
+#include "Core/HLE/sceNpSignaling.h"
 
 u32 RPCNHelpers::RegisterIp(const flatbuffers::Vector<u8>* vec) {
 	if (vec->size() == 4)

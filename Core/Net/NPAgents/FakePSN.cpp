@@ -280,6 +280,8 @@ namespace net {
 		user_id.store(1);
 		NpSetNpId(g_Config.sInfraNpId);
 		loggedIn_ = true;
+		// No server to ask: network time is the PSP's own clock.
+		__RtcSetCurrentNetworkTick(__RtcGetCurrentTick());
 		if (cb && cb->callback) {
 			NpResponse resp{};
 			resp.error = (int)ErrorType::NoError;

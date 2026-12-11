@@ -6,7 +6,8 @@
 #include <mutex>
 #include "sceKernelThread.h"
 #include "proAdhoc.h"
-#include <Core/Net/SIGAgent.h>
+#include "Core/Net/NPAgent.h"
+#include "Core/HLE/sceNpSignaling.h"
 #include "Common/TimeUtil.h"
 #include "sceNp.h"
 

@@ -34,7 +34,8 @@
 #include "Core/HLE/__sceAudio.h"
 #include "Core/MIPS/MIPS.h"
 #include "Net/NPAgent.h"
-#include "Core/Net/SIGAgent.h"
+#include "Core/Net/NPAgent.h"
+#include "Core/HLE/sceNpSignaling.h"
 // #include "Net/SignalingHandler.h"
 
 static const int initialHz = 222000000;

@@ -840,8 +840,6 @@ EXEC_AND_LIB_FILES := \
   $(SRC)/Core/Net/NPAgents/RPCNBetaHelpers.cpp \
   $(SRC)/Core/Net/HTTPConnection.cpp \
   $(SRC)/Core/Net/HTTPS.cpp \
-  $(SRC)/Core/Net/SIGAgent.cpp \
-  $(SRC)/Core/Net/SIGAgents/PSNSigAgent.cpp \
   $(SRC)/Core/Util/VideoPlayer.cpp \
   $(SRC)/git-version.cpp
 
