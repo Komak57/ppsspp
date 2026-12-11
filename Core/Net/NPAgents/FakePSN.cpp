@@ -128,6 +128,21 @@ namespace net {
 				room.roomBinAttrInternal.push_back(std::move(attr));
 			}
 		}
+		// A server hands back both internal attribute slots whether or not the request filled
+		// them, empty if not. PSP2i creates its room with none and sets them straight after.
+		for (u16 id : { (u16)SCE_NP_MATCHING2_ROOM_BIN_ATTR_INTERNAL_1_ID, (u16)SCE_NP_MATCHING2_ROOM_BIN_ATTR_INTERNAL_2_ID }) {
+			bool have = false;
+			for (const NpRoomBinAttrInternal& attr : room.roomBinAttrInternal) {
+				have = have || attr.data.id == id;
+			}
+			if (!have) {
+				NpRoomBinAttrInternal attr;
+				attr.updateDate = now;
+				attr.updateMemberId = FIRST_MEMBER_ID;
+				attr.data.id = id;
+				room.roomBinAttrInternal.push_back(std::move(attr));
+			}
+		}
 
 		NpRoomMemberDataInternal me;
 		me.userInfo.npId = *NpGetNpId();
@@ -145,6 +160,13 @@ namespace net {
 				attr.data = ReadBinAttr(req->roomMemberBinAttrInternal[i]);
 				me.roomMemberBinAttrInternal.push_back(std::move(attr));
 			}
+		}
+		// The member's one attribute slot likewise.
+		if (me.roomMemberBinAttrInternal.empty()) {
+			NpRoomMemberBinAttrInternal attr;
+			attr.updateDate = now;
+			attr.data.id = SCE_NP_MATCHING2_ROOMMEMBER_BIN_ATTR_INTERNAL_1_ID;
+			me.roomMemberBinAttrInternal.push_back(std::move(attr));
 		}
 		room.members.push_back(std::move(me));
 
@@ -240,9 +262,52 @@ namespace net {
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal, SCE_NP_MATCHING2_OKAY, response.ptr);
 	}
 
-	// Nobody to deliver it to.
+	// A server delivers a broadcast to its sender as well, and PSP2i waits for its own to come
+	// back: it sends these with no callback and carries on from the message event.
 	int FakePSN::Matching::SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SendRoomMessageRequest* req) {
-		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_OKAY, 0);
+		if (rooms_.find(req->roomId) == rooms_.end()) {
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM, 0);
+		}
+		int result = notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_OKAY, 0);
+
+		NpRoomMessageInfo info;
+		info.roomId = req->roomId;
+		info.memberId = FIRST_MEMBER_ID;
+		info.castType = req->castType;
+		bool toMe = false;
+		switch (req->castType) {
+		case SCE_NP_MATCHING2_CASTTYPE_BROADCAST:
+			toMe = true;
+			break;
+		case SCE_NP_MATCHING2_CASTTYPE_UNICAST:
+			info.dst.push_back(req->dst.unicastTarget);
+			toMe = req->dst.unicastTarget == FIRST_MEMBER_ID;
+			break;
+		case SCE_NP_MATCHING2_CASTTYPE_MULTICAST:
+			if (req->dst.multicastTarget.memberId.IsValid()) {
+				for (u32 i = 0; i < req->dst.multicastTarget.memberIdNum; i++) {
+					const u16 target = req->dst.multicastTarget.memberId[i];
+					info.dst.push_back(target);
+					toMe = toMe || target == FIRST_MEMBER_ID;
+				}
+			}
+			break;
+		default:
+			break;
+		}
+		if (!toMe) {
+			return result;
+		}
+		info.hasSrcMember = true;
+		info.srcMember.npId = *NpGetNpId();
+		info.srcMember.hasOnlineName = true;
+		info.srcMember.onlineName = online_name;
+		if (req->msgLen != 0 && Memory::IsValidRange(req->msg.ptr, req->msgLen)) {
+			const u8* msg = Memory::GetPointerUnchecked(req->msg.ptr);
+			info.msg.assign(msg, msg + req->msgLen);
+		}
+		sceNpSignalingReceiveNotification(NpNotificationType::RoomMessageReceived, &info);
+		return result;
 	}
 
 	int FakePSN::Matching::SetUserInfo(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetUserInfoRequest* req) {
@@ -280,8 +345,12 @@ namespace net {
 		user_id.store(1);
 		NpSetNpId(g_Config.sInfraNpId);
 		loggedIn_ = true;
-		// No server to ask: network time is the PSP's own clock.
+		// No server to ask: network time is the PSP's own clock, and the address the world
+		// would see us at is the one we have.
 		__RtcSetCurrentNetworkTick(__RtcGetCurrentTick());
+		netInfo.publicAddr.store(netInfo.localAddr.load());
+		netInfo.publicPort.store(SCE_SIGN_PORT);
+		netInfo.natType.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2);
 		if (cb && cb->callback) {
 			NpResponse resp{};
 			resp.error = (int)ErrorType::NoError;
