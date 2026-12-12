@@ -956,8 +956,41 @@ static int sceNpServiceGetMemoryStat(u32 memStatAddr) {
 }
 
 // FIXME: On Patapon 3 the Arg is pointing to a String, but based on RPCS3 the Arg is an Id integer ?
+// The title the lookup context was made for. Only one context is handed out (id 1).
+static std::string npLookupTitleId;
+
+// Stands in for the Title Small Storage file of a title whose server is gone. Empty for a
+// title we have nothing for.
+static std::vector<u8> NpFakeTitleSmallStorage(const std::string &titleId) {
+	std::u16string text;
+	if (titleId == "NPWR01693") {
+		// White Knight Chronicles: Origins (UCES01511, FUN_089955e0 and FUN_08995478). UTF-16,
+		// one section per language. Inside it: 30 unlock flags ('0' or '1', kept in the
+		// save once the message is confirmed), a heading line, then the message. Exactly one
+		// LF after each part.
+		static const char16_t * const languages[] = {
+			u"Japanese", u"English", u"French", u"Spanish", u"German", u"Italian", u"U.S.English",
+		};
+		for (const char16_t *language : languages) {
+			text += u"<";
+			text += language;
+			text += u">\n000000000000000000000000000000\nPPSSPP\nNo news from the server.\n</";
+			text += language;
+			text += u">\n";
+		}
+	}
+	std::vector<u8> blob;
+	blob.reserve(text.size() * 2);
+	for (char16_t c : text) {
+		blob.push_back((u8)(c & 0xFF));
+		blob.push_back((u8)(c >> 8));
+	}
+	return blob;
+}
+
 static int sceNpLookupCreateTransactionCtx(u32 lookupTitleCtxIdAddr) {
 	const char *titleID = Memory::GetCharPointer(lookupTitleCtxIdAddr);
+	npLookupTitleId = titleID ? titleID : "";
 	// Patapon 3 will only Destroy if returned Id > 0. Is 0 a valid id? Probably not.
 	return hleLogWarning(Log::sceNet, 1, "UNIMPL - title ID: %s", titleID ? titleID : "N/A"); // returning dummy transaction id
 }
@@ -971,8 +1004,35 @@ static int sceNpLookupDestroyTransactionCtx(s32 transId) {
 // Patapon 3 always set Arg5 to 0
 // Addr args have something to do with GameUpdate?
 // FIXME: maxSize and contentLength are u64 based on https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/Cell/Modules/sceNp.cpp ? But on Patapon 3 optionAddr will be deadbeef if maxSize is u64 ?
+// The firmware fetches <commId>-0.tss over HTTPS and returns 0 whatever happens: the caller
+// only learns the outcome from *contentLength, which stays untouched on a failure
+// (np_service.prx 0xbb64, FUN_0000bc0c, FUN_00006bf4). No server we speak to has these
+// files, so a title we know gets a stand-in and the rest get what a 404 gives: length 0,
+// buffer untouched.
 static int sceNpLookupTitleSmallStorage(s32 transId, u32 dataAddr, u32 maxSize, u32 contentLengthAddr, u32 optionAddr) {
-	return hleLogError(Log::sceNet, 0, "UNIMPL");
+	if (maxSize > 0x10000) {
+		return hleLogError(Log::sceNet, 0x80550704, "maxSize too large");
+	}
+	// With an option the firmware does nothing at all.
+	if (optionAddr != 0 || !Memory::IsValidAddress(contentLengthAddr)) {
+		return hleLogWarning(Log::sceNet, 0, "nothing done");
+	}
+	const std::vector<u8> blob = NpFakeTitleSmallStorage(npLookupTitleId);
+	// A file that doesn't fit is a failure, which leaves everything as it was.
+	if (blob.size() > maxSize || (!blob.empty() && !Memory::IsValidRange(dataAddr, (u32)blob.size()))) {
+		return hleLogError(Log::sceNet, 0, "TSS data doesn't fit");
+	}
+	if (!blob.empty()) {
+		Memory::Memcpy(dataAddr, blob.data(), (u32)blob.size(), "NpLookupTitleSmallStorage");
+	}
+	Memory::WriteUnchecked_U32((u32)blob.size(), contentLengthAddr);
+	return hleLogWarning(Log::sceNet, 0, "%d bytes of TSS data for '%s'", (int)blob.size(), npLookupTitleId.c_str());
+}
+
+// transId: id returned from sceNpLookupCreateTransactionCtx
+// Nothing here runs in the background, so there is nothing to abort.
+static int sceNpLookupAbortTransaction(s32 transId) {
+	return hleLogWarning(Log::sceNet, 0, "UNIMPL");
 }
 
 // On Resistance Retribution:
@@ -1058,7 +1118,10 @@ const HLEFunction sceNpService[] = {
 	{0X788F2B5E, nullptr,											"sceNpRosterAddFriendListEntry",        'i', "" },
 	{0XA01443AA, nullptr,											"sceNpRosterGetBlockListEntryCount",    'i', "" },
 	{0X250488F9, &WrapI_U<sceNpServiceGetMemoryStat>,				"sceNpServiceGetMemoryStat",            'i', "" },
-	{0X4B4E4E71, nullptr,											"sceNpLookupAbortTransaction ",         'i', "" },
+	{0X4B4E4E71, &WrapI_I<sceNpLookupAbortTransaction>,				"sceNpLookupAbortTransaction",          'i', "i"      },
+	{0x174d0d24, nullptr,											"sceNpService_174d0d24",                'i', "" },
+	{0x268c009d, nullptr,											"sceNpService_268c009d",                'i', "" },
+	{0xfc0bc8db, nullptr,											"sceNpService_fc0bc8db",                'i', "" },
 	// Extracted from PSP2i Debugging - FoxLovesYou
 	{0x1da3e950, &WrapI_U<sceNpManagerSigninUpdateInitStart>,		"sceNpManagerSigninUpdateInitStart",	'i', "x"   },
 	{0x168b8de5, &WrapI_V<sceNpManagerSigninUpdateGetStatus>,		"sceNpManagerSigninUpdateGetStatus",	'i', ""   },

@@ -1485,8 +1485,8 @@ static int sceNpMatching2SetRoomDataInternal(int ctxId, u32 reqParamPtr, u32 opt
 	return SCE_NP_MATCHING2_OKAY;
 }
 
-/* Sends a Chat Message to relevant players?
- * @param reqParamPtr ? Request Information
+/* Sends a Chat Message to relevant players
+ * @param reqParamPtr SceNpMatching2SendRoomChatMessageRequest
  * @param optParam Pointer to SceNpMatching2RequestOptParam containing Callback information
  * @param assignedReqIdPtr Pointer to a pre-specified request id to be overwritten
  * @return 0; System Errors are entirely ignored
@@ -1518,7 +1518,57 @@ static int sceNpMatching2SendRoomChatMessage(int ctxId, u32 reqParamPtr, u32 opt
 	if (!npServer)
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomChatMessage, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
 
-	return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomChatMessage, SCE_NP_MATCHING2_OKAY, 0);
+	// No server we speak to carries chat, so nobody else hears this. The sender does, when
+	// the message is also for them, as a server would have sent it back.
+	auto req = PSPPointer<SceNpMatching2SendRoomChatMessageRequest>::Create(reqParamPtr);
+	const SceNpMatching2RoomId roomId = req->roomId;
+
+	NpRoomMessageInfo info;
+	info.roomId = roomId;
+	info.castType = req->castType;
+	for (const auto &member : npServer->cache.GetMembers(roomId)) {
+		if (member.userInfo.npId.Equals(*NpGetNpId())) {
+			info.memberId = member.memberId;
+			break;
+		}
+	}
+	bool toMe = false;
+	switch (req->castType) {
+	case SCE_NP_MATCHING2_CASTTYPE_BROADCAST:
+		toMe = true;
+		break;
+	case SCE_NP_MATCHING2_CASTTYPE_UNICAST:
+		info.dst.push_back(req->dst.unicastTarget);
+		toMe = req->dst.unicastTarget == info.memberId;
+		break;
+	case SCE_NP_MATCHING2_CASTTYPE_MULTICAST:
+		if (req->dst.multicastTarget.memberId.IsValid()) {
+			for (u32 i = 0; i < req->dst.multicastTarget.memberIdNum; i++) {
+				const u16 target = req->dst.multicastTarget.memberId[i];
+				info.dst.push_back(target);
+				toMe = toMe || target == info.memberId;
+			}
+		}
+		break;
+	default:
+		break;
+	}
+	if (req->msgLen != 0 && Memory::IsValidRange(req->msg.ptr, req->msgLen)) {
+		const u8 *msg = Memory::GetPointerUnchecked(req->msg.ptr);
+		info.msg.assign(msg, msg + req->msgLen);
+	}
+	NOTICE_LOG(Log::sceNp2, " - room %llu, cast %d to %d, from member %d, option %08x, %d bytes: %s", (unsigned long long)roomId, info.castType,
+		info.dst.empty() ? 0 : info.dst[0], info.memberId, (u32)req->option, (int)info.msg.size(), std::string(info.msg.begin(), info.msg.end()).c_str());
+
+	int result = notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomChatMessage, SCE_NP_MATCHING2_OKAY, 0);
+	if (toMe) {
+		info.hasSrcMember = true;
+		info.srcMember.npId = *NpGetNpId();
+		info.srcMember.hasOnlineName = true;
+		info.srcMember.onlineName = online_name;
+		sceNpSignalingReceiveNotification(NpNotificationType::RoomChatMessageReceived, &info);
+	}
+	return result;
 }
 
 /* Sets the Default Callback function for System Requests to be used when the functions optParam isn't provided
@@ -2308,17 +2358,18 @@ static int sceNpMatching2GrantRoomOwner(int ctxId, u32 reqParamPtr, u32 optParam
 	return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GrantRoomOwner, SCE_NP_MATCHING2_OKAY, 0);
 }
 
-/* Incomplete - Requests the cached list of member_id's in a room
- * @param roomId ?
- * @param sortMethod ?
- * @param memberId ?
- * @param memberIdNum ?
- * @return 0; or System Error
+/* The ids of everyone in a room, from what we know of it locally
+ * @param roomId u64, so it sits in the third and fourth argument registers
+ * @param sortMethod 0 or 1. The firmware hands the list over in the order it keeps it either way
+ * @param memberIdPtr u16 array to fill
+ * @param memberIdNum How many ids fit in it
+ * @return How many members the room has (which can be more than fit); or System Error
+ * @note np_matching2.prx 0x1dd4, ValidateRoomMemberIdListParam 0x2970, NpMatching2GetMemberIdListLocal 0x4e30
  */
-static int sceNpMatching2GetRoomMemberIdListLocal(int ctxId, u32 room_id_lower, u32 room_id_upper, u32 sortMethod, u32 memberId, u32 memberIdNum, u32 unknown)
+static int sceNpMatching2GetRoomMemberIdListLocal(int ctxId, u32 unused, u32 room_id_lower, u32 room_id_upper, u32 sortMethod, u32 memberIdPtr, u32 memberIdNum)
 {
-	SceNpMatching2RoomId room_id = (u64)room_id_lower | (u64)room_id_upper >> 32;
-	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d, %08x, %08x, %08x, %08x) at %08x", __FUNCTION__, ctxId, room_id, sortMethod, memberId, memberIdNum, currentMIPS->pc);
+	SceNpMatching2RoomId room_id = (u64)room_id_lower | ((u64)room_id_upper << 32);
+	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %016llx, %d, %08x, %d) at %08x", __FUNCTION__, ctxId, (unsigned long long)room_id, sortMethod, memberIdPtr, memberIdNum, currentMIPS->pc);
 
 	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
@@ -2327,15 +2378,30 @@ static int sceNpMatching2GetRoomMemberIdListLocal(int ctxId, u32 room_id_lower, 
 	if (!npMatching2Inited)
 		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_NOT_INITIALIZED);
 
+	// The firmware also wants each part of a PSN room id to be non-zero. RPCN counts its rooms
+	// from 1, so only an empty id is turned away.
 	if (room_id == 0)
-		return hleLogError(Log::sceNp2, 0x80550cc2);
+		return hleLogError(Log::sceNp2, 0x80550cc2, "invalid room id");
 
-	if (unknown > 2)
-		return hleLogError(Log::sceNp2, 0x80550cc6);
+	if (sortMethod >= 2)
+		return hleLogError(Log::sceNp2, 0x80550cc6, "invalid sort method");
 
+	auto _context = ctx.find(ctxId);
+	if (_context == ctx.end())
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND);
 
-	_dbg_assert_msg_(false, "FoxLovesYou is looking for more information about this system call!");
-	return SCE_NP_MATCHING2_OKAY;
+	if (!_context->second->started.load() || !npServer)
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND, "context not started");
+
+	if (!npServer->cache.Exists(room_id))
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND);
+
+	const auto members = npServer->cache.GetMembers(room_id);
+	for (u32 i = 0; i < members.size() && i < memberIdNum; i++) {
+		if (Memory::IsValidRange(memberIdPtr + i * 2, 2))
+			Memory::WriteUnchecked_U16(members[i].memberId, memberIdPtr + i * 2);
+	}
+	return hleLogInfo(Log::sceNp2, (int)members.size());
 }
 
 /* Changes or Sets Room Member updates
@@ -2433,16 +2499,96 @@ static int sceNpMatching2GetRoomMemberDataInternal(int ctxId, u32 reqParamPtr, u
 	return hleLogWarning(Log::sceNp2, SCE_NP_MATCHING2_OKAY, "UNTESTED");
 }
 
-/* Incomplete - Requests a list of extended information about members in a room
- * @param Parameters are unknown!
+/* Requests the internal data of everyone in a room
+ * @param reqParamPtr SceNpMatching2GetRoomMemberDataInternalListRequest
+ * @param optParam Pointer to SceNpMatching2RequestOptParam containing Callback information
+ * @param assignedReqIdPtr Pointer to a pre-specified request id to be overwritten
  * @return 0; or System Error
- * @note Placeholder until args are identified
+ * @note The firmware asks the server (np_matching2.prx 0x1c74, 0x674c). No server we speak to
+ *       has the request, so the answer is what we have kept of the room.
+ * @note Used by White Knight Chronicles [UCES-01511] [UCJS-10115]
  */
-static int sceNpMatching2GetRoomMemberDataInternalList(int ctxId)
+static int sceNpMatching2GetRoomMemberDataInternalList(int ctxId, u32 reqParamPtr, u32 optParamPtr, u32 assignedReqIdPtr)
 {
-	ERROR_LOG(Log::sceNp2, "UNIMPLEMENTED %s(%d) at %08x", __FUNCTION__, ctxId, currentMIPS->pc);
-	_dbg_assert_msg_(false, "FoxLovesYou is looking for more information about this system call!");
-	return -1;
+	WARN_LOG(Log::sceNp2, "UNTESTED %s(%d, %08x, %08x, %08x[%08x]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
+
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
+	if (0xfdf >= v)
+		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
+
+	
+	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
+	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
+
+	if (!npMatching2Inited)
+		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternalList, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_NOT_INITIALIZED), 0);
+
+	auto _context = ctx.find(ctxId);
+	if (_context == ctx.end())
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND);
+
+	if (!Memory::IsValidAddress(reqParamPtr) || !Memory::IsValidAddress(assignedReqIdPtr))
+		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternalList, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_INVALID_ARGUMENT), 0);
+
+	if (!npServer)
+		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternalList, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
+
+	
+	auto req = PSPPointer<SceNpMatching2GetRoomMemberDataInternalListRequest>::Create(reqParamPtr);
+	const SceNpMatching2RoomId roomId = req->roomId;
+
+	if (!npServer->cache.Exists(roomId))
+		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternalList, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM), 0);
+
+	const auto members = npServer->cache.GetMembers(roomId);
+	const u32 memberNum = (u32)members.size();
+
+	u32 alloc = sizeof(SceNpMatching2GetRoomMemberDataInternalListResponse);
+	auto response = PSPPointer<SceNpMatching2GetRoomMemberDataInternalListResponse>::Create(np_memory.Alloc(alloc));
+	response->members = 0;
+	response->membersNum = memberNum;
+	if (memberNum > 0) {
+		alloc = sizeof(SceNpMatching2RoomMemberDataInternal) * memberNum;
+		response->members = np_memory.Alloc(alloc);
+	}
+
+	for (u32 i = 0; i < memberNum; i++) {
+		auto member = response->members + i;
+		*member = members[i];
+		member->next = 0;
+		if (i + 1 < memberNum)
+			member->next = response->members + (i + 1);
+
+		// Only the attributes asked for go back, as a server would have it.
+		const u32 haveNum = members[i].roomMemberBinAttrInternalNum;
+		const auto have = members[i].roomMemberBinAttrInternal;
+		member->roomMemberBinAttrInternal = 0;
+		member->roomMemberBinAttrInternalNum = 0;
+		if (haveNum == 0 || req->attrIdNum == 0 || !Memory::IsValidRange(req->attrId.ptr, req->attrIdNum * sizeof(SceNpMatching2AttributeId)) || !Memory::IsValidRange(have.ptr, haveNum * sizeof(SceNpMatching2RoomMemberBinAttrInternal)))
+			continue;
+
+		alloc = sizeof(SceNpMatching2RoomMemberBinAttrInternal) * haveNum;
+		auto wanted = PSPPointer<SceNpMatching2RoomMemberBinAttrInternal>::Create(np_memory.Alloc(alloc));
+		u32 wantedNum = 0;
+		for (u32 a = 0; a < haveNum; a++) {
+			for (u32 r = 0; r < req->attrIdNum; r++) {
+				if (have[a].data.id == req->attrId[r]) {
+					wanted[wantedNum++] = have[a];
+					break;
+				}
+			}
+		}
+		if (wantedNum > 0) {
+			member->roomMemberBinAttrInternal = wanted;
+			member->roomMemberBinAttrInternalNum = wantedNum;
+		}
+	}
+
+	INFO_LOG(Log::sceNp2, " - %d members of room %016llx", memberNum, (unsigned long long)roomId);
+	notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternalList, SCE_NP_MATCHING2_OKAY, response.ptr);
+	return hleLogWarning(Log::sceNp2, SCE_NP_MATCHING2_OKAY, "UNTESTED");
 }
 
 /* Incomplete - Requests an extended list of information from an external source
@@ -2569,7 +2715,7 @@ const HLEFunction sceNpMatching2[] = {
 	{0x7DAA8A90, &WrapI_IUUU<sceNpMatching2SetRoomMemberDataInternal>,		"sceNpMatching2SetRoomMemberDataInternal",		'i', "ixxx"   },
 	{0xF22C7ADC, &WrapI_IUUUUUUUU<sceNpMatching2GetRoomMemberDataInternalLocal>,	"sceNpMatching2GetRoomMemberDataInternalLocal",	'i', "ixxxxxxx"   },
 	{0xA5775DBF, &WrapI_IUUU<sceNpMatching2GetRoomMemberDataInternal>,		"sceNpMatching2GetRoomMemberDataInternal",		'i', "ixxx"   },
-	{0x5C7DB6A4, &WrapI_I<sceNpMatching2GetRoomMemberDataInternalList>,		"sceNpMatching2GetRoomMemberDataInternalList",	'i', ""       },
+	{0x5C7DB6A4, &WrapI_IUUU<sceNpMatching2GetRoomMemberDataInternalList>,	"sceNpMatching2GetRoomMemberDataInternalList",	'i', "ixxx"   },
 	{0xFBF494C0, &WrapI_IUUU<sceNpMatching2GetRoomMemberDataExternalList>,	"sceNpMatching2GetRoomMemberDataExternalList",	'i', "ixxx"   },
 	{0x97529ECC, &WrapI_IUUU<sceNpMatching2KickoutRoomMember>,				"sceNpMatching2KickoutRoomMember",				'i', "ixxx"   },
 	// Fake function for PPSSPP's use.

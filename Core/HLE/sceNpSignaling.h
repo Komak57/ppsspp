@@ -310,6 +310,8 @@ enum class NpNotificationType {
 	UpdatedRoomDataInternal,
 	UpdatedRoomMemberDataInternal,
 	RoomMessageReceived,
+	// An NpRoomMessageInfo as well, heard as a chat message.
+	RoomChatMessageReceived,
 	Count,
 };
 

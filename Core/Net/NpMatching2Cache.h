@@ -26,6 +26,8 @@ public:
 	void AddMember(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberDataInternal member);
 	bool Exists(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId);
 	SceNpId GetNpId(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId);
+	// Everyone in the room, lowest member id (the earliest to join) first.
+	std::vector<SceNpMatching2RoomMemberDataInternal> GetMembers(SceNpMatching2RoomId roomId);
 	//std::optional<SceNpMatching2RoomMemberDataInternal> GetMember(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId);
 	void RemoveMember(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId);
 private:

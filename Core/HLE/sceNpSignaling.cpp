@@ -544,6 +544,7 @@ static const NpNotificationEntry npNotifications[] = {
 	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_UpdatedRoomDataInternal, CopyRoomDataInternalUpdateInfo },
 	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_UpdatedRoomMemberDataInternal, CopyRoomMemberDataInternalUpdateInfo },
 	{ SCE_NP_MATCHING2_ROOM_MSG_EVENT, SCE_NP_MATCHING2_ROOM_MSG_EVENT_Message, CopyRoomMessageInfo },
+	{ SCE_NP_MATCHING2_ROOM_MSG_EVENT, SCE_NP_MATCHING2_ROOM_MSG_EVENT_ChatMessage, CopyRoomMessageInfo },
 };
 
 int sceNpSignalingReceiveNotification(NpNotificationType type, const void *object) {
@@ -689,7 +690,10 @@ namespace net {
         UPNP_SUBSET_SOCK->shutdown(SHUT_RDWR);
         // g_socketManager.Close(UPNP_SUBSET_SOCK);
         if (sigWakeEvent >= 0) {
-            hleCall(ThreadManForUser, int, sceKernelDeleteEventFlag, sigWakeEvent);
+            const HLEModule *mod = GetHLEModuleByName("ThreadManForUser");
+            if (mod) {
+                hleCall(ThreadManForUser, int, sceKernelDeleteEventFlag, sigWakeEvent);
+            }
             sigWakeEvent = -1;
         }
         qpackets.clear();

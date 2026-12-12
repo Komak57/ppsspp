@@ -1453,13 +1453,22 @@ struct SceNpMatching2GetRoomMemberDataInternalResponse
 	PSPPointer<SceNpMatching2RoomMemberDataInternal> roomMemberDataInternal;
 };
 
-// Suspicious. 
+// 0x18 bytes
 struct SceNpMatching2GetRoomMemberDataInternalListRequest
 {
-	PSPPointer<u32> unknown_a; // PSP OFW 6.6.0 marks this as a pointer to a struct containing an important value at 0x9c
-	u8 padding[4]; // unused
+	SceNpMatching2RoomId roomId; // PSP OFW 6.6.0 marks this as a pointer to a struct containing an important value at 0x9c
 	PSPPointer<SceNpMatching2AttributeId> attrId;
 	u32 attrIdNum;
+	SceNpMatching2FlagAttr flagAttr;
+	u8 padding[4];
+};
+
+// White Knight Chronicles (UCES01511 FUN_08965ad0) reads the first field and follows each
+// member's next. The count is a guess.
+struct SceNpMatching2GetRoomMemberDataInternalListResponse
+{
+	PSPPointer<SceNpMatching2RoomMemberDataInternal> members;
+	u32 membersNum;
 };
 
 // Signaling option parameter setting request parameter
@@ -1550,15 +1559,17 @@ struct SceNpMatching2RoomMemberDataInternalUpdateInfo
 };
 
 // Room message information
+// 0x18 bytes, as np_matching2.prx fills it for a chat message (FUN_00015980). The PS3 has
+// filtered as the first byte, ahead of castType.
 struct SceNpMatching2RoomMessageInfo
 {
-	u8 filtered;
 	SceNpMatching2CastType castType;
-	u8 padding[2];
+	u8 padding[3];
 	PSPPointer<SceNpMatching2RoomMessageDestination> dst;
 	PSPPointer<SceNpUserInfo2> srcMember;
 	PSPPointer<u8> msg; // PSPPointer<void>
 	u32 msgLen;
+	u32 filtered;
 };
 
 // Update information of the signaling option parameter

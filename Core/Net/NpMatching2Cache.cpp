@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "Core/Net/NpMatching2Cache.h"
 // Clear all cached objects
 void Cache::clear() {
@@ -113,6 +114,17 @@ SceNpId Cache::GetNpId(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId m
 	}
 	_dbg_assert_msg_(false, "GetNpId called for non-existent RoomMember");
 	return SceNpId();
+}
+std::vector<SceNpMatching2RoomMemberDataInternal> Cache::GetMembers(SceNpMatching2RoomId roomId) {
+	std::vector<SceNpMatching2RoomMemberDataInternal> list;
+	auto range = members.equal_range(roomId);
+	for (auto it = range.first; it != range.second; ++it) {
+		list.push_back(it->second);
+	}
+	std::sort(list.begin(), list.end(), [](const SceNpMatching2RoomMemberDataInternal &a, const SceNpMatching2RoomMemberDataInternal &b) {
+		return a.memberId < b.memberId;
+	});
+	return list;
 }
 // Returns matching member or std::nullopt
 //std::optional<SceNpMatching2RoomMemberDataInternal> Cache::GetMember(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId) {
