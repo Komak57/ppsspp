@@ -1510,6 +1510,112 @@ int __NpMatching2SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2Re
 	return SCE_NP_MATCHING2_OKAY;
 }
 
+// ---- Room notifications ----
+
+struct NpNotificationEntry {
+	// Which of the game's callbacks hears about it, and as which event.
+	SceNpMatching2EventType eventType;
+	u32 event;
+};
+
+// In NpNotificationType order.
+static const NpNotificationEntry npNotifications[] = {
+	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_MemberJoined },
+	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_MemberLeft },
+	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_RoomDestroyed },
+	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_UpdatedRoomDataInternal },
+	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_UpdatedRoomMemberDataInternal },
+	{ SCE_NP_MATCHING2_ROOM_MSG_EVENT, SCE_NP_MATCHING2_ROOM_MSG_EVENT_Message },
+	{ SCE_NP_MATCHING2_ROOM_MSG_EVENT, SCE_NP_MATCHING2_ROOM_MSG_EVENT_ChatMessage },
+};
+
+int __NpMatching2ReceiveNotification(NpNotificationType type, const void *object) {
+	if ((size_t)type >= ARRAY_SIZE(npNotifications) || !object) {
+		ERROR_LOG(Log::sceNp2, "NOTI unknown notification type %d", (int)type);
+		return SCE_NP_MATCHING2_ERROR_INVALID_ARGUMENT;
+	}
+	const NpNotificationEntry &entry = npNotifications[(size_t)type];
+
+	// The context the game registered for this kind of event says what it wants to be told.
+	auto def = defaultOptParams.find(entry.eventType);
+	if (def == defaultOptParams.end()) {
+		ERROR_LOG(Log::sceNp2, "Default ROOM_EVENT handler not Found");
+		return SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND;
+	}
+	auto context = ctx.find(def->second.ctx_id);
+	if (context == ctx.end()) {
+		ERROR_LOG(Log::sceNp2, "Context not Found");
+		return SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND;
+	}
+	const bool includeOnlineName = context->second->include_onlinename;
+	const bool includeAvatarUrl = context->second->include_avatarurl;
+
+	// The room and member the event is about.
+	u64 roomId = 0;
+	u16 memberId = 0;
+	u32 ptr = 0;
+	switch (type) {
+	case NpNotificationType::UserJoinedRoom:
+	case NpNotificationType::UserLeftRoom:
+	{
+		const NpRoomMemberUpdateInfo &info = *(const NpRoomMemberUpdateInfo *)object;
+		ptr = NpMatching2Cache::CopyRoomMemberUpdateInfo(info, includeOnlineName, includeAvatarUrl);
+		roomId = info.roomId;
+		memberId = info.roomMemberDataInternal.memberId;
+		break;
+	}
+	case NpNotificationType::RoomDestroyed:
+	{
+		const NpRoomUpdateInfo &info = *(const NpRoomUpdateInfo *)object;
+		ptr = NpMatching2Cache::CopyRoomUpdateInfo(info);
+		roomId = info.roomId;
+		break;
+	}
+	case NpNotificationType::UpdatedRoomDataInternal:
+	{
+		const NpRoomDataInternalUpdateInfo &info = *(const NpRoomDataInternalUpdateInfo *)object;
+		ptr = NpMatching2Cache::CopyRoomDataInternalUpdateInfo(info, NpGetNpId(), includeOnlineName, includeAvatarUrl);
+		roomId = info.roomId;
+		memberId = info.newRoomDataInternal.ownerId;
+		break;
+	}
+	case NpNotificationType::UpdatedRoomMemberDataInternal:
+	{
+		const NpRoomMemberDataInternalUpdateInfo &info = *(const NpRoomMemberDataInternalUpdateInfo *)object;
+		ptr = NpMatching2Cache::CopyRoomMemberDataInternalUpdateInfo(info, includeOnlineName, includeAvatarUrl);
+		roomId = info.roomId;
+		memberId = info.newRoomMemberDataInternal.memberId;
+		break;
+	}
+	case NpNotificationType::RoomMessageReceived:
+	case NpNotificationType::RoomChatMessageReceived:
+	{
+		const NpRoomMessageInfo &info = *(const NpRoomMessageInfo *)object;
+		ptr = NpMatching2Cache::CopyRoomMessageInfo(info, includeOnlineName, includeAvatarUrl);
+		roomId = info.roomId;
+		memberId = info.memberId;
+		break;
+	}
+	default:
+		break;
+	}
+
+	if (entry.eventType == SCE_NP_MATCHING2_ROOM_MSG_EVENT) {
+		return notifyRoomMessageHandler(roomId, memberId, (RPCNMatching2RequestEvent)entry.event, ptr);
+	}
+	return notifyRoomEventHandler(roomId, memberId, (SceNpMatching2Event)entry.event, ptr);
+}
+
+u32 __NpMatching2CopyRoomData(SceNpMatching2ContextId ctxId, const NpRoomDataInternal &room) {
+	auto context = ctx.find(ctxId);
+	if (context == ctx.end()) {
+		return 0;
+	}
+	auto sce = NpAlloc<SceNpMatching2RoomDataInternal>();
+	NpMatching2Cache::CopyRoomData(room, sce, NpGetNpId(), context->second->include_onlinename, context->second->include_avatarurl);
+	return sce.ptr;
+}
+
 int __NpMatching2RoomMessageSent(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, s32 errorCode) {
 	// The firmware keeps its own requests from the game the same way (_NotifyCallback_ 0x1f370).
 	if (NpMatching2RequestClass(reqId) == NP_MATCHING2_REQUEST_CLASS_SIGNALING) {

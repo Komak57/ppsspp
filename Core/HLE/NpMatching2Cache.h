@@ -90,7 +90,7 @@ struct NpRoomDataInternal {
 	std::vector<NpRoomBinAttrInternal> roomBinAttrInternal;
 };
 
-// What each notification carries. The comment names the NpNotificationType (sceNpSignaling.h)
+// What each notification carries. The comment names the NpNotificationType (sceNp2.h)
 // it goes with.
 
 // UserJoinedRoom, UserLeftRoom

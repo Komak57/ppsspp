@@ -164,3 +164,25 @@ void __Np2Shutdown();
 void __NpMatching2WakeThread();
 
 void Register_sceNpMatching2();
+
+// The order of the event table in sceNp2.cpp.
+enum class NpNotificationType {
+	UserJoinedRoom,
+	UserLeftRoom,
+	RoomDestroyed,
+	UpdatedRoomDataInternal,
+	UpdatedRoomMemberDataInternal,
+	RoomMessageReceived,
+	// An NpRoomMessageInfo as well, heard as a chat message.
+	RoomChatMessageReceived,
+	Count,
+};
+
+// The one way in for every notification, whichever server it came from. `object` is the
+// struct that `type` names above. It is copied into PSP memory and the game's callback for
+// the event is queued. Anything else a server's notification calls for is that backend's job.
+int __NpMatching2ReceiveNotification(NpNotificationType type, const void *object);
+
+// A whole room in PSP memory, for a reply where the backend has one to hand over.
+// Returns the address of the SceNpMatching2RoomDataInternal, or 0 if the context is unknown.
+u32 __NpMatching2CopyRoomData(SceNpMatching2ContextId ctxId, const NpRoomDataInternal &room);

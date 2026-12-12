@@ -137,31 +137,9 @@ struct SceSignalingPeer
 	u32 packet_loss = 0;
 };
 
-// The order of the event table in sceNpSignaling.cpp.
-enum class NpNotificationType {
-	UserJoinedRoom,
-	UserLeftRoom,
-	RoomDestroyed,
-	UpdatedRoomDataInternal,
-	UpdatedRoomMemberDataInternal,
-	RoomMessageReceived,
-	// An NpRoomMessageInfo as well, heard as a chat message.
-	RoomChatMessageReceived,
-	Count,
-};
-
-// The one way in for every notification, whichever server it came from. `object` is the
-// struct that `type` names above. It is copied into PSP memory and the game's callback for
-// the event is queued. Anything else a server's notification calls for is that backend's job.
-int sceNpSignalingReceiveNotification(NpNotificationType type, const void *object);
-
 // A room message that is the signaling system's own (NpRoomMessageKind::Signaling). The game
 // never hears of it.
 int sceNpSignalingReceiveRelay(const NpRoomMessageInfo &info);
-
-// The same deep copy for a request's reply, where the backend has a whole room to hand over.
-// Returns the address of the SceNpMatching2RoomDataInternal, or 0 if the context is unknown.
-u32 sceNpSignalingCopyRoomData(SceNpMatching2ContextId ctxId, const NpRoomDataInternal &room);
 
 int sceNpSignalingInit(int threadStackSize, u32 theadPriority);
 int sceNpSignalingStop();

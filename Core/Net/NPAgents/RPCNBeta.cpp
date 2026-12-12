@@ -3310,14 +3310,14 @@ namespace net {
 				auto connId = sigServer->init_sig(member.userInfo.npId, info.roomId, member.memberId);
 				if (addr_p2p == 0 || port_p2p == 0) {
 					// The game hears about the member first, then that the connection failed.
-					int result = sceNpSignalingReceiveNotification(NpNotificationType::UserJoinedRoom, &info);
+					int result = __NpMatching2ReceiveNotification(NpNotificationType::UserJoinedRoom, &info);
 					sigServer->reject_sig(connId);
 					return result;
 				}
 				// Connect to Signaling Server
 				sigServer->connect(connId, addr_p2p, port_p2p);
 			}
-			return sceNpSignalingReceiveNotification(NpNotificationType::UserJoinedRoom, &info);
+			return __NpMatching2ReceiveNotification(NpNotificationType::UserJoinedRoom, &info);
 		}
 		case NotificationType::UserLeftRoom:
 		{
@@ -3343,7 +3343,7 @@ namespace net {
 			g_OSD.Show(OSDType::MESSAGE_ERROR, std::string(n->T("SH: Player Leaving")) + std::string(" [") + std::string(member.userInfo.npId.ToString()) + std::string("]"), 0.0f, "userleaveroom");
 
 			// Enqueue the room MemberLeft event BEFORE tearing down signaling.
-			int result = sceNpSignalingReceiveNotification(NpNotificationType::UserLeftRoom, &info);
+			int result = __NpMatching2ReceiveNotification(NpNotificationType::UserLeftRoom, &info);
 
 			auto conn_id = sigServer->get_conn_id_from_npid(member.userInfo.npId);
 			if (conn_id) {
@@ -3370,7 +3370,7 @@ namespace net {
 
 			NOTICE_LOG(Log::Signaling, "NOTI RoomDestroyed Received notification that room(%d) was destroyed", info.roomId);
 			sigServer->DisconnectUsers(info.roomId);
-			return sceNpSignalingReceiveNotification(NpNotificationType::RoomDestroyed, &info);
+			return __NpMatching2ReceiveNotification(NpNotificationType::RoomDestroyed, &info);
 		}
 		case NotificationType::UpdatedRoomDataInternal:
 		{
@@ -3394,7 +3394,7 @@ namespace net {
 			cache.UpdateRoom(info.newRoomDataInternal);
 
 			NOTICE_LOG(Log::Signaling, "NOTI Received notification that room(%d)'s data was updated", info.roomId);
-			return sceNpSignalingReceiveNotification(NpNotificationType::UpdatedRoomDataInternal, &info);
+			return __NpMatching2ReceiveNotification(NpNotificationType::UpdatedRoomDataInternal, &info);
 		}
 		case NotificationType::UpdatedRoomMemberDataInternal:
 		{
@@ -3422,7 +3422,7 @@ namespace net {
 			cache.SetMember(info.roomId, member);
 
 			NOTICE_LOG(Log::Signaling, "NOTI User %s(%d) data was updated for room (%d)", member.userInfo.npId.ToString().c_str(), member.memberId, info.roomId);
-			return sceNpSignalingReceiveNotification(NpNotificationType::UpdatedRoomMemberDataInternal, &info);
+			return __NpMatching2ReceiveNotification(NpNotificationType::UpdatedRoomMemberDataInternal, &info);
 		}
 		case NotificationType::RoomMessageReceived:
 		{
@@ -3462,7 +3462,7 @@ namespace net {
 			}
 			if (info.kind == NpRoomMessageKind::Signaling)
 				return sceNpSignalingReceiveRelay(info);
-			return sceNpSignalingReceiveNotification(info.kind == NpRoomMessageKind::Chat ? NpNotificationType::RoomChatMessageReceived : NpNotificationType::RoomMessageReceived, &info);
+			return __NpMatching2ReceiveNotification(info.kind == NpRoomMessageKind::Chat ? NpNotificationType::RoomChatMessageReceived : NpNotificationType::RoomMessageReceived, &info);
 		}
 		case NotificationType::SignalingHelper:
 		{

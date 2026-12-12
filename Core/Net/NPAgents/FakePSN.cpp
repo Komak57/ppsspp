@@ -171,7 +171,7 @@ namespace net {
 		room.members.push_back(std::move(me));
 
 		auto response = Alloc<SceNpMatching2CreateJoinRoomResponse>();
-		response->roomDataInternal = PSPPointer<SceNpMatching2RoomDataInternal>::Create(sceNpSignalingCopyRoomData(ctxId, room));
+		response->roomDataInternal = PSPPointer<SceNpMatching2RoomDataInternal>::Create(__NpMatching2CopyRoomData(ctxId, room));
 		if (!response->roomDataInternal.IsValid()) {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_CreateJoinRoom, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND, 0);
 		}
@@ -198,7 +198,7 @@ namespace net {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM, 0);
 		}
 		auto response = Alloc<SceNpMatching2GetRoomDataInternalResponse>();
-		response->roomDataInternal = PSPPointer<SceNpMatching2RoomDataInternal>::Create(sceNpSignalingCopyRoomData(ctxId, room->second));
+		response->roomDataInternal = PSPPointer<SceNpMatching2RoomDataInternal>::Create(__NpMatching2CopyRoomData(ctxId, room->second));
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_OKAY, response.ptr);
 	}
 
@@ -253,7 +253,7 @@ namespace net {
 		if (room == rooms_.end() || req->memberId != FIRST_MEMBER_ID) {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM, 0);
 		}
-		auto copy = PSPPointer<SceNpMatching2RoomDataInternal>::Create(sceNpSignalingCopyRoomData(ctxId, room->second));
+		auto copy = PSPPointer<SceNpMatching2RoomDataInternal>::Create(__NpMatching2CopyRoomData(ctxId, room->second));
 		if (!copy.IsValid()) {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND, 0);
 		}
@@ -290,7 +290,7 @@ namespace net {
 		info.srcMember.hasOnlineName = true;
 		info.srcMember.onlineName = online_name;
 		info.msg = send.msg;
-		sceNpSignalingReceiveNotification(send.kind == NpRoomMessageKind::Chat ? NpNotificationType::RoomChatMessageReceived : NpNotificationType::RoomMessageReceived, &info);
+		__NpMatching2ReceiveNotification(send.kind == NpRoomMessageKind::Chat ? NpNotificationType::RoomChatMessageReceived : NpNotificationType::RoomMessageReceived, &info);
 		return result;
 	}
 
