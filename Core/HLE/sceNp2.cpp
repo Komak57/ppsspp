@@ -218,7 +218,19 @@ void SceNpMatching2Thread()
 	hleSkipDeadbeef();
 	if (!npMatching2Inited)
 		return;
-	
+
+	// Deliver before waiting. A wait that blocks only puts the thread to sleep once this
+	// function returns, so a callback queued after it would sit on a sleeping thread until
+	// the wait ended (never, with no timeout).
+	{
+		std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
+		if (!npMatching2Events.empty()) {
+			InvokeAsyncCallbacks();
+			hleNoLogVoid();
+			return;
+		}
+	}
+
 	if (npMatching2Handlers.size() > 0 || defaultOptParams.size() > 0)
 		*timeout = 100000;  // Are we able to act on any responses?
 	else if(npMatching2ThreadState == NP_SIGNIN_STATUS_CANCELED)
@@ -246,7 +258,7 @@ void SceNpMatching2Thread()
 	// if (max_fd > 0)
 	//      fds_pending = (read_fds[0] != 0 || write_fds[0] != 0);
 
-	InvokeAsyncCallbacks();
+	// Whatever woke us is delivered by the next pass, at the top.
 
 	// std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
 
