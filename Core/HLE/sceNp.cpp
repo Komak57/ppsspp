@@ -604,8 +604,10 @@ int npAuthGetTicketHandle(NpAuthHandler* outHandler, SceNpAuthRequestParameter* 
 	// Finds the Request Slot
 	memset(&outHandler, 0, sizeof(NpAuthHandler));
 	u32 reqSlot = npAuthFindRequestSlot(0, 0);
-	if (reqSlot < 0)
-		return hleLogError(Log::sceNet, reqSlot, "No free handles");
+	if (reqSlot < 0) {
+		ERROR_LOG(Log::sceNet, "No free handles");
+		return reqSlot;
+	}
 
 	outHandler->entryPoint = params->ticketCbAddr;
 	outHandler->argument = params->cbArgAddr;

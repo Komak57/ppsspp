@@ -554,17 +554,23 @@ namespace net {
 		case ErrorType::NoError:
 			break;
 		case ErrorType::LoginError:
-			return hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_BUSY, "Login Error");
+			ERROR_LOG(Log::Matching, "Login Error");
+			return SCE_NP_MATCHING2_SERVER_ERROR_BUSY;
 		case ErrorType::LoginAlreadyLoggedIn:
-			return hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_ALREADY_JOINED, "User is already signed in");
+			ERROR_LOG(Log::Matching, "User is already signed in");
+			return SCE_NP_MATCHING2_SERVER_ERROR_ALREADY_JOINED;
 		case ErrorType::LoginInvalidUsername:
-			return hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_USER, "Invalid Login Credentials");
+			ERROR_LOG(Log::Matching, "Invalid Login Credentials");
+			return SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_USER;
 		case ErrorType::LoginInvalidPassword:
-			return hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_PASSWORD_MISMATCH, "Invalid Login Credentials");
+			ERROR_LOG(Log::Matching, "Invalid Login Credentials");
+			return SCE_NP_MATCHING2_SERVER_ERROR_PASSWORD_MISMATCH;
 		case ErrorType::LoginInvalidToken:
-			return hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_INVALID_TICKET, "Invalid Token");
+			ERROR_LOG(Log::Matching, "Invalid Token");
+			return SCE_NP_MATCHING2_SERVER_ERROR_INVALID_TICKET;
 		default:
-			return hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, "Unable to Log In (%d)", resp.error);
+			ERROR_LOG(Log::Matching, "Unable to Log In (%d)", resp.error);
+			return SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST;
 		}
 		resp.stream = new vec_stream(resp.data, 1);
 
@@ -3091,15 +3097,18 @@ namespace net {
 		bool flushed = Send(&packet, 5.0, &cancelled);
 		if (!flushed) {
 			ERROR_LOG(Log::sceNet, "Unable to Send");
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, hleLogError(Log::sceNet, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE), 0);
+			ERROR_LOG(Log::sceNet, "%s: %08x", __FUNCTION__, (u32)(SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE));
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, 0);
 		}
 		//worldInfoOut->emplace(worldInfo.worldId, worldInfo);
 		return SCE_NP_MATCHING2_OKAY;
 	}
 
 	int RPCN::Auth::GetWorldInfo_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
-		if (resp.error != (u8)ErrorType::NoError)
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST), 0);
+		if (resp.error != (u8)ErrorType::NoError) {
+			ERROR_LOG(Log::Matching, "%s: %08x", __FUNCTION__, (u32)(SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST));
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0);
+		}
 		resp.stream = new vec_stream(resp.data, 1);
 
 		// Currently under the assumption that the first byte is some error code
@@ -3110,7 +3119,8 @@ namespace net {
 		// First attempts for new games won't contain a world.
 		if (num_worlds == 0) {
 			ERROR_LOG(Log::Matching, "No Worlds Returned");
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_WORLD), 0);
+			ERROR_LOG(Log::Matching, "%s: %08x", __FUNCTION__, (u32)(SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_WORLD));
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_WORLD, 0);
 		}
 
 		u32 alloc = sizeof(SceNpMatching2GetWorldInfoListResponse);

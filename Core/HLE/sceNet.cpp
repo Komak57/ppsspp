@@ -1328,7 +1328,7 @@ static u32 sceNetGetLocalEtherAddr(u32 addrAddr) {
 	if (adhocctlCurrentMode == ADHOCCTL_MODE_NONE)
 		return hleLogDebug(Log::sceNet, 0x80410180, "address not available?");
 
-	return sceWlanGetEtherAddr(addrAddr);
+	return hleCall(sceWlanDrv, u32, sceWlanGetEtherAddr, addrAddr);
 }
 
 static u32 sceWlanDevIsPowerOn() {
@@ -2049,14 +2049,14 @@ static int sceNetApctlAddInternal03Handler(u32 handlerPtr, u32 handlerArg) {
 	ERROR_LOG(Log::sceNet, "UNIMPL %s(%08x, %08x)", __FUNCTION__, handlerPtr, handlerArg);
 	// This seems to be a 3rd kind of handler
 	// Simple forward, don't need to use hleCall
-	return sceNetApctlAddHandler(handlerPtr, handlerArg);
+	return hleCall(sceNetApctl, u32, sceNetApctlAddHandler, handlerPtr, handlerArg);
 }
 
 static int sceNetApctlDelInternal03Handler(u32 handlerID) {
 	ERROR_LOG(Log::sceNet, "UNIMPL %s(%i)", __FUNCTION__, handlerID);
 	// This seems to be a 3rd kind of handler
 	// Simple forward, don't need to use hleCall
-	return sceNetApctlDelHandler(handlerID);
+	return hleCall(sceNetApctl, int, sceNetApctlDelHandler, handlerID);
 }
 
 static int sceNetApctl_lib2_69745F0A(int handlerId) {
@@ -2066,7 +2066,7 @@ static int sceNetApctl_lib2_69745F0A(int handlerId) {
 static int sceNetApctl_lib2_4C19731F(int code, u32 pInfoAddr) {
 	ERROR_LOG(Log::sceNet, "UNIMPL %s(%i, %08x)", __FUNCTION__, code, pInfoAddr);
 	// Simple forward, don't need to use hleCall
-	return sceNetApctlGetInfo(code, pInfoAddr);
+	return hleCall(sceNetApctl, int, sceNetApctlGetInfo, code, pInfoAddr);
 }
 
 static int sceNetApctlScan() {
@@ -2075,18 +2075,18 @@ static int sceNetApctlScan() {
 
 static int sceNetApctlGetBSSDescIDList(u32 sizeAddr, u32 bufAddr) {
 	ERROR_LOG(Log::sceNet, "UNIMPL %s(%08x, %08x)", __FUNCTION__, sizeAddr, bufAddr);
-	return sceNetApctlGetBSSDescIDListUser(sizeAddr, bufAddr);
+	return hleCall(sceNetApctl, int, sceNetApctlGetBSSDescIDListUser, sizeAddr, bufAddr);
 }
 
 static int sceNetApctlGetBSSDescEntry(int entryId, int infoId, u32 resultAddr) {
 	ERROR_LOG(Log::sceNet, "UNIMPL %s(%i, %i, %08x)", __FUNCTION__, entryId, infoId, resultAddr);
-	return sceNetApctlGetBSSDescEntryUser(entryId, infoId, resultAddr);
+	return hleCall(sceNetApctl, int, sceNetApctlGetBSSDescEntryUser, entryId, infoId, resultAddr);
 }
 
 static int sceNetApctl_lib2_C20A144C(int connIndex, u32 ps3MacAddressPtr) {
 	ERROR_LOG(Log::sceNet, "UNIMPL %s(%i, %08x)", __FUNCTION__, connIndex, ps3MacAddressPtr);
 	// Simple forward, don't need to use hleCall
-	return sceNetApctlConnect(connIndex);
+	return hleCall(sceNetApctl, int, sceNetApctlConnect, connIndex);
 }
 
 void __NetUpnpInit() {

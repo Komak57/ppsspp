@@ -190,7 +190,8 @@ int sceNpSignalingStop() {
 		ERROR_LOG(Log::sceNet, "Error stopping Signaling Threads");
 		return ret;
 	}
-	return hleLogWarning(Log::sceNet, ret);
+	WARN_LOG(Log::sceNet, "%s: %08x", __FUNCTION__, (u32)(ret));
+	return ret;
 }
 
 int sceNpSignalingTerm() {
@@ -212,7 +213,8 @@ int sceNpSignalingTerm() {
 		ERROR_LOG(Log::sceNet, "Error terminating Signagling Threads");
 		return ret;
 	}
-	return hleLogWarning(Log::sceNet, ret);
+	WARN_LOG(Log::sceNet, "%s: %08x", __FUNCTION__, (u32)(ret));
+	return ret;
 }
 
 bool sceNpSignalingIsPeerAddress(np_in_addr_t peer_addr) {

@@ -647,17 +647,20 @@ int InetSocket::setsockopt(int level, int optname, int optval, socklen_t optlen)
 				// WARN_LOG(Log::sceNet, "%s emulated", host_optname_str.c_str());
 				changeBlockingMode(sock, nonblocking);
 			}
-			return hleLogWarning(Log::sceNet, 0, "%s emulated", host_optname_str.c_str());
+			WARN_LOG(Log::sceNet, "%s emulated", host_optname_str.c_str());
+			return 0;
 			// break;
 		case 0x1022:// TODO: Ignoring SO_NOSIGPIPE flag to prevent crashing PPSSPP (not sure if PSP has NOSIGPIPE or not tho, defined as 0x1022 on Darwin)
-			return hleLogWarning(Log::sceNet, 0, "%s not supported, ignoring", host_optname_str.c_str());
+			WARN_LOG(Log::sceNet, "%s not supported, ignoring", host_optname_str.c_str());
+			return 0;
 		case SCE_NET_INET_SO_USECRYPTO_RX:
 		case SCE_NET_INET_SO_USECRYPTO_TX:
 			// The crypto payload transform is unimplemented, but the bit is the
 			// firmware's permanent-P2P marker (see IsP2P) - record it so a
 			// CONN_DGRAM socket routes P2P even before its peer is registered.
 			if (optval) soCrypto |= (u16)optname; else soCrypto &= ~(u16)optname;
-			return hleLogWarning(Log::sceNet, 0, "%s recorded as permanent p2p marker", host_optname_str.c_str());
+			WARN_LOG(Log::sceNet, "%s recorded as permanent p2p marker", host_optname_str.c_str());
+			return 0;
 		case PSP_NET_INET_SO_RCVTIMEO:
 		case PSP_NET_INET_SO_SNDTIMEO:
 		{
@@ -670,7 +673,8 @@ int InetSocket::setsockopt(int level, int optname, int optval, socklen_t optlen)
 				u64_le val = (tval.tv_sec * 1000000LL) + tval.tv_usec;
 				memcpy(&optval, &val, std::min(static_cast<socklen_t>(sizeof(val)), std::min(static_cast<socklen_t>(sizeof(optval)), optlen)));
 			}
-			return hleLogWarning(Log::sceNet, 0, "%s emulated", host_optname_str.c_str());
+			WARN_LOG(Log::sceNet, "%s emulated", host_optname_str.c_str());
+			return 0;
 		}
 		default:
 			break;  // Fall through to host socket options
@@ -711,12 +715,15 @@ int InetSocket::setsockopt(int level, int optname, const char* optval, socklen_t
 
 				WARN_LOG(Log::sceNet, "%s emulated", host_optname_str.c_str());
 			}
-			return hleLogWarning(Log::sceNet, 0, "%s emulated", host_optname_str.c_str());
+			WARN_LOG(Log::sceNet, "%s emulated", host_optname_str.c_str());
+			return 0;
 			// break;
 		case PSP_NET_INET_SO_BROADCAST:
-			return hleLogWarning(Log::sceNet, 0, "%s not supported, ignoring", host_optname_str.c_str());
+			WARN_LOG(Log::sceNet, "%s not supported, ignoring", host_optname_str.c_str());
+			return 0;
 		case PSP_NET_INET_SO_NOSIGPIPE:
-			return hleLogWarning(Log::sceNet, 0, "NOSIGPIPE should never be modified (should always be off)");
+			WARN_LOG(Log::sceNet, "NOSIGPIPE should never be modified (should always be off)");
+			return 0;
 		case PSP_NET_INET_SO_RCVBUF:
 		case PSP_NET_INET_SO_SNDBUF:
 			// TODO: For SOCK_STREAM max buffer size is 8 Mb on BSD, while max SOCK_DGRAM is 65535 minus the IP & UDP Header size
@@ -734,11 +741,14 @@ int InetSocket::setsockopt(int level, int optname, const char* optval, socklen_t
 					socket_errno = EINVAL;
 #endif
 				}
-				return hleLogError(Log::sceNet, -1, "buffer size too large?");
+				ERROR_LOG(Log::sceNet, "buffer size too large?");
+				return -1;
 			}
-			return hleLogWarning(Log::sceNet, 0, "%s emulated", host_optname_str.c_str());
+			WARN_LOG(Log::sceNet, "%s emulated", host_optname_str.c_str());
+			return 0;
 		case PSP_NET_INET_SO_ONESBCAST:
-			return hleLogWarning(Log::sceNet, 0, "%s not supported, ignoring", host_optname_str.c_str());
+			WARN_LOG(Log::sceNet, "%s not supported, ignoring", host_optname_str.c_str());
+			return 0;
 		case PSP_NET_INET_SO_RCVTIMEO:
 		case PSP_NET_INET_SO_SNDTIMEO:
 			{
@@ -756,7 +766,8 @@ int InetSocket::setsockopt(int level, int optname, const char* optval, socklen_t
 			// See the int-overload above: record the permanent-P2P marker bit.
 			int v = (optval && optlen >= (socklen_t)sizeof(int)) ? *reinterpret_cast<const int*>(optval) : 1;
 			if (v) soCrypto |= (u16)optname; else soCrypto &= ~(u16)optname;
-			return hleLogWarning(Log::sceNet, 0, "%s recorded as permanent p2p marker", host_optname_str.c_str());
+			WARN_LOG(Log::sceNet, "%s recorded as permanent p2p marker", host_optname_str.c_str());
+			return 0;
 		}
 		default:
 			break;  // Fall through to host socket options
@@ -767,7 +778,8 @@ int InetSocket::setsockopt(int level, int optname, const char* optval, socklen_t
 
 	int ret = ::setsockopt(sock, host_level, host_optname, const_cast<char*>(optval), optlen);
 	if (ret < 0) {
-		return hleLogWarning(Log::sceNet, 0, "InetSocket::setsockopt: failed for level=%d optname=%d, accepting gracefully", level, optname);
+		WARN_LOG(Log::sceNet, "InetSocket::setsockopt: failed for level=%d optname=%d, accepting gracefully", level, optname);
+		return 0;
 	}
 	return ret;
 }
@@ -1090,7 +1102,8 @@ int InetSocket::Send_Unreliable(const char* buf, int len, int flags, const SceNe
 #else
 		socket_errno = EINVAL;
 #endif
-		return hleLogError(Log::sceNet, -1, "send::UNRELIABLE: P2P_SOCK Not Present");
+		ERROR_LOG(Log::sceNet, "send::UNRELIABLE: P2P_SOCK Not Present");
+		return -1;
 	}
 
 	int flgs = flags & ~PSP_NET_INET_MSG_DONTWAIT; // removing non-POSIX flag, which is an alternative way to use non-blocking mode
@@ -1291,7 +1304,8 @@ int InetSocket::Send_Reliable(const char* buf, int len, int flags, const SceNetI
 #else
 		socket_errno = EINVAL;
 #endif
-		return hleLogError(Log::sceNet, -1, "send::RELIABLE: P2P_SOCK Not Present");
+		ERROR_LOG(Log::sceNet, "send::RELIABLE: P2P_SOCK Not Present");
+		return -1;
 	}
 
 	// Create the transmission vpacket
@@ -1332,8 +1346,10 @@ int InetSocket::Send_Reliable(const char* buf, int len, int flags, const SceNetI
 	phys.sin_port = GetSessionPeerPort(dest.host.sin_addr.s_addr);
 	phys.sin_addr.s_addr = GetSessionPeerAddr(dest.host.sin_addr.s_addr);
 	int ret = ::sendto(p2p_sock, _data.get(), _len, 0, (const sockaddr*)&phys, sizeof(sockaddr_in));
-	if (ret < 0)
-		return hleLogError(Log::sceNet, ret, "send::RELIABLE: Failed to send to peer");
+	if (ret < 0) {
+		ERROR_LOG(Log::sceNet, "send::RELIABLE: Failed to send to peer");
+		return ret;
+	}
 	tx_seq++;
 	// Report PAYLOAD bytes, not wire bytes: ::sendto's result includes the vport +
 	// ext + seq headers (e.g. 32 -> 47), and a stream layer that believes 47 bytes
@@ -1353,7 +1369,8 @@ int InetSocket::Recv_Reliable(char* buf, int len, int flags, SceNetInetSockaddr*
 #else
 		socket_errno = EWOULDBLOCK;
 #endif
-		return hleLogDebug(Log::sceNet, -1, "recv::RELIABLE: Socket waiting for Established state (state=%d)", (int)tcp_state);
+		DEBUG_LOG(Log::sceNet, "recv::RELIABLE: Socket waiting for Established state (state=%d)", (int)tcp_state);
+		return -1;
 	}
 	if (tcp_state != TCPState::Established && tcp_state != TCPState::CloseWait) {
 #if PPSSPP_PLATFORM(WINDOWS)
@@ -1361,7 +1378,8 @@ int InetSocket::Recv_Reliable(char* buf, int len, int flags, SceNetInetSockaddr*
 #else
 		socket_errno = ENOTCONN;
 #endif
-		return hleLogError(Log::sceNet, -1, "recv::RELIABLE: Socket not connected (state=%d)", (int)tcp_state);
+		ERROR_LOG(Log::sceNet, "recv::RELIABLE: Socket not connected (state=%d)", (int)tcp_state);
+		return -1;
 	}
 	if (!has_pending_data(true)) {
 		if (tcp_state == TCPState::CloseWait)
@@ -1371,7 +1389,8 @@ int InetSocket::Recv_Reliable(char* buf, int len, int flags, SceNetInetSockaddr*
 #else
 		socket_errno = EWOULDBLOCK;
 #endif
-		return hleLogDebug(Log::sceNet, -1, "recv::RELIABLE: No virtual data pending (state=%d)", (int)tcp_state);
+		DEBUG_LOG(Log::sceNet, "recv::RELIABLE: No virtual data pending (state=%d)", (int)tcp_state);
+		return -1;
 	}
 
 	sockaddr_in source_addr{};
@@ -1413,7 +1432,8 @@ int InetSocket::Connect_Reliable(SceNetInetSockaddr* name, int namelen) {
 #else
 		socket_errno = EINVAL;
 #endif
-		return hleLogError(Log::sceNet, -1, "connect::RELIABLE: P2P_SOCK Not Present");
+		ERROR_LOG(Log::sceNet, "connect::RELIABLE: P2P_SOCK Not Present");
+		return -1;
 	}
 	if (tcp_state == TCPState::Established || tcp_state == TCPState::CloseWait) {
 #if PPSSPP_PLATFORM(WINDOWS)
@@ -1421,7 +1441,8 @@ int InetSocket::Connect_Reliable(SceNetInetSockaddr* name, int namelen) {
 #else
 		socket_errno = EISCONN;
 #endif
-		return hleLogError(Log::sceNet, -1, "connect::RELIABLE: Socket already Connected (state=%d)", (int)tcp_state);
+		ERROR_LOG(Log::sceNet, "connect::RELIABLE: Socket already Connected (state=%d)", (int)tcp_state);
+		return -1;
 	}
 	if (tcp_state == TCPState::SynSent || tcp_state == TCPState::SynReceived) {
 #if PPSSPP_PLATFORM(WINDOWS)
@@ -1458,7 +1479,8 @@ int InetSocket::Connect_Reliable(SceNetInetSockaddr* name, int namelen) {
 #else
 		socket_errno = ECONNABORTED;
 #endif
-		return hleLogError(Log::sceNet, -1, "connect::RELIABLE: Failed to send SYN");
+		ERROR_LOG(Log::sceNet, "connect::RELIABLE: Failed to send SYN");
+		return -1;
 	}
 	// Non-blocking: the handshake completes asynchronously.
 #if PPSSPP_PLATFORM(WINDOWS)
@@ -1475,7 +1497,8 @@ int InetSocket::Accept_Reliable(sockaddr* addr, socklen_t* addrlen) {
 #else
 		socket_errno = EINVAL;
 #endif
-		return hleLogError(Log::sceNet, -1, "accept::RELIABLE: Socket not Listening (state=%d)", (int)tcp_state);
+		ERROR_LOG(Log::sceNet, "accept::RELIABLE: Socket not Listening (state=%d)", (int)tcp_state);
+		return -1;
 	}
 	InetSocket* pending_conn = get_pending_connection();
 	if (!pending_conn) {
@@ -1484,7 +1507,8 @@ int InetSocket::Accept_Reliable(sockaddr* addr, socklen_t* addrlen) {
 #else
 		socket_errno = EWOULDBLOCK;
 #endif
-		return hleLogDebug(Log::sceNet, -1, "accept::RELIABLE: No pending connections.");
+		DEBUG_LOG(Log::sceNet, "accept::RELIABLE: No pending connections.");
+		return -1;
 	}
 	if (addr && addrlen) {
 		VirtualSockAddr peer = pending_conn->dst;
@@ -1500,7 +1524,8 @@ int InetSocket::Accept_Reliable(sockaddr* addr, socklen_t* addrlen) {
 #else
 		socket_errno = EMFILE;
 #endif
-		return hleLogError(Log::sceNet, -1, "accept::RELIABLE: Failed to create new socket (errno=%d)", err);
+		ERROR_LOG(Log::sceNet, "accept::RELIABLE: Failed to create new socket (errno=%d)", err);
+		return -1;
 	}
 	// Top level copy
 	new_sock->domain = this->domain;
@@ -1820,8 +1845,10 @@ int StreamSocket::send(const char* buf, int len, int flags) {
 	INFO_HEXLOG(Log::sceNet, msg.c_str(), buf, len, 386);
 	
 	int ret = ::send(sock, buf, len, flgs | MSG_NOSIGNAL);
-	if (ret < 0)
-		return hleLogError(Log::sceNet, ret, "send::StreamSocket: Failed to send to local");
+	if (ret < 0) {
+		ERROR_LOG(Log::sceNet, "send::StreamSocket: Failed to send to local");
+		return ret;
+	}
 	dbg.sent++;
 	return ret;
 }
@@ -1836,7 +1863,8 @@ int StreamSocket::recv(char* buf, int len, int flags) {
 	int ret = ::recv(sock, buf, len, flgs | MSG_NOSIGNAL);
 	if (restoreBlocking) changeBlockingMode(sock, 0);
 	if (ret < 0) {
-		return ret; //return hleLogError(Log::sceNet, ret, "SOCK_PACKET recv: Failed to receive");
+		ERROR_LOG(Log::sceNet, "SOCK_PACKET recv: Failed to receive");
+		return ret; //return ret;
 	}
 
 	std::string msg = "recv::StreamSocket " + ip2str(dst.virt.addr.s_addr) + ":" + std::to_string(ntohs(dst.virt.port)) + 
@@ -2004,7 +2032,8 @@ int DgramSocket::sendto(const char* buf, int len, int flags, const SceNetInetSoc
 	if (ret < 0)
 		return ret;
 	dbg.sent++;
-	return hleLogDebug(Log::sceNet, ret, "sendto::DgramSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	DEBUG_LOG(Log::sceNet, "sendto::DgramSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	return ret;
 }
 int DgramSocket::recvfrom(char* buf, int len, int flags, SceNetInetSockaddr* from, socklen_t* fromlen) {
 	if (src.virt.port == htons(SCE_SIGN_PORT)) return Recv_Unrealiable(buf, len, flags, from, fromlen);
@@ -2034,7 +2063,8 @@ int DgramSocket::recvfrom(char* buf, int len, int flags, SceNetInetSockaddr* fro
 
 	DEBUG_LOG(Log::sceNet, "PORT %u s(%lld/%lld) r(%lld,%lld)", ntohs(saddr.in.sin_port), dbg.sent, dbg.send, dbg.recv, dbg.read);
 		// Return actual bytes copied (NOT padded to requested size)
-	return hleLogDebug(Log::sceNet, ret, "recvfrom::DgramSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	DEBUG_LOG(Log::sceNet, "recvfrom::DgramSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	return ret;
 }
 int DgramSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	SockAddrIN4 saddr{};
@@ -2089,8 +2119,10 @@ int RawSocket::send(const char* buf, int len, int flags) {
 	INFO_HEXLOG(Log::sceNet, msg.c_str(), buf, len, 386);
 	
 	int ret = ::send(sock, buf, len, flgs | MSG_NOSIGNAL);
-	if (ret < 0)
-		return hleLogError(Log::sceNet, ret, "send::RawSocket: Failed to send to local");
+	if (ret < 0) {
+		ERROR_LOG(Log::sceNet, "send::RawSocket: Failed to send to local");
+		return ret;
+	}
 	dbg.sent++;
 	return ret;
 }
@@ -2105,7 +2137,8 @@ int RawSocket::recv(char* buf, int len, int flags) {
 	int ret = ::recv(sock, buf, len, flgs | MSG_NOSIGNAL);
 	if (restoreBlocking) changeBlockingMode(sock, 0);
 	if (ret < 0) {
-		return ret; //return hleLogError(Log::sceNet, ret, "SOCK_PACKET recv: Failed to receive");
+		ERROR_LOG(Log::sceNet, "SOCK_PACKET recv: Failed to receive");
+		return ret; //return ret;
 	}
 
 	std::string msg = "recv::RawSocket " + ip2str(dst.virt.addr.s_addr) + ":" + std::to_string(ntohs(dst.virt.port)) + 
@@ -2142,7 +2175,8 @@ int RawSocket::sendto(const char* buf, int len, int flags, const SceNetInetSocka
 	if (ret < 0)
 		return ret;
 	dbg.sent++;
-	return hleLogDebug(Log::sceNet, ret, "sendto::RawSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	DEBUG_LOG(Log::sceNet, "sendto::RawSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	return ret;
 }
 int RawSocket::recvfrom(char* buf, int len, int flags, SceNetInetSockaddr* from, socklen_t* fromlen) {
 	if (src.virt.port == htons(SCE_SIGN_PORT)) return Recv_Reliable(buf, len, flags, from, fromlen);
@@ -2172,7 +2206,8 @@ int RawSocket::recvfrom(char* buf, int len, int flags, SceNetInetSockaddr* from,
 
 	DEBUG_LOG(Log::sceNet, "PORT %u s(%lld/%lld) r(%lld,%lld)", ntohs(saddr.in.sin_port), dbg.sent, dbg.send, dbg.recv, dbg.read);
 		// Return actual bytes copied (NOT padded to requested size)
-	return hleLogDebug(Log::sceNet, ret, "recvfrom::RawSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	DEBUG_LOG(Log::sceNet, "recvfrom::RawSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	return ret;
 }
 int RawSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	SockAddrIN4 saddr{};
@@ -2220,8 +2255,10 @@ int RdmSocket::send(const char* buf, int len, int flags) {
 	INFO_HEXLOG(Log::sceNet, msg.c_str(), buf, len, 386);
 	
 	int ret = ::send(sock, buf, len, flgs | MSG_NOSIGNAL);
-	if (ret < 0)
-		return hleLogError(Log::sceNet, ret, "send::RdmSocket: Failed to send to local");
+	if (ret < 0) {
+		ERROR_LOG(Log::sceNet, "send::RdmSocket: Failed to send to local");
+		return ret;
+	}
 	dbg.sent++;
 	return ret;
 }
@@ -2236,7 +2273,8 @@ int RdmSocket::recv(char* buf, int len, int flags) {
 	int ret = ::recv(sock, buf, len, flgs | MSG_NOSIGNAL);
 	if (restoreBlocking) changeBlockingMode(sock, 0);
 	if (ret < 0) {
-		return ret; //return hleLogError(Log::sceNet, ret, "SOCK_PACKET recv: Failed to receive");
+		ERROR_LOG(Log::sceNet, "SOCK_PACKET recv: Failed to receive");
+		return ret; //return ret;
 	}
 
 	std::string msg = "recv::RdmSocket " + ip2str(dst.virt.addr.s_addr) + ":" + std::to_string(ntohs(dst.virt.port)) + 
@@ -2273,7 +2311,8 @@ int RdmSocket::sendto(const char* buf, int len, int flags, const SceNetInetSocka
 	if (ret < 0)
 		return ret;
 	dbg.sent++;
-	return hleLogDebug(Log::sceNet, ret, "sendto::RdmSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	DEBUG_LOG(Log::sceNet, "sendto::RdmSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	return ret;
 }
 int RdmSocket::recvfrom(char* buf, int len, int flags, SceNetInetSockaddr* from, socklen_t* fromlen) {
 	if (src.virt.port == htons(SCE_SIGN_PORT)) return Recv_Reliable(buf, len, flags, from, fromlen);
@@ -2303,7 +2342,8 @@ int RdmSocket::recvfrom(char* buf, int len, int flags, SceNetInetSockaddr* from,
 
 	DEBUG_LOG(Log::sceNet, "PORT %u s(%lld/%lld) r(%lld,%lld)", ntohs(saddr.in.sin_port), dbg.sent, dbg.send, dbg.recv, dbg.read);
 		// Return actual bytes copied (NOT padded to requested size)
-	return hleLogDebug(Log::sceNet, ret, "recvfrom::RdmSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	DEBUG_LOG(Log::sceNet, "recvfrom::RdmSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	return ret;
 }
 int RdmSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	SockAddrIN4 saddr{};
@@ -2351,8 +2391,10 @@ int SeqpacketSocket::send(const char* buf, int len, int flags) {
 	INFO_HEXLOG(Log::sceNet, msg.c_str(), buf, len, 386);
 	
 	int ret = ::send(sock, buf, len, flgs | MSG_NOSIGNAL);
-	if (ret < 0)
-		return hleLogError(Log::sceNet, ret, "send::SeqpacketSocket: Failed to send to local");
+	if (ret < 0) {
+		ERROR_LOG(Log::sceNet, "send::SeqpacketSocket: Failed to send to local");
+		return ret;
+	}
 	dbg.sent++;
 	return ret;
 }
@@ -2367,7 +2409,8 @@ int SeqpacketSocket::recv(char* buf, int len, int flags) {
 	int ret = ::recv(sock, buf, len, flgs | MSG_NOSIGNAL);
 	if (restoreBlocking) changeBlockingMode(sock, 0);
 	if (ret < 0) {
-		return ret; //return hleLogError(Log::sceNet, ret, "SOCK_PACKET recv: Failed to receive");
+		ERROR_LOG(Log::sceNet, "SOCK_PACKET recv: Failed to receive");
+		return ret; //return ret;
 	}
 
 	std::string msg = "recv::SeqpacketSocket " + ip2str(dst.virt.addr.s_addr) + ":" + std::to_string(ntohs(dst.virt.port)) + 
@@ -2404,7 +2447,8 @@ int SeqpacketSocket::sendto(const char* buf, int len, int flags, const SceNetIne
 	if (ret < 0)
 		return ret;
 	dbg.sent++;
-	return hleLogDebug(Log::sceNet, ret, "sendto::SeqpacketSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	DEBUG_LOG(Log::sceNet, "sendto::SeqpacketSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	return ret;
 }
 int SeqpacketSocket::recvfrom(char* buf, int len, int flags, SceNetInetSockaddr* from, socklen_t* fromlen) {
 	if (src.virt.port == htons(SCE_SIGN_PORT)) return Recv_Reliable(buf, len, flags, from, fromlen);
@@ -2434,7 +2478,8 @@ int SeqpacketSocket::recvfrom(char* buf, int len, int flags, SceNetInetSockaddr*
 
 	DEBUG_LOG(Log::sceNet, "PORT %u s(%lld/%lld) r(%lld,%lld)", ntohs(saddr.in.sin_port), dbg.sent, dbg.send, dbg.recv, dbg.read);
 		// Return actual bytes copied (NOT padded to requested size)
-	return hleLogDebug(Log::sceNet, ret, "recvfrom::SeqpacketSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	DEBUG_LOG(Log::sceNet, "recvfrom::SeqpacketSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	return ret;
 }
 int SeqpacketSocket::connect(SceNetInetSockaddr* name, int namelen) {
 	{ const sockaddr_in* _pd = reinterpret_cast<const sockaddr_in*>(name); if (IsP2P(0, _pd->sin_addr.s_addr)) return Connect_Reliable(name, namelen); }
@@ -2593,7 +2638,8 @@ int DccpSocket::sendto(const char* buf, int len, int flags, const SceNetInetSock
 	if (ret < 0)
 		return ret;
 	dbg.sent++;
-	return hleLogDebug(Log::sceNet, ret, "sendto::DccpSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	DEBUG_LOG(Log::sceNet, "sendto::DccpSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	return ret;
 }
 int DccpSocket::recvfrom(char* buf, int len, int flags, SceNetInetSockaddr* from, socklen_t* fromlen) {
 	if (src.virt.port == htons(SCE_SIGN_PORT)) return Recv_Unrealiable(buf, len, flags, from, fromlen);
@@ -2623,7 +2669,8 @@ int DccpSocket::recvfrom(char* buf, int len, int flags, SceNetInetSockaddr* from
 
 	DEBUG_LOG(Log::sceNet, "PORT %u s(%lld/%lld) r(%lld,%lld)", ntohs(saddr.in.sin_port), dbg.sent, dbg.send, dbg.recv, dbg.read);
 		// Return actual bytes copied (NOT padded to requested size)
-	return hleLogDebug(Log::sceNet, ret, "recvfrom::DccpSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	DEBUG_LOG(Log::sceNet, "recvfrom::DccpSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	return ret;
 }
 int DccpSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	SockAddrIN4 saddr{};
@@ -2690,7 +2737,8 @@ int ConnDgramSocket::sendto(const char* buf, int len, int flags, const SceNetIne
 	if (ret < 0)
 		return ret;
 	dbg.sent++;
-	return hleLogDebug(Log::sceNet, ret, "sendto::ConnDgramSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	DEBUG_LOG(Log::sceNet, "sendto::ConnDgramSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	return ret;
 }
 int ConnDgramSocket::recvfrom(char* buf, int len, int flags, SceNetInetSockaddr* from, socklen_t* fromlen) {
 	if (src.virt.port == htons(SCE_SIGN_PORT)) return Recv_Unrealiable(buf, len, flags, from, fromlen);
@@ -2720,7 +2768,8 @@ int ConnDgramSocket::recvfrom(char* buf, int len, int flags, SceNetInetSockaddr*
 
 	DEBUG_LOG(Log::sceNet, "PORT %u s(%lld/%lld) r(%lld,%lld)", ntohs(saddr.in.sin_port), dbg.sent, dbg.send, dbg.recv, dbg.read);
 		// Return actual bytes copied (NOT padded to requested size)
-	return hleLogDebug(Log::sceNet, ret, "recvfrom::ConnDgramSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	DEBUG_LOG(Log::sceNet, "recvfrom::ConnDgramSocket: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
+	return ret;
 }
 int ConnDgramSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	SockAddrIN4 saddr{};
@@ -2768,8 +2817,10 @@ int PacketSocket::send(const char* buf, int len, int flags) {
 	INFO_HEXLOG(Log::sceNet, msg.c_str(), buf, len, 386);
 	
 	int ret = ::send(sock, buf, len, flgs | MSG_NOSIGNAL);
-	if (ret < 0)
-		return hleLogError(Log::sceNet, ret, "send::PacketSocket: Failed to send to local");
+	if (ret < 0) {
+		ERROR_LOG(Log::sceNet, "send::PacketSocket: Failed to send to local");
+		return ret;
+	}
 	dbg.sent++;
 	return ret;
 }
@@ -2784,7 +2835,8 @@ int PacketSocket::recv(char* buf, int len, int flags) {
 	int ret = ::recv(sock, buf, len, flgs | MSG_NOSIGNAL);
 	if (restoreBlocking) changeBlockingMode(sock, 0);
 	if (ret < 0) {
-		return ret; //return hleLogError(Log::sceNet, ret, "SOCK_PACKET recv: Failed to receive");
+		ERROR_LOG(Log::sceNet, "SOCK_PACKET recv: Failed to receive");
+		return ret; //return ret;
 	}
 
 	std::string msg = "recv::PacketSocket " + ip2str(dst.virt.addr.s_addr) + ":" + std::to_string(ntohs(dst.virt.port)) + 

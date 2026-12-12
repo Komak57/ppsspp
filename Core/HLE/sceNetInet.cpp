@@ -526,7 +526,7 @@ static int sceNetInetGetErrno()
 
 int sceNetInetGetPspError()
 {
-	if (sceKernelCheckThreadStack() < 0xff0)
+	if (hleCall(ThreadManForUser, int, sceKernelCheckThreadStack) < 0xff0)
 		return hleLogError(Log::sceNet, 0x80410005, "Socket Stack Error");
 	int threadID = __KernelGetCurThread();
 	const int errorno = g_inetLastErrno[threadID];
