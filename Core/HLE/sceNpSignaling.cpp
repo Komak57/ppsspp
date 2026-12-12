@@ -276,137 +276,6 @@ int sceNpSignalingGetConnectionFromPeerAddress(u32 ctxId, np_in_addr_t peer_addr
 
 // ---- Notifications ----
 
-// Zeroed PSP memory for `count` of T.
-template <typename T>
-static PSPPointer<T> NpAlloc(u32 count = 1) {
-	const u32 bytes = sizeof(T) * count;
-	u32 size = bytes;
-	const u32 addr = np_memory.Alloc(size);
-	if (Memory::IsValidRange(addr, bytes)) {
-		Memory::Memset(addr, 0, bytes);
-	}
-	return PSPPointer<T>::Create(addr);
-}
-
-static void CopyBinAttr(const NpBinAttr &h, SceNpMatching2BinAttr *sce) {
-	sce->id = h.id;
-	sce->size = (u32)h.data.size();
-	if (!h.data.empty()) {
-		sce->ptr = NpAlloc<u8>((u32)h.data.size());
-		for (size_t i = 0; i < h.data.size(); i++) {
-			sce->ptr[i] = h.data[i];
-		}
-	}
-}
-
-static void CopyRoomGroup(const NpRoomGroup &h, SceNpMatching2RoomGroup *sce) {
-	sce->groupId = h.groupId;
-	sce->withPassword = h.withPassword;
-	sce->withLabel = h.withLabel ? 1 : 0;
-	sce->label = h.label;
-	sce->slotNum = h.slotNum;
-	sce->curGroupMemberNum = h.curGroupMemberNum;
-}
-
-static void CopyUserInfo(const NpUserInfo &h, SceNpUserInfo2 *sce, bool includeOnlineName, bool includeAvatarUrl) {
-	sce->npId = h.npId;
-	if (includeOnlineName && h.hasOnlineName) {
-		sce->onlineName = NpAlloc<SceNpOnlineName>();
-		*sce->onlineName = h.onlineName;
-	}
-	if (includeAvatarUrl && h.hasAvatarUrl) {
-		sce->avatarUrl = NpAlloc<SceNpAvatarUrl>();
-		*sce->avatarUrl = h.avatarUrl;
-	}
-}
-
-// `room` is the room this member is listed in, or invalid for a member on its own. In a room
-// the member's group points into the room's group array.
-static void CopyRoomMember(const NpRoomMemberDataInternal &h, PSPPointer<SceNpMatching2RoomDataInternal> room, PSPPointer<SceNpMatching2RoomMemberDataInternal> sce, bool includeOnlineName, bool includeAvatarUrl) {
-	CopyUserInfo(h.userInfo, &sce->userInfo, includeOnlineName, includeAvatarUrl);
-	sce->joinDate.tick = h.joinDate;
-	sce->memberId = h.memberId;
-	sce->teamId = h.teamId;
-	if (h.hasRoomGroup) {
-		if (room.IsValid()) {
-			sce->roomGroup = room->roomGroup + (h.roomGroup.groupId - 1);
-		} else {
-			sce->roomGroup = NpAlloc<SceNpMatching2RoomGroup>();
-			CopyRoomGroup(h.roomGroup, sce->roomGroup);
-		}
-	}
-	sce->natType = h.natType;
-	sce->flagAttr = h.flagAttr;
-	if (!h.roomMemberBinAttrInternal.empty()) {
-		sce->roomMemberBinAttrInternalNum = (u32)h.roomMemberBinAttrInternal.size();
-		sce->roomMemberBinAttrInternal = NpAlloc<SceNpMatching2RoomMemberBinAttrInternal>(sce->roomMemberBinAttrInternalNum);
-		for (u32 i = 0; i < sce->roomMemberBinAttrInternalNum; i++) {
-			auto attr = sce->roomMemberBinAttrInternal + i;
-			attr->updateDate.tick = h.roomMemberBinAttrInternal[i].updateDate;
-			CopyBinAttr(h.roomMemberBinAttrInternal[i].data, &attr->data);
-		}
-	}
-}
-
-static void CopyRoomData(const NpRoomDataInternal &h, PSPPointer<SceNpMatching2RoomDataInternal> sce, const SceNpId *self, bool includeOnlineName, bool includeAvatarUrl) {
-	sce->serverId = h.serverId;
-	sce->worldId = h.worldId;
-	sce->lobbyId = h.lobbyId;
-	sce->roomId = h.roomId;
-	sce->passwordSlotMask = h.passwordSlotMask;
-	sce->maxSlot = h.maxSlot;
-
-	if (!h.roomGroup.empty()) {
-		sce->roomGroupNum = (u32)h.roomGroup.size();
-		sce->roomGroup = NpAlloc<SceNpMatching2RoomGroup>(sce->roomGroupNum);
-		for (u32 i = 0; i < sce->roomGroupNum; i++) {
-			CopyRoomGroup(h.roomGroup[i], sce->roomGroup + i);
-		}
-	}
-
-	const u32 membersNum = (u32)h.members.size();
-	sce->memberList.membersNum = membersNum;
-	sce->memberList.members = NpAlloc<SceNpMatching2RoomMemberDataInternal>(membersNum);
-	for (u32 i = 0; i < membersNum; i++) {
-		auto member = sce->memberList.members + i;
-		if (i + 1 < membersNum) {
-			member->next = sce->memberList.members + (i + 1);
-		}
-		CopyRoomMember(h.members[i], sce, member, includeOnlineName, includeAvatarUrl);
-	}
-	for (u32 i = 0; i < membersNum; i++) {
-		auto member = sce->memberList.members + i;
-		if (member->userInfo.npId.Equals(*self)) {
-			sce->memberList.me = member;
-			// The server can't know this about us better than we do.
-			if (sigServer) {
-				member->natType = netInfo.natType.load();
-			}
-			break;
-		}
-	}
-	for (u32 i = 0; i < membersNum; i++) {
-		auto member = sce->memberList.members + i;
-		if (member->memberId == h.ownerId) {
-			sce->memberList.owner = member;
-			break;
-		}
-	}
-
-	sce->flagAttr = h.flagAttr;
-
-	if (!h.roomBinAttrInternal.empty()) {
-		sce->roomBinAttrInternalNum = (u32)h.roomBinAttrInternal.size();
-		sce->roomBinAttrInternal = NpAlloc<SceNpMatching2RoomBinAttrInternal>(sce->roomBinAttrInternalNum);
-		for (u32 i = 0; i < sce->roomBinAttrInternalNum; i++) {
-			auto attr = sce->roomBinAttrInternal + i;
-			attr->updateDate.tick = h.roomBinAttrInternal[i].updateDate;
-			attr->updateMemberId = h.roomBinAttrInternal[i].updateMemberId;
-			CopyBinAttr(h.roomBinAttrInternal[i].data, &attr->data);
-		}
-	}
-}
-
 // One per NpNotificationType. Each casts the typeless object to the struct its type carries,
 // copies it into PSP memory, and reports the room and member the event is about.
 typedef u32 (*NpNotificationCopy)(const void *object, bool includeOnlineName, bool includeAvatarUrl, u64 *roomId, u16 *memberId);
@@ -417,7 +286,7 @@ static u32 CopyRoomMemberUpdateInfo(const void *object, bool includeOnlineName, 
 	sce->eventCause = h.eventCause;
 	sce->optData = h.optData;
 	sce->roomMemberDataInternal = NpAlloc<SceNpMatching2RoomMemberDataInternal>();
-	CopyRoomMember(h.roomMemberDataInternal, PSPPointer<SceNpMatching2RoomDataInternal>(), sce->roomMemberDataInternal, includeOnlineName, includeAvatarUrl);
+	NpMatching2Cache::CopyRoomMember(h.roomMemberDataInternal, PSPPointer<SceNpMatching2RoomDataInternal>(), sce->roomMemberDataInternal, includeOnlineName, includeAvatarUrl);
 	*roomId = h.roomId;
 	*memberId = h.roomMemberDataInternal.memberId;
 	return sce.ptr;
@@ -439,7 +308,7 @@ static u32 CopyRoomDataInternalUpdateInfo(const void *object, bool includeOnline
 	auto sce = NpAlloc<SceNpMatching2RoomDataInternalUpdateInfo>();
 	auto room = NpAlloc<SceNpMatching2RoomDataInternal>();
 	sce->newRoomDataInternal = room;
-	CopyRoomData(h.newRoomDataInternal, room, NpGetNpId(), includeOnlineName, includeAvatarUrl);
+	NpMatching2Cache::CopyRoomData(h.newRoomDataInternal, room, NpGetNpId(), includeOnlineName, includeAvatarUrl);
 	print_SceNpMatching2RoomDataInternal(room);
 
 	// The new values are the room's own fields. The old ones need somewhere to live.
@@ -475,7 +344,7 @@ static u32 CopyRoomMemberDataInternalUpdateInfo(const void *object, bool include
 	auto sce = NpAlloc<SceNpMatching2RoomMemberDataInternalUpdateInfo>();
 	auto member = NpAlloc<SceNpMatching2RoomMemberDataInternal>();
 	sce->newRoomMemberDataInternal = member;
-	CopyRoomMember(h.newRoomMemberDataInternal, PSPPointer<SceNpMatching2RoomDataInternal>(), member, includeOnlineName, includeAvatarUrl);
+	NpMatching2Cache::CopyRoomMember(h.newRoomMemberDataInternal, PSPPointer<SceNpMatching2RoomDataInternal>(), member, includeOnlineName, includeAvatarUrl);
 	print_SceNpMatching2RoomMemberDataInternal(member);
 
 	if (member->flagAttr != h.prevFlagAttr) {
@@ -534,7 +403,7 @@ static u32 CopyRoomMessageInfo(const void *object, bool includeOnlineName, bool 
 	}
 	if (h.hasSrcMember) {
 		sce->srcMember = NpAlloc<SceNpUserInfo2>();
-		CopyUserInfo(h.srcMember, sce->srcMember, includeOnlineName, includeAvatarUrl);
+		NpMatching2Cache::CopyUserInfo(h.srcMember, sce->srcMember, includeOnlineName, includeAvatarUrl);
 	}
 	sce->msgLen = (u32)h.msg.size();
 	if (!h.msg.empty()) {
@@ -610,7 +479,7 @@ u32 sceNpSignalingCopyRoomData(SceNpMatching2ContextId ctxId, const NpRoomDataIn
 		return 0;
 	}
 	auto sce = NpAlloc<SceNpMatching2RoomDataInternal>();
-	CopyRoomData(room, sce, NpGetNpId(), context->second->include_onlinename, context->second->include_avatarurl);
+	NpMatching2Cache::CopyRoomData(room, sce, NpGetNpId(), context->second->include_onlinename, context->second->include_avatarurl);
 	return sce.ptr;
 }
 

@@ -29,6 +29,7 @@
 
 #include "NpTypes.h"
 #include "Np2Types.h"
+#include "Core/HLE/NpMatching2Cache.h"
 #include "Core/HLE/sceNetInet.h"
 #include "Core/HLE/SocketManager.h"
 #include "Core/Util/BlockAllocator.h"
@@ -134,68 +135,6 @@ struct SceSignalingPeer
 	u32 rtt = 0;
 	u32 pings_sent = 1, lost_pings = 0;
 	u32 packet_loss = 0;
-};
-
-// Host-side forms of the PSP's matching structures: the same fields, with every pointer replaced
-// by the value or list it points to. They belong to no server's protocol. A backend fills one
-// in from whatever it received and passes it to sceNpSignalingReceiveNotification().
-struct NpBinAttr {
-	u16 id = 0;
-	std::vector<u8> data;
-};
-
-struct NpRoomBinAttrInternal {
-	u64 updateDate = 0;
-	u16 updateMemberId = 0;
-	NpBinAttr data;
-};
-
-struct NpRoomMemberBinAttrInternal {
-	u64 updateDate = 0;
-	NpBinAttr data;
-};
-
-struct NpRoomGroup {
-	u8 groupId = 0;
-	bool withPassword = false;
-	bool withLabel = false;
-	SceNpMatching2GroupLabel label{};
-	u32 slotNum = 0;
-	u32 curGroupMemberNum = 0;
-};
-
-struct NpUserInfo {
-	SceNpId npId{};
-	bool hasOnlineName = false;
-	SceNpOnlineName onlineName{};
-	bool hasAvatarUrl = false;
-	SceNpAvatarUrl avatarUrl{};
-};
-
-struct NpRoomMemberDataInternal {
-	NpUserInfo userInfo;
-	u64 joinDate = 0;
-	u16 memberId = 0;
-	u8 teamId = 0;
-	bool hasRoomGroup = false;
-	NpRoomGroup roomGroup;
-	u8 natType = 0;
-	u32 flagAttr = 0;
-	std::vector<NpRoomMemberBinAttrInternal> roomMemberBinAttrInternal;
-};
-
-struct NpRoomDataInternal {
-	u16 serverId = 0;
-	u32 worldId = 0;
-	u64 lobbyId = 0;
-	u64 roomId = 0;
-	u64 passwordSlotMask = 0;
-	u32 maxSlot = 0;
-	std::vector<NpRoomMemberDataInternal> members;
-	u16 ownerId = 0;
-	std::vector<NpRoomGroup> roomGroup;
-	u32 flagAttr = 0;
-	std::vector<NpRoomBinAttrInternal> roomBinAttrInternal;
 };
 
 // What each notification carries. The comment names the NpNotificationType it goes with.

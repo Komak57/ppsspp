@@ -175,7 +175,7 @@ namespace net {
 		if (!response->roomDataInternal.IsValid()) {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_CreateJoinRoom, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND, 0);
 		}
-		cache.AddRoom(*response->roomDataInternal);
+		cache.AddRoom(room);
 		cache.SavePassword(room.roomId);
 		rooms_[room.roomId] = std::move(room);
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_CreateJoinRoom, SCE_NP_MATCHING2_OKAY, response.ptr);

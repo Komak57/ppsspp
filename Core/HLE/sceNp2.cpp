@@ -2580,49 +2580,17 @@ static int sceNpMatching2GetRoomMemberDataInternalList(int ctxId, u32 reqParamPt
 	if (!npServer->cache.Exists(roomId))
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternalList, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM), 0);
 
-	const auto members = npServer->cache.GetMembers(roomId);
-	const u32 memberNum = (u32)members.size();
+	// Only the attributes asked for go back, as a server would have it.
+	std::vector<u16> attrIds;
+	if (req->attrIdNum != 0 && Memory::IsValidRange(req->attrId.ptr, req->attrIdNum * sizeof(SceNpMatching2AttributeId))) {
+		for (u32 i = 0; i < req->attrIdNum; i++)
+			attrIds.push_back(req->attrId[i]);
+	}
 
-	u32 alloc = sizeof(SceNpMatching2GetRoomMemberDataInternalListResponse);
-	auto response = PSPPointer<SceNpMatching2GetRoomMemberDataInternalListResponse>::Create(np_memory.Alloc(alloc));
-	response->members = 0;
+	auto response = NpAlloc<SceNpMatching2GetRoomMemberDataInternalListResponse>();
+	u32 memberNum = 0;
+	response->members = npServer->cache.CopyMembers(roomId, attrIds, _context->second->include_onlinename, _context->second->include_avatarurl, &memberNum);
 	response->membersNum = memberNum;
-	if (memberNum > 0) {
-		alloc = sizeof(SceNpMatching2RoomMemberDataInternal) * memberNum;
-		response->members = np_memory.Alloc(alloc);
-	}
-
-	for (u32 i = 0; i < memberNum; i++) {
-		auto member = response->members + i;
-		*member = members[i];
-		member->next = 0;
-		if (i + 1 < memberNum)
-			member->next = response->members + (i + 1);
-
-		// Only the attributes asked for go back, as a server would have it.
-		const u32 haveNum = members[i].roomMemberBinAttrInternalNum;
-		const auto have = members[i].roomMemberBinAttrInternal;
-		member->roomMemberBinAttrInternal = 0;
-		member->roomMemberBinAttrInternalNum = 0;
-		if (haveNum == 0 || req->attrIdNum == 0 || !Memory::IsValidRange(req->attrId.ptr, req->attrIdNum * sizeof(SceNpMatching2AttributeId)) || !Memory::IsValidRange(have.ptr, haveNum * sizeof(SceNpMatching2RoomMemberBinAttrInternal)))
-			continue;
-
-		alloc = sizeof(SceNpMatching2RoomMemberBinAttrInternal) * haveNum;
-		auto wanted = PSPPointer<SceNpMatching2RoomMemberBinAttrInternal>::Create(np_memory.Alloc(alloc));
-		u32 wantedNum = 0;
-		for (u32 a = 0; a < haveNum; a++) {
-			for (u32 r = 0; r < req->attrIdNum; r++) {
-				if (have[a].data.id == req->attrId[r]) {
-					wanted[wantedNum++] = have[a];
-					break;
-				}
-			}
-		}
-		if (wantedNum > 0) {
-			member->roomMemberBinAttrInternal = wanted;
-			member->roomMemberBinAttrInternalNum = wantedNum;
-		}
-	}
 
 	INFO_LOG(Log::sceNp2, " - %d members of room %016llx", memberNum, (unsigned long long)roomId);
 	notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternalList, SCE_NP_MATCHING2_OKAY, response.ptr);

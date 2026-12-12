@@ -16,7 +16,7 @@
 #include "Core/HLE/Np2Types.h"
 #include "Core/np2_structs_generated.h"
 #include "Core/Net/HTTPS.h"
-#include "Core/Net/NpMatching2Cache.h"
+#include "Core/HLE/NpMatching2Cache.h"
 
 struct NpRoomMessageSend;
 
@@ -494,7 +494,7 @@ namespace net {
 		uintptr_t sock() const { if (tls.enabled) return tls.netCtx.fd; else return sock_; }
 
 		int tries = 0;
-		Cache cache;
+		NpMatching2Cache cache;
 
 	protected:
 		uintptr_t sock_ = -1;

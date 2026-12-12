@@ -560,7 +560,7 @@
     <ClCompile Include="Net\NPAgents\RPCNHelpers.cpp" />
     <ClCompile Include="Net\HTTPConnection.cpp" />
     <ClCompile Include="Net\HTTPS.cpp" />
-    <ClCompile Include="Net\NpMatching2Cache.cpp" />
+    <ClCompile Include="HLE\NpMatching2Cache.cpp" />
     <ClCompile Include="Net\NPAgent.cpp" />
     <ClCompile Include="Net\InfraServerList.cpp" />
     <ClCompile Include="Net\NPAgents\PSN.cpp" />
@@ -1112,7 +1112,7 @@
     <ClInclude Include="Net\HTTPS.h" />
     <ClInclude Include="Net\NPAgent.h" />
     <ClInclude Include="Net\InfraServerList.h" />
-    <ClInclude Include="Net\NpMatching2Cache.h" />
+    <ClInclude Include="HLE\NpMatching2Cache.h" />
     <ClInclude Include="Net\SignalingHandler.h" />
     <ClInclude Include="np2_structs_generated.h" />
     <ClInclude Include="Replay.h" />

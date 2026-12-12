@@ -589,6 +589,8 @@ add_library(Core STATIC
 	HLE/sceNp.h
 	HLE/sceNp2.cpp
 	HLE/sceNp2.h
+	HLE/NpMatching2Cache.h
+	HLE/NpMatching2Cache.cpp
 	HLE/sceNpSignaling.h
 	HLE/sceNpSignaling.cpp
 	HLE/scePauth.cpp
@@ -738,8 +740,6 @@ add_library(Core STATIC
 	Net/HTTPS.cpp
 	Net/HTTPConnection.h
 	Net/HTTPConnection.cpp
-	Net/NpMatching2Cache.h
-	Net/NpMatching2Cache.cpp
 	Net/NPAgents/np2_structs.pb.h
 	Net/NPAgents/np2_structs.pb.c
 	Net/NPAgents/np2_structs_view.h

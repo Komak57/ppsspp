@@ -22,9 +22,10 @@
 #include <cstdint>
 #include <Swap.h>
 #include <mutex>
+#include <optional>
 #include "Core/HLE/Np2Types.h"
 #include <Core/Util/BlockAllocator.h>
-#include "Core/Net/NpMatching2Cache.h"
+#include "Core/HLE/NpMatching2Cache.h"
 
 extern std::recursive_mutex npMatching2EvtMtx;
 extern BlockAllocator np_memory;

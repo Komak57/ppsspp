@@ -36,6 +36,9 @@
 using namespace std::literals::chrono_literals;
 
 namespace net {
+	// The wire room as the cache keeps it. Defined with the notifications.
+	static NpRoomDataInternal ToHost(const RoomDataInternal* w);
+
 	// FIXME: Populate with actual connection credentials for RPCN
 	RPCN::Matching::Matching(std::string host, int port, RPCN::Auth* session) : session_(session), shared_(session != nullptr) {
 		this->host_ = host;
@@ -1264,7 +1267,7 @@ namespace net {
 
 		// Cache Rooms
 		//rooms.push_back(roomData);
-		npServer->cache.AddRoom(*respData->roomDataInternal);
+		npServer->cache.AddRoom(ToHost(roomData));
 		npServer->cache.SavePassword(respData->roomDataInternal->roomId);
 
 		int ret = notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_CreateJoinRoom, SCE_NP_MATCHING2_OKAY, respData.ptr);
@@ -1376,7 +1379,7 @@ namespace net {
 		RPCNHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(np_memory, joinRoomResp->room_data(), room_resp->roomDataInternal, npId, _context->second->include_onlinename, _context->second->include_avatarurl);
 		print_SceNpMatching2RoomDataInternal(room_resp->roomDataInternal);
 		// Cache room_info
-		npServer->cache.AddRoom(*room_resp->roomDataInternal);
+		npServer->cache.AddRoom(ToHost(joinRoomResp->room_data()));
 
 		// RPCS3 triggers this in sceNpSignalingActivateConnection
 		//sigServer->init_sig(*npId, room_resp->roomDataInternal->roomId, room_resp->roomDataInternal->memberList.me->memberId);
@@ -1552,7 +1555,7 @@ namespace net {
 		RPCNHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(np_memory, roomDataInternal, room_resp->roomDataInternal, NpGetNpId(), _context->second->include_onlinename, _context->second->include_avatarurl);
 		print_SceNpMatching2RoomDataInternal(room_resp->roomDataInternal);
 		// Cache the new Room Info
-		npServer->cache.AddRoom(*room_resp->roomDataInternal);
+		npServer->cache.AddRoom(ToHost(roomDataInternal));
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_OKAY, room_resp.ptr);
 	}
@@ -3256,14 +3259,6 @@ namespace net {
 		return h;
 	}
 
-	// The room cache only ever asks for a member's id and NP ID.
-	static SceNpMatching2RoomMemberDataInternal CacheEntry(const NpRoomMemberDataInternal& member) {
-		SceNpMatching2RoomMemberDataInternal entry{};
-		entry.memberId = member.memberId;
-		entry.userInfo.npId = member.userInfo.npId;
-		return entry;
-	}
-
 	int RPCN::Matching::Notify(NotificationType type, RPCNResponse& resp) {
 		switch (type) {
 		case NotificationType::UserJoinedRoom:
@@ -3289,7 +3284,7 @@ namespace net {
 				return SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND;
 			}
 			// Cache new Room Member
-			cache.AddMember(info.roomId, CacheEntry(member));
+			cache.SetMember(info.roomId, member);
 
 			// We initiate signaling if necessary
 			if (const auto* peer = notification->signaling()) {
@@ -3384,12 +3379,7 @@ namespace net {
 				info.newRoomBinAttrInternal.assign(ids->begin(), ids->end());
 			}
 
-			SceNpMatching2RoomDataInternal room{};
-			room.roomId = info.newRoomDataInternal.roomId;
-			cache.AddRoom(room);
-			for (const NpRoomMemberDataInternal& member : info.newRoomDataInternal.members) {
-				cache.AddMember(room.roomId, CacheEntry(member));
-			}
+			cache.UpdateRoom(info.newRoomDataInternal);
 
 			NOTICE_LOG(Log::Signaling, "NOTI Received notification that room(%d)'s data was updated", info.roomId);
 			return sceNpSignalingReceiveNotification(NpNotificationType::UpdatedRoomDataInternal, &info);
@@ -3415,7 +3405,7 @@ namespace net {
 			if (!cache.Exists(info.roomId)) {
 				return SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND;
 			}
-			cache.AddMember(info.roomId, CacheEntry(member));
+			cache.SetMember(info.roomId, member);
 
 			NOTICE_LOG(Log::Signaling, "NOTI User %s(%d) data was updated for room (%d)", member.userInfo.npId.ToString().c_str(), member.memberId, info.roomId);
 			return sceNpSignalingReceiveNotification(NpNotificationType::UpdatedRoomMemberDataInternal, &info);

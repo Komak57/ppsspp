@@ -1,0 +1,368 @@
+// Copyright (c) 2012- PPSSPP Project.
+
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 2.0 or later versions.
+
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License 2.0 for more details.
+
+// A copy of the GPL 2.0 should have been included with the program.
+// If not, see http://www.gnu.org/licenses/
+
+// Official git repository and contact information can be found at
+// https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
+
+#include <algorithm>
+
+#include "Core/HLE/NpMatching2Cache.h"
+#include "Core/HLE/sceNet.h"
+#include "Core/HLE/sceNpSignaling.h"
+
+void NpMatching2Cache::clear() {
+	std::lock_guard<std::mutex> lock(mtx_);
+	worlds_.clear();
+	rooms_.clear();
+	bufpwd_ = SceNpMatching2SessionPassword();
+}
+
+// ---- Worlds ----
+
+void NpMatching2Cache::AddWorld(const SceNpMatching2World &world) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	worlds_[world.worldId] = world;
+}
+
+bool NpMatching2Cache::Exists(SceNpMatching2WorldId worldId) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	return worlds_.find(worldId) != worlds_.end();
+}
+
+void NpMatching2Cache::RemoveWorld(SceNpMatching2WorldId worldId) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	worlds_.erase(worldId);
+}
+
+// ---- Rooms ----
+
+static void SortMembers(NpRoomDataInternal &room) {
+	std::sort(room.members.begin(), room.members.end(), [](const NpRoomMemberDataInternal &a, const NpRoomMemberDataInternal &b) {
+		return a.memberId < b.memberId;
+	});
+}
+
+void NpMatching2Cache::AddRoom(const NpRoomDataInternal &room) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	Room &entry = rooms_[room.roomId];
+	entry.data = room;
+	SortMembers(entry.data);
+}
+
+void NpMatching2Cache::UpdateRoom(const NpRoomDataInternal &room) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	Room &entry = rooms_[room.roomId];
+	std::vector<NpRoomMemberDataInternal> members = std::move(entry.data.members);
+	entry.data = room;
+	entry.data.members = std::move(members);
+	for (const NpRoomMemberDataInternal &member : room.members) {
+		if (NpRoomMemberDataInternal *have = FindMember(entry, member.memberId)) {
+			*have = member;
+		} else {
+			entry.data.members.push_back(member);
+		}
+	}
+	SortMembers(entry.data);
+}
+
+void NpMatching2Cache::RemoveRoom(SceNpMatching2RoomId roomId) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	rooms_.erase(roomId);
+}
+
+bool NpMatching2Cache::Exists(SceNpMatching2RoomId roomId) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	return rooms_.find(roomId) != rooms_.end();
+}
+
+bool NpMatching2Cache::GetRoom(SceNpMatching2RoomId roomId, NpRoomDataInternal *room) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	auto it = rooms_.find(roomId);
+	if (it == rooms_.end()) {
+		return false;
+	}
+	*room = it->second.data;
+	return true;
+}
+
+SceNpMatching2RoomMemberId NpMatching2Cache::GetOwnerId(SceNpMatching2RoomId roomId) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	auto it = rooms_.find(roomId);
+	return it == rooms_.end() ? 0 : it->second.data.ownerId;
+}
+
+// ---- Passwords ----
+
+void NpMatching2Cache::SetPassword(SceNpMatching2SessionPassword password) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	bufpwd_ = password;
+}
+
+void NpMatching2Cache::SavePassword(SceNpMatching2RoomId roomId) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	Room &entry = rooms_[roomId];
+	entry.data.roomId = roomId;
+	entry.hasPassword = true;
+	entry.password = bufpwd_;
+	bufpwd_ = SceNpMatching2SessionPassword();
+}
+
+bool NpMatching2Cache::HasPassword(SceNpMatching2RoomId roomId) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	auto it = rooms_.find(roomId);
+	return it != rooms_.end() && it->second.hasPassword;
+}
+
+SceNpMatching2SessionPassword NpMatching2Cache::GetRoomPassword(SceNpMatching2RoomId roomId) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	auto it = rooms_.find(roomId);
+	if (it != rooms_.end() && it->second.hasPassword) {
+		return it->second.password;
+	}
+	_dbg_assert_msg_(false, "GetRoomPassword called for a room with no password");
+	return SceNpMatching2SessionPassword();
+}
+
+// ---- Members ----
+
+NpRoomMemberDataInternal *NpMatching2Cache::FindMember(Room &room, SceNpMatching2RoomMemberId memberId) {
+	for (NpRoomMemberDataInternal &member : room.data.members) {
+		if (member.memberId == memberId) {
+			return &member;
+		}
+	}
+	return nullptr;
+}
+
+void NpMatching2Cache::SetMember(SceNpMatching2RoomId roomId, const NpRoomMemberDataInternal &member) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	auto it = rooms_.find(roomId);
+	if (it == rooms_.end()) {
+		return;
+	}
+	if (NpRoomMemberDataInternal *have = FindMember(it->second, member.memberId)) {
+		*have = member;
+		return;
+	}
+	it->second.data.members.push_back(member);
+	SortMembers(it->second.data);
+}
+
+void NpMatching2Cache::RemoveMember(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	auto it = rooms_.find(roomId);
+	if (it == rooms_.end()) {
+		return;
+	}
+	auto &members = it->second.data.members;
+	members.erase(std::remove_if(members.begin(), members.end(), [memberId](const NpRoomMemberDataInternal &member) {
+		return member.memberId == memberId;
+	}), members.end());
+}
+
+bool NpMatching2Cache::Exists(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	auto it = rooms_.find(roomId);
+	return it != rooms_.end() && FindMember(it->second, memberId) != nullptr;
+}
+
+bool NpMatching2Cache::GetMember(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId, NpRoomMemberDataInternal *member) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	auto it = rooms_.find(roomId);
+	if (it == rooms_.end()) {
+		return false;
+	}
+	const NpRoomMemberDataInternal *have = FindMember(it->second, memberId);
+	if (!have) {
+		return false;
+	}
+	*member = *have;
+	return true;
+}
+
+SceNpId NpMatching2Cache::GetNpId(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	auto it = rooms_.find(roomId);
+	if (it != rooms_.end()) {
+		if (const NpRoomMemberDataInternal *have = FindMember(it->second, memberId)) {
+			return have->userInfo.npId;
+		}
+	}
+	_dbg_assert_msg_(false, "GetNpId called for non-existent RoomMember");
+	return SceNpId();
+}
+
+SceNpMatching2RoomMemberId NpMatching2Cache::GetMemberId(SceNpMatching2RoomId roomId, const SceNpId &npId) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	auto it = rooms_.find(roomId);
+	if (it == rooms_.end()) {
+		return 0;
+	}
+	for (const NpRoomMemberDataInternal &member : it->second.data.members) {
+		if (member.userInfo.npId.Equals(npId)) {
+			return member.memberId;
+		}
+	}
+	return 0;
+}
+
+std::vector<NpRoomMemberDataInternal> NpMatching2Cache::GetMembers(SceNpMatching2RoomId roomId) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	auto it = rooms_.find(roomId);
+	if (it == rooms_.end()) {
+		return {};
+	}
+	return it->second.data.members;
+}
+
+// ---- Into PSP memory ----
+
+u32 NpMatching2Cache::CopyMembers(SceNpMatching2RoomId roomId, const std::vector<u16> &attrIds, bool includeOnlineName, bool includeAvatarUrl, u32 *membersNum) {
+	std::vector<NpRoomMemberDataInternal> members = GetMembers(roomId);
+	*membersNum = (u32)members.size();
+	if (members.empty()) {
+		return 0;
+	}
+	auto list = NpAlloc<SceNpMatching2RoomMemberDataInternal>(*membersNum);
+	for (u32 i = 0; i < *membersNum; i++) {
+		auto &attrs = members[i].roomMemberBinAttrInternal;
+		attrs.erase(std::remove_if(attrs.begin(), attrs.end(), [&attrIds](const NpRoomMemberBinAttrInternal &attr) {
+			return std::find(attrIds.begin(), attrIds.end(), attr.data.id) == attrIds.end();
+		}), attrs.end());
+
+		auto member = list + i;
+		if (i + 1 < *membersNum) {
+			member->next = list + (i + 1);
+		}
+		CopyRoomMember(members[i], PSPPointer<SceNpMatching2RoomDataInternal>(), member, includeOnlineName, includeAvatarUrl);
+	}
+	return list.ptr;
+}
+
+void NpMatching2Cache::CopyBinAttr(const NpBinAttr &h, SceNpMatching2BinAttr *sce) {
+	sce->id = h.id;
+	sce->size = (u32)h.data.size();
+	if (!h.data.empty()) {
+		sce->ptr = NpAlloc<u8>((u32)h.data.size());
+		for (size_t i = 0; i < h.data.size(); i++) {
+			sce->ptr[i] = h.data[i];
+		}
+	}
+}
+
+void NpMatching2Cache::CopyRoomGroup(const NpRoomGroup &h, SceNpMatching2RoomGroup *sce) {
+	sce->groupId = h.groupId;
+	sce->withPassword = h.withPassword;
+	sce->withLabel = h.withLabel ? 1 : 0;
+	sce->label = h.label;
+	sce->slotNum = h.slotNum;
+	sce->curGroupMemberNum = h.curGroupMemberNum;
+}
+
+void NpMatching2Cache::CopyUserInfo(const NpUserInfo &h, SceNpUserInfo2 *sce, bool includeOnlineName, bool includeAvatarUrl) {
+	sce->npId = h.npId;
+	if (includeOnlineName && h.hasOnlineName) {
+		sce->onlineName = NpAlloc<SceNpOnlineName>();
+		*sce->onlineName = h.onlineName;
+	}
+	if (includeAvatarUrl && h.hasAvatarUrl) {
+		sce->avatarUrl = NpAlloc<SceNpAvatarUrl>();
+		*sce->avatarUrl = h.avatarUrl;
+	}
+}
+
+void NpMatching2Cache::CopyRoomMember(const NpRoomMemberDataInternal &h, PSPPointer<SceNpMatching2RoomDataInternal> room, PSPPointer<SceNpMatching2RoomMemberDataInternal> sce, bool includeOnlineName, bool includeAvatarUrl) {
+	CopyUserInfo(h.userInfo, &sce->userInfo, includeOnlineName, includeAvatarUrl);
+	sce->joinDate.tick = h.joinDate;
+	sce->memberId = h.memberId;
+	sce->teamId = h.teamId;
+	if (h.hasRoomGroup) {
+		if (room.IsValid()) {
+			sce->roomGroup = room->roomGroup + (h.roomGroup.groupId - 1);
+		} else {
+			sce->roomGroup = NpAlloc<SceNpMatching2RoomGroup>();
+			CopyRoomGroup(h.roomGroup, sce->roomGroup);
+		}
+	}
+	sce->natType = h.natType;
+	sce->flagAttr = h.flagAttr;
+	if (!h.roomMemberBinAttrInternal.empty()) {
+		sce->roomMemberBinAttrInternalNum = (u32)h.roomMemberBinAttrInternal.size();
+		sce->roomMemberBinAttrInternal = NpAlloc<SceNpMatching2RoomMemberBinAttrInternal>(sce->roomMemberBinAttrInternalNum);
+		for (u32 i = 0; i < sce->roomMemberBinAttrInternalNum; i++) {
+			auto attr = sce->roomMemberBinAttrInternal + i;
+			attr->updateDate.tick = h.roomMemberBinAttrInternal[i].updateDate;
+			CopyBinAttr(h.roomMemberBinAttrInternal[i].data, &attr->data);
+		}
+	}
+}
+
+void NpMatching2Cache::CopyRoomData(const NpRoomDataInternal &h, PSPPointer<SceNpMatching2RoomDataInternal> sce, const SceNpId *self, bool includeOnlineName, bool includeAvatarUrl) {
+	sce->serverId = h.serverId;
+	sce->worldId = h.worldId;
+	sce->lobbyId = h.lobbyId;
+	sce->roomId = h.roomId;
+	sce->passwordSlotMask = h.passwordSlotMask;
+	sce->maxSlot = h.maxSlot;
+
+	if (!h.roomGroup.empty()) {
+		sce->roomGroupNum = (u32)h.roomGroup.size();
+		sce->roomGroup = NpAlloc<SceNpMatching2RoomGroup>(sce->roomGroupNum);
+		for (u32 i = 0; i < sce->roomGroupNum; i++) {
+			CopyRoomGroup(h.roomGroup[i], sce->roomGroup + i);
+		}
+	}
+
+	const u32 membersNum = (u32)h.members.size();
+	sce->memberList.membersNum = membersNum;
+	sce->memberList.members = NpAlloc<SceNpMatching2RoomMemberDataInternal>(membersNum);
+	for (u32 i = 0; i < membersNum; i++) {
+		auto member = sce->memberList.members + i;
+		if (i + 1 < membersNum) {
+			member->next = sce->memberList.members + (i + 1);
+		}
+		CopyRoomMember(h.members[i], sce, member, includeOnlineName, includeAvatarUrl);
+	}
+	for (u32 i = 0; i < membersNum; i++) {
+		auto member = sce->memberList.members + i;
+		if (member->userInfo.npId.Equals(*self)) {
+			sce->memberList.me = member;
+			// The server can't know this about us better than we do.
+			if (sigServer) {
+				member->natType = netInfo.natType.load();
+			}
+			break;
+		}
+	}
+	for (u32 i = 0; i < membersNum; i++) {
+		auto member = sce->memberList.members + i;
+		if (member->memberId == h.ownerId) {
+			sce->memberList.owner = member;
+			break;
+		}
+	}
+
+	sce->flagAttr = h.flagAttr;
+
+	if (!h.roomBinAttrInternal.empty()) {
+		sce->roomBinAttrInternalNum = (u32)h.roomBinAttrInternal.size();
+		sce->roomBinAttrInternal = NpAlloc<SceNpMatching2RoomBinAttrInternal>(sce->roomBinAttrInternalNum);
+		for (u32 i = 0; i < sce->roomBinAttrInternalNum; i++) {
+			auto attr = sce->roomBinAttrInternal + i;
+			attr->updateDate.tick = h.roomBinAttrInternal[i].updateDate;
+			attr->updateMemberId = h.roomBinAttrInternal[i].updateMemberId;
+			CopyBinAttr(h.roomBinAttrInternal[i].data, &attr->data);
+		}
+	}
+}
