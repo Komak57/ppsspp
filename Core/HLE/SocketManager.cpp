@@ -347,7 +347,8 @@ void SocketManager::RetransmitSweep() {
 				flags.c_str(), ip2str(vpkt.src.virt.addr).c_str(), ntohs(vpkt.src.virt.port), ntohs(vpkt.src.virt.vport),
 				ip2str(vpkt.dst.virt.addr).c_str(), ntohs(vpkt.dst.virt.port), ntohs(vpkt.dst.virt.vport));
 
-			if (!IsSessionPeer(vpkt.dst.host.sin_addr.s_addr)) {
+			const u16 physPort = ResolveSessionPeerPort(vpkt.dst.host.sin_addr.s_addr, vpkt.physPort);
+			if (physPort == 0) {
 				WARN_LOG(Log::sceNet, "NetworkDemultiplexer: Peer %s Not Found, Nowhere to send", ip2str(vpkt.dst.host.sin_addr).c_str());
 				pkt.last_sent_us = now_us;
 				pkt.sent_count++;
@@ -357,8 +358,7 @@ void SocketManager::RetransmitSweep() {
 			auto [_len, _data] = vpkt.Pack(vpkt.dst);
 			// Physical delivery goes to the peer's real UDP endpoint (the game vport).
 			sockaddr_in phys = vpkt.dst.host;
-			phys.sin_port = GetSessionPeerPort(vpkt.dst.host.sin_addr.s_addr);
-			phys.sin_addr.s_addr = GetSessionPeerAddr(vpkt.dst.host.sin_addr.s_addr);
+			phys.sin_port = physPort;
 			int ret = ::sendto(p2p_sock, _data.get(), _len, 0, (struct sockaddr*)&phys, sizeof(sockaddr_in));
 			if (ret < 0)
 				ERROR_LOG(Log::sceNet, "NetworkDemultiplexer: retransmit sendto failed");
@@ -429,12 +429,8 @@ bool SocketManager::P2PRecv() {
 	vpkt.seq_id = 0;
 	vpkt.src.host = _from;
 	vpkt.src.host.sin_family = AF_INET;
-	// Game traffic is matched on the sender's alias, which keeps two peers behind one address
-	// apart. Signaling (vport 0) needs the real source: that is how it learns a peer's address.
-	if (header.dest != 0) {
-		if (const u32 alias = FindSessionPeer(_from.sin_addr.s_addr, _from.sin_port))
-			vpkt.src.host.sin_addr.s_addr = alias;
-	}
+	// The ext header's game port takes sin_port's place below. This keeps the real one.
+	vpkt.physPort = _from.sin_port;
 	vpkt.header_flags = header.flags;
 	vpkt.dst.virt.addr.s_addr = netInfo.localAddr.load();
 	vpkt.dst.virt.port = header.dest;
@@ -597,11 +593,10 @@ const char *SocketStateToString(SocketState state) {
 // ============================================================================
 
 // The game addresses a peer by its public UDP port (SCE_SIGN_PORT, or whatever a NAT remapped
-// it to). That port is only the physical destination (GetSessionPeerPort); the peer itself is
-// bound to SCE_SIGN_PORT, so that is the vport the wire header must carry. Network order.
+// it to). That port is only the physical destination; the peer itself is bound to
+// SCE_SIGN_PORT, so that is the vport the wire header must carry. Network order.
 static u16 WireVport(u32 peerAddr, u16 vport) {
-	const u16 publicPort = GetSessionPeerPort(peerAddr);
-	if (publicPort != 0 && vport == publicPort)
+	if (IsSessionPeerEndpoint(peerAddr, vport))
 		return htons(SCE_SIGN_PORT);
 	return vport;
 }
@@ -1141,10 +1136,7 @@ int InetSocket::Send_Unreliable(const char* buf, int len, int flags, const SceNe
 	dest.virt.vport = dest_vport;
 
 	auto [_len, _data] = vpkt.Pack(dest);
-	// The game addresses a peer by its alias. The datagram goes to the real address.
-	if (const u32 real = GetSessionPeerAddr(saddr.in.sin_addr.s_addr))
-		saddr.in.sin_addr.s_addr = real;
-	// Send through DCCP to the peer's real endpoint.
+	// Send through DCCP to the peer's real endpoint, which is what the game addressed.
 	int ret = ::sendto(p2p_sock, _data.get(), _len, flgs | MSG_NOSIGNAL, (struct sockaddr*)&saddr.addr, sizeof(sockaddr));
 	if (ret < 0) {
 		ERROR_LOG(Log::sceNet, "send::UNRELIABLE: Failed to send to peer (%i)", ret);
@@ -1273,9 +1265,11 @@ int InetSocket::Send_Reliable(const char* buf, int len, int flags, const SceNetI
 	// destination per-call through sendto's to/tolen; adopt it as an override, decoded exactly
 	// like a connect target (game port in sin_port, peer's real UDP vport in sin_zero).
 	VirtualSockAddr dest = dst;
+	u16 destPeerPort = peerPort;
 	if (to && tolen >= (int)sizeof(sockaddr_in)) {
 		const sockaddr_in* _to = reinterpret_cast<const sockaddr_in*>(to);
 		u16 _vport = (_to->sin_zero[0] << 8) | _to->sin_zero[1];
+		destPeerPort = htons(_vport);
 		dest.host.sin_family = AF_INET;
 		dest.host.sin_addr.s_addr = _to->sin_addr.s_addr;
 		dest.virt.port = _to->sin_port;
@@ -1321,6 +1315,7 @@ int InetSocket::Send_Reliable(const char* buf, int len, int flags, const SceNetI
 	vpkt.src.virt.port = src.virt.port;
 	vpkt.src.virt.vport = src.virt.vport;
 	vpkt.dst = dest;
+	vpkt.physPort = destPeerPort;
 	// Add timestamp for TTL tracking
 	vpkt.enqueue_time_us = (u64)(time_now_d() * 1000000.0);
 	vpkt.last_sent_us = (u64)(time_now_d() * 1000000);
@@ -1337,14 +1332,14 @@ int InetSocket::Send_Reliable(const char* buf, int len, int flags, const SceNetI
 	// Flip port/vport for physical delivery: the datagram must reach the peer's
 	// REAL UDP endpoint - their DCCP master, i.e. the game vport (3658) - while the
 	// game port (12000/ephemeral) rides in the vport header + ext header for routing.
-	if (!IsSessionPeer(dest.host.sin_addr.s_addr)) {
+	const u16 physPort = ResolveSessionPeerPort(dest.host.sin_addr.s_addr, destPeerPort);
+	if (physPort == 0) {
 		WARN_LOG(Log::sceNet, "send::RELIABLE: Peer %s Not Found, Nowhere to send", ip2str(dest.host.sin_addr).c_str());
 		tx_seq++;
 		return (int)len;
 	}
 	sockaddr_in phys = dest.host;
-	phys.sin_port = GetSessionPeerPort(dest.host.sin_addr.s_addr);
-	phys.sin_addr.s_addr = GetSessionPeerAddr(dest.host.sin_addr.s_addr);
+	phys.sin_port = physPort;
 	int ret = ::sendto(p2p_sock, _data.get(), _len, 0, (const sockaddr*)&phys, sizeof(sockaddr_in));
 	if (ret < 0) {
 		ERROR_LOG(Log::sceNet, "send::RELIABLE: Failed to send to peer");
@@ -1457,6 +1452,9 @@ int InetSocket::Connect_Reliable(SceNetInetSockaddr* name, int namelen) {
 	dst.host.sin_addr.s_addr = _dest->sin_addr.s_addr;
 	dst.virt.port = _dest->sin_port;
 	dst.virt.vport = WireVport(_dest->sin_addr.s_addr, htons(_vport));
+	// The vport slot is the peer's real UDP port (pspnet_inet tcp_usrreq @0x28358 reads it from
+	// offset 8 of the address on a type-10 connect).
+	peerPort = htons(_vport);
 
 	// Set state to SynSent (waiting for ACK)
 	tcp_state = TCPState::SynSent;
@@ -1570,6 +1568,7 @@ int InetSocket::Shutdown_Reliable(int how) {
 	vpkt.src.virt.port = src.virt.port;
 	vpkt.src.virt.vport = src.virt.vport;
 	vpkt.dst = dst;  // the retransmit loop delivers to the packet's own dst
+	vpkt.physPort = peerPort;
 	vpkt.seq_id = tx_seq + 1;
 	vpkt.enqueue_time_us = (u64)(time_now_d() * 1000000.0);
 	auto send_pkt = vpkt.clone();
@@ -1581,14 +1580,14 @@ int InetSocket::Shutdown_Reliable(int how) {
 	// Physical delivery goes to the peer's real UDP endpoint (the game vport, 3658) - dst.host's
 	// sin_port aliases dst.virt.port (the destination GAME port, e.g. 12000), which nothing is
 	// physically listening on. Mirrors Send_Reliable's phys construction.
-	if (!IsSessionPeer(dst.host.sin_addr.s_addr)) {
+	const u16 physPort = ResolveSessionPeerPort(dst.host.sin_addr.s_addr, peerPort);
+	if (physPort == 0) {
 		WARN_LOG(Log::sceNet, "send::RELIABLE: Peer %s Not Found, Nowhere to send", ip2str(dst.host.sin_addr).c_str());
 		tx_seq++;
 		return 0;
 	}
 	sockaddr_in phys = dst.host;
-	phys.sin_port = GetSessionPeerPort(dst.host.sin_addr.s_addr);
-	phys.sin_addr.s_addr = GetSessionPeerAddr(dst.host.sin_addr.s_addr);
+	phys.sin_port = physPort;
 	int ret = ::sendto(p2p_sock, _data.get(), _len, 0, (struct sockaddr*)&phys, sizeof(sockaddr_in));
 	if (ret < 0)
 		ERROR_LOG(Log::sceNet, "shutdown::RELIABLE: Failed to send FIN");
@@ -1618,6 +1617,9 @@ bool InetSocket::Process_Reliable(VirtualPacket&& vpkt, VirtualSockAddr dest) {
 	} else {
 		// The packet's game-space source must be our connected peer.
 		if (dst.virt.addr.s_addr != INADDR_ANY && dst.virt.addr.s_addr != vpkt.src.host.sin_addr.s_addr)
+			return false;
+		// Another peer behind the same address.
+		if (peerPort != 0 && vpkt.physPort != peerPort && IsSessionPeerEndpoint(vpkt.src.host.sin_addr.s_addr, vpkt.physPort))
 			return false;
 		if (dst.virt.port != vpkt.src.virt.port)
 			return false;
@@ -1695,8 +1697,7 @@ bool InetSocket::Process_Reliable(VirtualPacket&& vpkt, VirtualSockAddr dest) {
 				if (p2p_sock != INVALID_SOCKET) {
 					auto [_len, _data] = ack.Pack(dst);
 					sockaddr_in phys = dst.host;
-					phys.sin_port = GetSessionPeerPort(dst.host.sin_addr.s_addr);
-					phys.sin_addr.s_addr = GetSessionPeerAddr(dst.host.sin_addr.s_addr);
+					phys.sin_port = ResolveSessionPeerPort(dst.host.sin_addr.s_addr, peerPort);
 					int ret = ::sendto(p2p_sock, _data.get(), _len, 0, (struct sockaddr*)&phys, sizeof(phys));
 					if (ret < 0) {
 						ERROR_LOG(Log::sceNet, "process::RELIABLE: Failed to send PSH|ACK");
@@ -1732,6 +1733,7 @@ bool InetSocket::Process_Reliable(VirtualPacket&& vpkt, VirtualSockAddr dest) {
 				// cannot address the reply.
 				conn->dst.virt.port = pkt.src.virt.port;
 				conn->dst.virt.vport = pkt.src.virt.vport;
+				conn->peerPort = pkt.physPort;
 				conn->tcp_state = TCPState::SynReceived;
 				conn->tx_seq = 0;
 				conn->type = this->type;

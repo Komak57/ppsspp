@@ -384,70 +384,75 @@ bool netInetInited = false;
 
 // ---- P2P session table (see sceNetInet.h) --------------------------------
 // The firmware kept its peer registry as a module global fed by ioctl; we keep
-// ours as a module global fed by RegisterSessionPeer(). addr->port, network
-// order, port 0 = wildcard. A socket routes P2P when its destination is here
-// (InetSocket::IsP2P), replacing the old up-call into sceNpSignaling.
+// ours as a module global fed by RegisterSessionPeer(). A socket routes P2P
+// when its destination address is here (InetSocket::IsP2P).
 static std::mutex g_sessionPeerLock;
 struct SessionPeer {
 	u32 addr;
 	u16 port;
 };
-static std::unordered_map<u32, SessionPeer> g_sessionPeers;  // alias -> real endpoint
+static std::vector<SessionPeer> g_sessionPeers;
 
-u32 SessionPeerAlias(u16 memberId) {
-	return memberId ? htonl(0xF0000000u | memberId) : 0;
-}
-
-// Register peer using network-order port
-void RegisterSessionPeer(u32 alias, u32 addr, u16 port) {
-	if (!alias || !addr)
+void RegisterSessionPeer(u32 addr, u16 port) {
+	if (!addr || !port)
 		return;
 	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	g_sessionPeers[alias] = { addr, port };
+	for (const SessionPeer &peer : g_sessionPeers) {
+		if (peer.addr == addr && peer.port == port)
+			return;
+	}
+	g_sessionPeers.push_back({ addr, port });
 }
 
-void UnregisterSessionPeer(u32 alias) {
+void UnregisterSessionPeer(u32 addr, u16 port) {
 	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	g_sessionPeers.erase(alias);
+	for (auto it = g_sessionPeers.begin(); it != g_sessionPeers.end(); ++it) {
+		if (it->addr == addr && it->port == port) {
+			g_sessionPeers.erase(it);
+			return;
+		}
+	}
 }
 
-bool IsSessionPeer(u32 alias) {
-	if (!alias)
+bool IsSessionPeer(u32 addr) {
+	if (!addr)
 		return false;
 	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	return g_sessionPeers.find(alias) != g_sessionPeers.end();
+	for (const SessionPeer &peer : g_sessionPeers) {
+		if (peer.addr == addr)
+			return true;
+	}
+	return false;
 }
 
-// Returns network-order port, or 0 if peer doesn't exist
-u16 GetSessionPeerPort(u32 alias) {
-	if (!alias)
+bool IsSessionPeerEndpoint(u32 addr, u16 port) {
+	if (!addr || !port)
+		return false;
+	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
+	for (const SessionPeer &peer : g_sessionPeers) {
+		if (peer.addr == addr && peer.port == port)
+			return true;
+	}
+	return false;
+}
+
+u16 ResolveSessionPeerPort(u32 addr, u16 portHint) {
+	if (!addr)
 		return 0;
+	if (portHint == 0)
+		portHint = htons(SCE_SIGN_PORT);
 	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	auto it = g_sessionPeers.find(alias);
-	return it != g_sessionPeers.end() ? it->second.port : 0;
-}
-
-u32 GetSessionPeerAddr(u32 alias) {
-	if (!alias)
-		return 0;
-	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	auto it = g_sessionPeers.find(alias);
-	return it != g_sessionPeers.end() ? it->second.addr : 0;
-}
-
-u32 FindSessionPeer(u32 addr, u16 port) {
-	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	u32 sameAddr = 0;
-	int sameAddrCount = 0;
-	for (const auto& [alias, peer] : g_sessionPeers) {
+	u16 only = 0;
+	int count = 0;
+	for (const SessionPeer &peer : g_sessionPeers) {
 		if (peer.addr != addr)
 			continue;
-		if (peer.port == port || peer.port == 0)
-			return alias;
-		sameAddr = alias;
-		sameAddrCount++;
+		if (peer.port == portHint)
+			return portHint;
+		only = peer.port;
+		count++;
 	}
-	return sameAddrCount == 1 ? sameAddr : 0;
+	return count == 1 ? only : 0;
 }
 
 void __NetInetShutdown()

@@ -102,8 +102,6 @@ struct SceSignalingPeer
 	// The peer has sent Activate.
 	bool op_activated = false;
 	bool rejected = false;
-	// The address the game knows this peer by while it is a session peer. See SessionPeerAlias().
-	u32 alias = 0;
 
 	// Where the handshake is (the firmware's conn+8): 0 dead, 1 new, 5 offer sent, 6 offer
 	// acknowledged, 7 probing, 8 choice sent, 9 choice acknowledged, 10 established.

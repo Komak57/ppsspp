@@ -1318,12 +1318,8 @@ namespace net {
         si->established_member_id = si->member_id;
 
         // Where a PSP registers the peer with its kernel (ioctl 0x802450cb), we tell
-        // sceNetInet's session table. Outside a room there is no member id, and the real
-        // address stands in for the alias.
-        si->alias = SessionPeerAlias(si->member_id);
-        if (!si->alias)
-            si->alias = si->addr;
-        RegisterSessionPeer(si->alias, si->addr, htons(si->port));
+        // sceNetInet's session table.
+        RegisterSessionPeer(si->addr, htons(si->port));
 
         NOTICE_LOG(Log::Signaling, "Established with %s at %s:%d", si->npid.ToString().c_str(), ip2str(si->addr).c_str(), si->port);
         notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_Established, SCE_NP_MATCHING2_OKAY);
@@ -1350,14 +1346,13 @@ namespace net {
             SendRelay(si, msg);
         }
         if (si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) {
-            UnregisterSessionPeer(si->alias);
+            UnregisterSessionPeer(si->addr, htons(si->port));
         }
         const bool told = si->conn_status != SCE_NP_SIGNALING_CONN_STATUS_INACTIVE;
         NOTICE_LOG(Log::Signaling, "Connection to %s is over (state %d): %08x", si->npid.ToString().c_str(), si->state, error_code);
 
         si->state = SIG_STATE_DEAD;
         si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_INACTIVE;
-        si->alias = 0;
         si->established_room_id = 0;
         si->established_member_id = 0;
         si->op_activated = false;
