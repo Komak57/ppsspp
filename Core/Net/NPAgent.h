@@ -18,6 +18,8 @@
 #include "Core/Net/HTTPS.h"
 #include "Core/Net/NpMatching2Cache.h"
 
+struct NpRoomMessageSend;
+
 #define RETRY_COUNT 1
 
 // Port used to communicate with RPCN (3657)
@@ -471,7 +473,7 @@ namespace net {
 		virtual int SetRoomDataExternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomDataExternalRequest* req);
 		virtual int SetRoomMemberDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomMemberDataInternalRequest* req);
 		virtual int GetRoomMemberDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomMemberDataInternalRequest* req);
-		virtual int SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SendRoomMessageRequest* req);
+		virtual int SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpRoomMessageSend& send);
 		virtual int SetUserInfo(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetUserInfoRequest* req);
 		virtual int PingRoomOwner(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2RoomId room_id);
 		virtual int RequestSignalingInfo(std::string npid, u32 conn_id, bool isNetInfo = false);

@@ -289,8 +289,31 @@ struct NpRoomMemberDataInternalUpdateInfo {
 	std::vector<u16> newRoomMemberBinAttrInternal;
 };
 
+// What a room message is for. PSN's server echoes the sender's request id to the receivers,
+// and its top nibble says who the message is for: 0 the game, 2 the firmware's own signaling
+// (np_matching2.prx FUN_00020f34). Chat is a request of its own there. How a server we speak
+// to carries the difference is that backend's business.
+enum class NpRoomMessageKind : u16 {
+	Game = 0,
+	Chat = 1,
+	Signaling = 2,
+};
+
+// A room message on its way out: SceNpMatching2SendRoomMessageRequest with its pointers
+// replaced by what they point to.
+struct NpRoomMessageSend {
+	u64 roomId = 0;
+	u8 castType = 0;
+	// One member id, a list of them, or a team id, as castType says. Empty for a broadcast.
+	std::vector<u16> dst;
+	std::vector<u8> msg;
+	u8 option = 0;
+	NpRoomMessageKind kind = NpRoomMessageKind::Game;
+};
+
 // RoomMessageReceived
 struct NpRoomMessageInfo {
+	NpRoomMessageKind kind = NpRoomMessageKind::Game;
 	u64 roomId = 0;
 	u16 memberId = 0;
 	bool filtered = false;
@@ -320,6 +343,10 @@ enum class NpNotificationType {
 // the event is queued. Anything else a server's notification calls for is that backend's job.
 int sceNpSignalingReceiveNotification(NpNotificationType type, const void *object);
 
+// A room message that is the signaling system's own (NpRoomMessageKind::Signaling). The game
+// never hears of it.
+int sceNpSignalingReceiveRelay(const NpRoomMessageInfo &info);
+
 // The same deep copy for a request's reply, where the backend has a whole room to hand over.
 // Returns the address of the SceNpMatching2RoomDataInternal, or 0 if the context is unknown.
 u32 sceNpSignalingCopyRoomData(SceNpMatching2ContextId ctxId, const NpRoomDataInternal &room);
@@ -337,6 +364,15 @@ void __NpSignalingShutdown();
 int __StartSignalingThread(int threadStackSize, u32 priority);
 int __StartSignalingEchoThread(u32 priority);
 bool sceNpSignalingIsPeerAddress(np_in_addr_t peer_addr);
+
+// Whether a room's signaling option parameter has us connect to one of its members. The
+// firmware runs this over every member whenever the room changes: on create and join, when a
+// member joins or leaves, when the owner changes and when the parameter is updated
+// (np_matching2.prx FUN_00026168).
+//  - mesh: everyone connects to everyone.
+//  - star: only connections to or from the hub, which is the owner when none is named.
+//  - anything else: no connections.
+bool sceNpSignalingPolicyConnects(const SceNpMatching2SignalingOptions &options, SceNpMatching2RoomMemberId myMemberId, SceNpMatching2RoomMemberId ownerMemberId, SceNpMatching2RoomMemberId memberId);
 
 void Register_sceNpSignaling();
 

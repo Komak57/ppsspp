@@ -485,7 +485,7 @@ namespace net {
 		WARN_LOG(Log::Matching, "UNIMPLEMENTED");
 		return 0;
 	}
-	int NPAgent::SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SendRoomMessageRequest* req) {
+	int NPAgent::SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpRoomMessageSend& send) {
 		WARN_LOG(Log::Matching, "UNIMPLEMENTED");
 		return 0;
 	}

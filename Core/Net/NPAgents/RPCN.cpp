@@ -1556,33 +1556,19 @@ namespace net {
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_OKAY, room_resp.ptr);
 	}
-	int RPCN::Matching::SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SendRoomMessageRequest* req) {
-
+	int RPCN::Matching::SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpRoomMessageSend& send) {
 		flatbuffers::FlatBufferBuilder builder(1024);
 
-		std::vector<u16> dst;
-		switch (req->castType)
-		{
-		case SCE_NP_MATCHING2_CASTTYPE_BROADCAST:
-			break;
-		case SCE_NP_MATCHING2_CASTTYPE_UNICAST:
-			dst.push_back(req->dst.unicastTarget);
-			break;
-		case SCE_NP_MATCHING2_CASTTYPE_MULTICAST:
-			for (u32 i = 0; i < req->dst.multicastTarget.memberIdNum && req->dst.multicastTarget.memberId.IsValid(); i++)
-			{
-				dst.push_back(req->dst.multicastTarget.memberId[i]);
-			}
-			break;
-		case SCE_NP_MATCHING2_CASTTYPE_MULTICAST_TEAM:
-			dst.push_back(req->dst.multicastTargetTeamId);
-			break;
-		default:
-			_assert_(false);
-			break;
-		}
+		// RPCN has one kind of room message and nothing to say what one is for, so chat and
+		// signaling messages carry a marker: a last entry in dst below 16, which is never a
+		// member id. The server passes dst on untouched and ignores an id that matches nobody
+		// (RPCN 1.5.0 req_send_room_message). A build without this delivers such a message to
+		// the game as an ordinary one, with one destination too many.
+		std::vector<u16> dst = send.dst;
+		if (send.kind != NpRoomMessageKind::Game)
+			dst.push_back((u16)send.kind);
 
-		auto req_finished = CreateSendRoomMessageRequest(builder, req->roomId, req->castType, builder.CreateVector(dst.data(), dst.size()), builder.CreateVector(Memory::GetPointerUnchecked(req->msg.ptr), req->msgLen), req->option);
+		auto req_finished = CreateSendRoomMessageRequest(builder, send.roomId, send.castType, builder.CreateVector(dst.data(), dst.size()), builder.CreateVector(send.msg.data(), send.msg.size()), send.option);
 		builder.Finish(req_finished);
 
 		// Wrap and send the packet
@@ -1591,27 +1577,24 @@ namespace net {
 
 		packet.Pack(CommandType::SendRoomMessage, generate_uid(ctxId, reqId));
 
-		INFO_LOG(Log::Matching, "Sending Room #%d a Message", req->roomId);
+		INFO_LOG(Log::Matching, "Sending Room #%llu a Message (kind %d, %d bytes)", (unsigned long long)send.roomId, (int)send.kind, (int)send.msg.size());
 
 		// NPAgent::Send()
 		bool flushed = Send(&packet, 5.0, &cancelled);
 		if (!flushed) {
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, 0); // "Unable to Send"
+			return __NpMatching2RoomMessageSent(ctxId, reqId, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE); // "Unable to Send"
 		}
 		return SCE_NP_MATCHING2_OKAY;
 	}
 	int RPCN::Matching::SendRoomMessage_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+		s32 error = SCE_NP_MATCHING2_OKAY;
 		switch ((ErrorType)resp.error) {
 		case ErrorType::NoError: break;
-		case ErrorType::RoomMissing:
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM, 0); // "Room doesn't exist"
-		case ErrorType::Unauthorized:
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_SERVER_ERROR_FORBIDDEN, 0); // "Unauthorized"
-		default:
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_ERROR_ABORTED, 0); // "Unknown Error"
+		case ErrorType::RoomMissing: error = SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM; break; // "Room doesn't exist"
+		case ErrorType::Unauthorized: error = SCE_NP_MATCHING2_SERVER_ERROR_FORBIDDEN; break; // "Unauthorized"
+		default: error = SCE_NP_MATCHING2_ERROR_ABORTED; break; // "Unknown Error"
 		}
-		resp.stream = new vec_stream(resp.data, 1);
-		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_OKAY, 0);
+		return __NpMatching2RoomMessageSent(ctxId, reqId, error);
 	}
 	int RPCN::Matching::SetRoomDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomDataInternalRequest* req) {
 		flatbuffers::FlatBufferBuilder builder(1024);
@@ -3462,7 +3445,18 @@ namespace net {
 			if (const auto* msg = message_info->msg()) {
 				info.msg.assign(msg->begin(), msg->end());
 			}
-			return sceNpSignalingReceiveNotification(NpNotificationType::RoomMessageReceived, &info);
+			// The marker SendRoomMessage() puts on anything that isn't the game's own message.
+			// A team cast's one entry is a team id, which can be that small.
+			if (info.castType != SCE_NP_MATCHING2_CASTTYPE_MULTICAST_TEAM && !info.dst.empty()) {
+				const u16 last = info.dst.back();
+				if (last == (u16)NpRoomMessageKind::Chat || last == (u16)NpRoomMessageKind::Signaling) {
+					info.kind = (NpRoomMessageKind)last;
+					info.dst.pop_back();
+				}
+			}
+			if (info.kind == NpRoomMessageKind::Signaling)
+				return sceNpSignalingReceiveRelay(info);
+			return sceNpSignalingReceiveNotification(info.kind == NpRoomMessageKind::Chat ? NpNotificationType::RoomChatMessageReceived : NpNotificationType::RoomMessageReceived, &info);
 		}
 		case NotificationType::SignalingHelper:
 		{

@@ -1485,6 +1485,86 @@ static int sceNpMatching2SetRoomDataInternal(int ctxId, u32 reqParamPtr, u32 opt
 	return SCE_NP_MATCHING2_OKAY;
 }
 
+// What each room message waiting on its server's answer was, so the right request event is
+// raised for it. Guarded by npMatching2EvtMtx.
+static std::map<SceNpMatching2RequestId, NpRoomMessageKind> npRoomMessageKinds;
+static std::atomic<u32> npSignalingRequestCounter{0};
+
+SceNpMatching2RequestId __NpMatching2SignalingRequestId() {
+	return (NP_MATCHING2_REQUEST_CLASS_SIGNALING << 28) | (++npSignalingRequestCounter & 0x000FFFFF);
+}
+
+int __NpMatching2SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpRoomMessageSend &send) {
+	if (!npMatching2Inited)
+		return SCE_NP_MATCHING2_ERROR_NOT_INITIALIZED;
+	if (!npServer)
+		return SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND;
+	if (!npServer->cache.Exists(send.roomId))
+		return SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM;
+
+	if (reqId != 0 && NpMatching2RequestClass(reqId) != NP_MATCHING2_REQUEST_CLASS_SIGNALING) {
+		std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
+		npRoomMessageKinds[reqId] = send.kind;
+	}
+	npServer->SendRoomMessage(ctxId, reqId, send);
+	return SCE_NP_MATCHING2_OKAY;
+}
+
+int __NpMatching2RoomMessageSent(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, s32 errorCode) {
+	// The firmware keeps its own requests from the game the same way (_NotifyCallback_ 0x1f370).
+	if (NpMatching2RequestClass(reqId) == NP_MATCHING2_REQUEST_CLASS_SIGNALING) {
+		if (errorCode != 0)
+			ERROR_LOG(Log::Signaling, "Relayed signaling message %08x failed: %08x", reqId, errorCode);
+		return 0;
+	}
+	NpRoomMessageKind kind = NpRoomMessageKind::Game;
+	{
+		std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
+		if (auto it = npRoomMessageKinds.find(reqId); it != npRoomMessageKinds.end()) {
+			kind = it->second;
+			npRoomMessageKinds.erase(it);
+		}
+	}
+	const SceNpMatching2Event event = kind == NpRoomMessageKind::Chat ? SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomChatMessage : SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage;
+	return notifyRequestHandler(ctxId, reqId, event, errorCode, 0);
+}
+
+// The request both message calls take, out of guest memory.
+static bool ReadRoomMessageRequest(u32 reqParamPtr, NpRoomMessageKind kind, NpRoomMessageSend *send) {
+	auto req = PSPPointer<SceNpMatching2SendRoomMessageRequest>::Create(reqParamPtr);
+	if (!req.IsValid())
+		return false;
+	send->kind = kind;
+	send->roomId = req->roomId;
+	send->castType = req->castType;
+	send->option = (u8)req->option;
+	switch (req->castType) {
+	case SCE_NP_MATCHING2_CASTTYPE_BROADCAST:
+		break;
+	case SCE_NP_MATCHING2_CASTTYPE_UNICAST:
+		send->dst.push_back(req->dst.unicastTarget);
+		break;
+	case SCE_NP_MATCHING2_CASTTYPE_MULTICAST:
+		if (!Memory::IsValidRange(req->dst.multicastTarget.memberId.ptr, req->dst.multicastTarget.memberIdNum * sizeof(u16)))
+			return false;
+		for (u32 i = 0; i < req->dst.multicastTarget.memberIdNum; i++)
+			send->dst.push_back(req->dst.multicastTarget.memberId[i]);
+		break;
+	case SCE_NP_MATCHING2_CASTTYPE_MULTICAST_TEAM:
+		send->dst.push_back(req->dst.multicastTargetTeamId);
+		break;
+	default:
+		return false;
+	}
+	if (req->msgLen != 0) {
+		if (!Memory::IsValidRange(req->msg.ptr, req->msgLen))
+			return false;
+		const u8 *msg = Memory::GetPointerUnchecked(req->msg.ptr);
+		send->msg.assign(msg, msg + req->msgLen);
+	}
+	return true;
+}
+
 /* Sends a Chat Message to relevant players
  * @param reqParamPtr SceNpMatching2SendRoomChatMessageRequest
  * @param optParam Pointer to SceNpMatching2RequestOptParam containing Callback information
@@ -1518,57 +1598,17 @@ static int sceNpMatching2SendRoomChatMessage(int ctxId, u32 reqParamPtr, u32 opt
 	if (!npServer)
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomChatMessage, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
 
-	// No server we speak to carries chat, so nobody else hears this. The sender does, when
-	// the message is also for them, as a server would have sent it back.
-	auto req = PSPPointer<SceNpMatching2SendRoomChatMessageRequest>::Create(reqParamPtr);
-	const SceNpMatching2RoomId roomId = req->roomId;
+	// Chat is a request of its own on PSN. Here it rides the room message, marked as chat.
+	NpRoomMessageSend send;
+	if (!ReadRoomMessageRequest(reqParamPtr, NpRoomMessageKind::Chat, &send))
+		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomChatMessage, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_INVALID_ARGUMENT), 0);
+	NOTICE_LOG(Log::Matching, " - room %llu, cast %d to %d, option %02x, %d bytes: %s", (unsigned long long)send.roomId, send.castType,
+		send.dst.empty() ? 0 : send.dst[0], send.option, (int)send.msg.size(), std::string(send.msg.begin(), send.msg.end()).c_str());
 
-	NpRoomMessageInfo info;
-	info.roomId = roomId;
-	info.castType = req->castType;
-	for (const auto &member : npServer->cache.GetMembers(roomId)) {
-		if (member.userInfo.npId.Equals(*NpGetNpId())) {
-			info.memberId = member.memberId;
-			break;
-		}
-	}
-	bool toMe = false;
-	switch (req->castType) {
-	case SCE_NP_MATCHING2_CASTTYPE_BROADCAST:
-		toMe = true;
-		break;
-	case SCE_NP_MATCHING2_CASTTYPE_UNICAST:
-		info.dst.push_back(req->dst.unicastTarget);
-		toMe = req->dst.unicastTarget == info.memberId;
-		break;
-	case SCE_NP_MATCHING2_CASTTYPE_MULTICAST:
-		if (req->dst.multicastTarget.memberId.IsValid()) {
-			for (u32 i = 0; i < req->dst.multicastTarget.memberIdNum; i++) {
-				const u16 target = req->dst.multicastTarget.memberId[i];
-				info.dst.push_back(target);
-				toMe = toMe || target == info.memberId;
-			}
-		}
-		break;
-	default:
-		break;
-	}
-	if (req->msgLen != 0 && Memory::IsValidRange(req->msg.ptr, req->msgLen)) {
-		const u8 *msg = Memory::GetPointerUnchecked(req->msg.ptr);
-		info.msg.assign(msg, msg + req->msgLen);
-	}
-	NOTICE_LOG(Log::sceNp2, " - room %llu, cast %d to %d, from member %d, option %08x, %d bytes: %s", (unsigned long long)roomId, info.castType,
-		info.dst.empty() ? 0 : info.dst[0], info.memberId, (u32)req->option, (int)info.msg.size(), std::string(info.msg.begin(), info.msg.end()).c_str());
-
-	int result = notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomChatMessage, SCE_NP_MATCHING2_OKAY, 0);
-	if (toMe) {
-		info.hasSrcMember = true;
-		info.srcMember.npId = *NpGetNpId();
-		info.srcMember.hasOnlineName = true;
-		info.srcMember.onlineName = online_name;
-		sceNpSignalingReceiveNotification(NpNotificationType::RoomChatMessageReceived, &info);
-	}
-	return result;
+	int ret = __NpMatching2SendRoomMessage(ctxId, request_id, send);
+	if (ret < 0)
+		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomChatMessage, hleLogError(Log::sceNp2, ret), 0);
+	return hleLogDebug(Log::sceNp2, SCE_NP_MATCHING2_OKAY);
 }
 
 /* Sets the Default Callback function for System Requests to be used when the functions optParam isn't provided
@@ -2309,19 +2349,17 @@ static int sceNpMatching2SendRoomMessage(int ctxId, u32 reqParamPtr, u32 optPara
 	if (!npServer)
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
 
-	auto req = PSPPointer<SceNpMatching2SendRoomMessageRequest>::Create(reqParamPtr);
+	NpRoomMessageSend send;
+	if (!ReadRoomMessageRequest(reqParamPtr, NpRoomMessageKind::Game, &send))
+		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_INVALID_ARGUMENT), 0);
 
-	INFO_LOG(Log::sceNp2, " - roomId:     %d", req->roomId);
-	INFO_LOG(Log::sceNp2, " - castType:   %d", req->castType);
-	INFO_LOG(Log::sceNp2, " - msgLen:     %d", req->msgLen);
+	INFO_LOG(Log::Matching, " - roomId:     %llu", (unsigned long long)send.roomId);
+	INFO_LOG(Log::Matching, " - castType:   %d", send.castType);
+	INFO_LOG(Log::Matching, " - msgLen:     %d", (int)send.msg.size());
 
-	if (!npServer->cache.Exists(req->roomId))
-		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM, "Room doesn't exist"), 0);
-
-	int ret = npServer->SendRoomMessage(ctxId, request_id, req);
-
-	//SceUID thread = __KernelGetCurThread();
-	// hleCall(ThreadManForUser, int, sceKernelFreeVpl, vplUid, reqParamPtr);
+	int ret = __NpMatching2SendRoomMessage(ctxId, request_id, send);
+	if (ret < 0)
+		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, hleLogError(Log::sceNp2, ret, ret == (int)SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM ? "Room doesn't exist" : "not sent"), 0);
 	return SCE_NP_MATCHING2_OKAY;
 }
 

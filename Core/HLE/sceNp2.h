@@ -141,6 +141,20 @@ SceNpMatching2RequestId RegisterNpMatching2Handler(SceNpMatching2ContextId ctxId
 SceNpMatching2RequestId RegisterNpMatching2DefaultHandler(SceNpMatching2ContextId& ctxId, SceNpMatching2RequestId assignedReqId, SceNpMatching2EventType event_type);
 int notifyRequestHandler(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2Event event, s32 errorCode, u32 dataPtr);
 int notifyRoomMessageHandler(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId, RPCNMatching2RequestEvent requestEvent, u32 dataPtr);
+
+struct NpRoomMessageSend;
+// The top nibble of a request id is its class, as in the firmware: 0 the game's, 2 the
+// signaling system's own. Nothing of class 2 reaches a game callback.
+const u32 NP_MATCHING2_REQUEST_CLASS_SIGNALING = 2;
+inline u32 NpMatching2RequestClass(SceNpMatching2RequestId reqId) { return reqId >> 28; }
+// A request id for a message the signaling system sends for itself.
+SceNpMatching2RequestId __NpMatching2SignalingRequestId();
+// sceNpMatching2SendRoomMessage and SendRoomChatMessage without the guest memory, for them
+// and for anything of ours that sends one. Returns 0 or an error; the request's callback is
+// raised by __NpMatching2RoomMessageSent.
+int __NpMatching2SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpRoomMessageSend &send);
+// A backend's word on how a room message went, as a matching error code (0 for sent).
+int __NpMatching2RoomMessageSent(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, s32 errorCode);
 int notifyRoomEventHandler(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId, SceNpMatching2Event event, u32 dataPtr);
 int notifySignalingHandler(SceNpMatching2RoomId room_id, SceNpMatching2RoomMemberId memberId, u32 conn_state, SceNpMatching2Event event, s32 errorCode);
 

@@ -225,6 +225,24 @@ bool sceNpSignalingIsPeerAddress(np_in_addr_t peer_addr) {
 	return sigServer->isSignalingPeer(peer_addr);
 }
 
+bool sceNpSignalingPolicyConnects(const SceNpMatching2SignalingOptions &options, SceNpMatching2RoomMemberId myMemberId, SceNpMatching2RoomMemberId ownerMemberId, SceNpMatching2RoomMemberId memberId) {
+	// A member id of 0 is an empty slot, and we don't connect to ourselves.
+	if (memberId == 0 || memberId == myMemberId) {
+		return false;
+	}
+	switch (options.type) {
+	case SCE_NP_MATCHING2_SIGNALING_TYPE_MESH:
+		return true;
+	case SCE_NP_MATCHING2_SIGNALING_TYPE_STAR:
+	{
+		const SceNpMatching2RoomMemberId hub = options.hubMemberId != 0 ? (SceNpMatching2RoomMemberId)options.hubMemberId : ownerMemberId;
+		return memberId == hub || myMemberId == hub;
+	}
+	default:
+		return false;
+	}
+}
+
 // Dummy functions the PS3 used, that can be replicated, but are NOT system calls used by the game.
 
 int sceNpSignalingActivateConnection(u32 ctxId, PSPPointer<SceNpId> npId, PSPPointer<u32> conn_id)
@@ -576,6 +594,12 @@ int sceNpSignalingReceiveNotification(NpNotificationType type, const void *objec
 		return notifyRoomMessageHandler(roomId, memberId, (RPCNMatching2RequestEvent)entry.event, ptr);
 	}
 	return notifyRoomEventHandler(roomId, memberId, (SceNpMatching2Event)entry.event, ptr);
+}
+
+int sceNpSignalingReceiveRelay(const NpRoomMessageInfo &info) {
+	// TODO: the firmware's handshake (np_matching2.prx SignalingChannel_Handler 0x28d64).
+	WARN_LOG(Log::Signaling, "Relayed signaling message from member %d of room %llu (%d bytes) dropped: not handled yet", info.memberId, (unsigned long long)info.roomId, (int)info.msg.size());
+	return 0;
 }
 
 u32 sceNpSignalingCopyRoomData(SceNpMatching2ContextId ctxId, const NpRoomDataInternal &room) {
