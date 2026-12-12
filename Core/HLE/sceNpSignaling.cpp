@@ -276,163 +276,21 @@ int sceNpSignalingGetConnectionFromPeerAddress(u32 ctxId, np_in_addr_t peer_addr
 
 // ---- Notifications ----
 
-// One per NpNotificationType. Each casts the typeless object to the struct its type carries,
-// copies it into PSP memory, and reports the room and member the event is about.
-typedef u32 (*NpNotificationCopy)(const void *object, bool includeOnlineName, bool includeAvatarUrl, u64 *roomId, u16 *memberId);
-
-static u32 CopyRoomMemberUpdateInfo(const void *object, bool includeOnlineName, bool includeAvatarUrl, u64 *roomId, u16 *memberId) {
-	const NpRoomMemberUpdateInfo &h = *(const NpRoomMemberUpdateInfo *)object;
-	auto sce = NpAlloc<SceNpMatching2RoomMemberUpdateInfo>();
-	sce->eventCause = h.eventCause;
-	sce->optData = h.optData;
-	sce->roomMemberDataInternal = NpAlloc<SceNpMatching2RoomMemberDataInternal>();
-	NpMatching2Cache::CopyRoomMember(h.roomMemberDataInternal, PSPPointer<SceNpMatching2RoomDataInternal>(), sce->roomMemberDataInternal, includeOnlineName, includeAvatarUrl);
-	*roomId = h.roomId;
-	*memberId = h.roomMemberDataInternal.memberId;
-	return sce.ptr;
-}
-
-static u32 CopyRoomUpdateInfo(const void *object, bool includeOnlineName, bool includeAvatarUrl, u64 *roomId, u16 *memberId) {
-	const NpRoomUpdateInfo &h = *(const NpRoomUpdateInfo *)object;
-	auto sce = NpAlloc<SceNpMatching2RoomUpdateInfo>();
-	sce->eventCause = h.eventCause;
-	sce->errorCode = h.errorCode;
-	sce->optData = h.optData;
-	*roomId = h.roomId;
-	*memberId = 0;
-	return sce.ptr;
-}
-
-static u32 CopyRoomDataInternalUpdateInfo(const void *object, bool includeOnlineName, bool includeAvatarUrl, u64 *roomId, u16 *memberId) {
-	const NpRoomDataInternalUpdateInfo &h = *(const NpRoomDataInternalUpdateInfo *)object;
-	auto sce = NpAlloc<SceNpMatching2RoomDataInternalUpdateInfo>();
-	auto room = NpAlloc<SceNpMatching2RoomDataInternal>();
-	sce->newRoomDataInternal = room;
-	NpMatching2Cache::CopyRoomData(h.newRoomDataInternal, room, NpGetNpId(), includeOnlineName, includeAvatarUrl);
-	print_SceNpMatching2RoomDataInternal(room);
-
-	// The new values are the room's own fields. The old ones need somewhere to live.
-	if (room->flagAttr != h.prevFlagAttr) {
-		sce->newFlagAttr.ptr = room.ptr + offsetof(SceNpMatching2RoomDataInternal, flagAttr);
-		sce->prevFlagAttr = NpAlloc<SceNpMatching2FlagAttr>();
-		*sce->prevFlagAttr = h.prevFlagAttr;
-	}
-	if (room->passwordSlotMask != h.prevRoomPasswordSlotMask) {
-		sce->newRoomPasswordSlotMask.ptr = room.ptr + offsetof(SceNpMatching2RoomDataInternal, passwordSlotMask);
-		sce->prevRoomPasswordSlotMask = NpAlloc<SceNpMatching2RoomPasswordSlotMask>();
-		*sce->prevRoomPasswordSlotMask = h.prevRoomPasswordSlotMask;
-	}
-	if (!h.newRoomBinAttrInternal.empty()) {
-		sce->newRoomBinAttrInternalNum = (u32)h.newRoomBinAttrInternal.size();
-		sce->newRoomBinAttrInternal = NpAlloc<SceNpMatching2RoomBinAttrInternal>(sce->newRoomBinAttrInternalNum);
-		for (u32 i = 0; i < sce->newRoomBinAttrInternalNum; i++) {
-			for (u32 j = 0; j < room->roomBinAttrInternalNum; j++) {
-				if (room->roomBinAttrInternal[j].data.id == h.newRoomBinAttrInternal[i]) {
-					sce->newRoomBinAttrInternal[i] = room->roomBinAttrInternal[j];
-					break;
-				}
-			}
-		}
-	}
-	*roomId = h.roomId;
-	*memberId = h.newRoomDataInternal.ownerId;
-	return sce.ptr;
-}
-
-static u32 CopyRoomMemberDataInternalUpdateInfo(const void *object, bool includeOnlineName, bool includeAvatarUrl, u64 *roomId, u16 *memberId) {
-	const NpRoomMemberDataInternalUpdateInfo &h = *(const NpRoomMemberDataInternalUpdateInfo *)object;
-	auto sce = NpAlloc<SceNpMatching2RoomMemberDataInternalUpdateInfo>();
-	auto member = NpAlloc<SceNpMatching2RoomMemberDataInternal>();
-	sce->newRoomMemberDataInternal = member;
-	NpMatching2Cache::CopyRoomMember(h.newRoomMemberDataInternal, PSPPointer<SceNpMatching2RoomDataInternal>(), member, includeOnlineName, includeAvatarUrl);
-	print_SceNpMatching2RoomMemberDataInternal(member);
-
-	if (member->flagAttr != h.prevFlagAttr) {
-		sce->newFlagAttr.ptr = member.ptr + offsetof(SceNpMatching2RoomMemberDataInternal, flagAttr);
-		sce->prevFlagAttr = NpAlloc<SceNpMatching2FlagAttr>();
-		*sce->prevFlagAttr = h.prevFlagAttr;
-	}
-	if (member->teamId != h.prevTeamId) {
-		sce->newTeamId.ptr = member.ptr + offsetof(SceNpMatching2RoomMemberDataInternal, teamId);
-	}
-	if (!h.newRoomMemberBinAttrInternal.empty()) {
-		sce->newRoomMemberBinAttrInternalNum = (u32)h.newRoomMemberBinAttrInternal.size();
-		sce->newRoomMemberBinAttrInternal = NpAlloc<SceNpMatching2RoomMemberBinAttrInternal>(sce->newRoomMemberBinAttrInternalNum);
-		for (u32 i = 0; i < sce->newRoomMemberBinAttrInternalNum; i++) {
-			for (u32 j = 0; j < member->roomMemberBinAttrInternalNum; j++) {
-				if (member->roomMemberBinAttrInternal[j].data.id == h.newRoomMemberBinAttrInternal[i]) {
-					sce->newRoomMemberBinAttrInternal[i] = member->roomMemberBinAttrInternal[j];
-					break;
-				}
-			}
-		}
-	}
-	*roomId = h.roomId;
-	*memberId = h.newRoomMemberDataInternal.memberId;
-	return sce.ptr;
-}
-
-static u32 CopyRoomMessageInfo(const void *object, bool includeOnlineName, bool includeAvatarUrl, u64 *roomId, u16 *memberId) {
-	const NpRoomMessageInfo &h = *(const NpRoomMessageInfo *)object;
-	auto sce = NpAlloc<SceNpMatching2RoomMessageInfo>();
-	sce->filtered = h.filtered;
-	sce->castType = h.castType;
-	if (h.castType != SCE_NP_MATCHING2_CASTTYPE_BROADCAST) {
-		sce->dst = NpAlloc<SceNpMatching2RoomMessageDestination>();
-	}
-	switch (h.castType) {
-	case SCE_NP_MATCHING2_CASTTYPE_UNICAST:
-		if (!h.dst.empty()) {
-			sce->dst->unicastTarget = h.dst[0];
-		}
-		break;
-	case SCE_NP_MATCHING2_CASTTYPE_MULTICAST:
-		sce->dst->multicastTarget.memberIdNum = (u32)h.dst.size();
-		sce->dst->multicastTarget.memberId = NpAlloc<u16>((u32)h.dst.size());
-		for (size_t i = 0; i < h.dst.size(); i++) {
-			sce->dst->multicastTarget.memberId[i] = h.dst[i];
-		}
-		break;
-	case SCE_NP_MATCHING2_CASTTYPE_MULTICAST_TEAM:
-		if (!h.dst.empty()) {
-			sce->dst->multicastTargetTeamId = (SceNpMatching2TeamId)h.dst[0];
-		}
-		break;
-	default:
-		break;
-	}
-	if (h.hasSrcMember) {
-		sce->srcMember = NpAlloc<SceNpUserInfo2>();
-		NpMatching2Cache::CopyUserInfo(h.srcMember, sce->srcMember, includeOnlineName, includeAvatarUrl);
-	}
-	sce->msgLen = (u32)h.msg.size();
-	if (!h.msg.empty()) {
-		sce->msg = NpAlloc<u8>((u32)h.msg.size());
-		for (size_t i = 0; i < h.msg.size(); i++) {
-			sce->msg[i] = h.msg[i];
-		}
-	}
-	*roomId = h.roomId;
-	*memberId = h.memberId;
-	return sce.ptr;
-}
-
 struct NpNotificationEntry {
 	// Which of the game's callbacks hears about it, and as which event.
 	SceNpMatching2EventType eventType;
 	u32 event;
-	NpNotificationCopy copy;
 };
 
 // In NpNotificationType order.
 static const NpNotificationEntry npNotifications[] = {
-	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_MemberJoined, CopyRoomMemberUpdateInfo },
-	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_MemberLeft, CopyRoomMemberUpdateInfo },
-	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_RoomDestroyed, CopyRoomUpdateInfo },
-	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_UpdatedRoomDataInternal, CopyRoomDataInternalUpdateInfo },
-	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_UpdatedRoomMemberDataInternal, CopyRoomMemberDataInternalUpdateInfo },
-	{ SCE_NP_MATCHING2_ROOM_MSG_EVENT, SCE_NP_MATCHING2_ROOM_MSG_EVENT_Message, CopyRoomMessageInfo },
-	{ SCE_NP_MATCHING2_ROOM_MSG_EVENT, SCE_NP_MATCHING2_ROOM_MSG_EVENT_ChatMessage, CopyRoomMessageInfo },
+	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_MemberJoined },
+	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_MemberLeft },
+	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_RoomDestroyed },
+	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_UpdatedRoomDataInternal },
+	{ SCE_NP_MATCHING2_ROOM_EVENT, SCE_NP_MATCHING2_ROOM_EVENT_UpdatedRoomMemberDataInternal },
+	{ SCE_NP_MATCHING2_ROOM_MSG_EVENT, SCE_NP_MATCHING2_ROOM_MSG_EVENT_Message },
+	{ SCE_NP_MATCHING2_ROOM_MSG_EVENT, SCE_NP_MATCHING2_ROOM_MSG_EVENT_ChatMessage },
 };
 
 int sceNpSignalingReceiveNotification(NpNotificationType type, const void *object) {
@@ -453,10 +311,58 @@ int sceNpSignalingReceiveNotification(NpNotificationType type, const void *objec
 		ERROR_LOG(Log::Signaling, "Context not Found");
 		return SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND;
 	}
+	const bool includeOnlineName = context->second->include_onlinename;
+	const bool includeAvatarUrl = context->second->include_avatarurl;
 
+	// The room and member the event is about.
 	u64 roomId = 0;
 	u16 memberId = 0;
-	const u32 ptr = entry.copy(object, context->second->include_onlinename, context->second->include_avatarurl, &roomId, &memberId);
+	u32 ptr = 0;
+	switch (type) {
+	case NpNotificationType::UserJoinedRoom:
+	case NpNotificationType::UserLeftRoom:
+	{
+		const NpRoomMemberUpdateInfo &info = *(const NpRoomMemberUpdateInfo *)object;
+		ptr = NpMatching2Cache::CopyRoomMemberUpdateInfo(info, includeOnlineName, includeAvatarUrl);
+		roomId = info.roomId;
+		memberId = info.roomMemberDataInternal.memberId;
+		break;
+	}
+	case NpNotificationType::RoomDestroyed:
+	{
+		const NpRoomUpdateInfo &info = *(const NpRoomUpdateInfo *)object;
+		ptr = NpMatching2Cache::CopyRoomUpdateInfo(info);
+		roomId = info.roomId;
+		break;
+	}
+	case NpNotificationType::UpdatedRoomDataInternal:
+	{
+		const NpRoomDataInternalUpdateInfo &info = *(const NpRoomDataInternalUpdateInfo *)object;
+		ptr = NpMatching2Cache::CopyRoomDataInternalUpdateInfo(info, NpGetNpId(), includeOnlineName, includeAvatarUrl);
+		roomId = info.roomId;
+		memberId = info.newRoomDataInternal.ownerId;
+		break;
+	}
+	case NpNotificationType::UpdatedRoomMemberDataInternal:
+	{
+		const NpRoomMemberDataInternalUpdateInfo &info = *(const NpRoomMemberDataInternalUpdateInfo *)object;
+		ptr = NpMatching2Cache::CopyRoomMemberDataInternalUpdateInfo(info, includeOnlineName, includeAvatarUrl);
+		roomId = info.roomId;
+		memberId = info.newRoomMemberDataInternal.memberId;
+		break;
+	}
+	case NpNotificationType::RoomMessageReceived:
+	case NpNotificationType::RoomChatMessageReceived:
+	{
+		const NpRoomMessageInfo &info = *(const NpRoomMessageInfo *)object;
+		ptr = NpMatching2Cache::CopyRoomMessageInfo(info, includeOnlineName, includeAvatarUrl);
+		roomId = info.roomId;
+		memberId = info.memberId;
+		break;
+	}
+	default:
+		break;
+	}
 
 	if (entry.eventType == SCE_NP_MATCHING2_ROOM_MSG_EVENT) {
 		return notifyRoomMessageHandler(roomId, memberId, (RPCNMatching2RequestEvent)entry.event, ptr);

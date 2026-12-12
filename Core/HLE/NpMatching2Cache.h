@@ -90,6 +90,81 @@ struct NpRoomDataInternal {
 	std::vector<NpRoomBinAttrInternal> roomBinAttrInternal;
 };
 
+// What each notification carries. The comment names the NpNotificationType (sceNpSignaling.h)
+// it goes with.
+
+// UserJoinedRoom, UserLeftRoom
+struct NpRoomMemberUpdateInfo {
+	u64 roomId = 0;
+	NpRoomMemberDataInternal roomMemberDataInternal;
+	u8 eventCause = 0;
+	SceNpMatching2PresenceOptionData optData{};
+};
+
+// RoomDestroyed
+struct NpRoomUpdateInfo {
+	u64 roomId = 0;
+	u8 eventCause = 0;
+	s32 errorCode = 0;
+	SceNpMatching2PresenceOptionData optData{};
+};
+
+// UpdatedRoomDataInternal
+struct NpRoomDataInternalUpdateInfo {
+	u64 roomId = 0;
+	NpRoomDataInternal newRoomDataInternal;
+	u32 prevFlagAttr = 0;
+	u64 prevRoomPasswordSlotMask = 0;
+	// Ids of the attributes that changed.
+	std::vector<u16> newRoomBinAttrInternal;
+};
+
+// UpdatedRoomMemberDataInternal
+struct NpRoomMemberDataInternalUpdateInfo {
+	u64 roomId = 0;
+	NpRoomMemberDataInternal newRoomMemberDataInternal;
+	u32 prevFlagAttr = 0;
+	u8 prevTeamId = 0;
+	// Ids of the attributes that changed.
+	std::vector<u16> newRoomMemberBinAttrInternal;
+};
+
+// What a room message is for. PSN's server echoes the sender's request id to the receivers,
+// and its top nibble says who the message is for: 0 the game, 2 the firmware's own signaling
+// (np_matching2.prx FUN_00020f34). Chat is a request of its own there. How a server we speak
+// to carries the difference is that backend's business.
+enum class NpRoomMessageKind : u16 {
+	Game = 0,
+	Chat = 1,
+	Signaling = 2,
+};
+
+// A room message on its way out: SceNpMatching2SendRoomMessageRequest with its pointers
+// replaced by what they point to.
+struct NpRoomMessageSend {
+	u64 roomId = 0;
+	u8 castType = 0;
+	// One member id, a list of them, or a team id, as castType says. Empty for a broadcast.
+	std::vector<u16> dst;
+	std::vector<u8> msg;
+	u8 option = 0;
+	NpRoomMessageKind kind = NpRoomMessageKind::Game;
+};
+
+// RoomMessageReceived
+struct NpRoomMessageInfo {
+	NpRoomMessageKind kind = NpRoomMessageKind::Game;
+	u64 roomId = 0;
+	u16 memberId = 0;
+	bool filtered = false;
+	u8 castType = 0;
+	// One member id, a list of them, or a team id, as castType says.
+	std::vector<u16> dst;
+	bool hasSrcMember = false;
+	NpUserInfo srcMember;
+	std::vector<u8> msg;
+};
+
 // Zeroed PSP memory for `count` of T.
 template <typename T>
 PSPPointer<T> NpAlloc(u32 count = 1) {
@@ -154,6 +229,14 @@ public:
 	static void CopyRoomMember(const NpRoomMemberDataInternal &h, PSPPointer<SceNpMatching2RoomDataInternal> room, PSPPointer<SceNpMatching2RoomMemberDataInternal> sce, bool includeOnlineName, bool includeAvatarUrl);
 	// `self` picks out which member is "me".
 	static void CopyRoomData(const NpRoomDataInternal &h, PSPPointer<SceNpMatching2RoomDataInternal> sce, const SceNpId *self, bool includeOnlineName, bool includeAvatarUrl);
+
+	// What a notification carries, allocated and written whole. Each returns the address of the
+	// PSP structure the game's callback is handed.
+	static u32 CopyRoomMemberUpdateInfo(const NpRoomMemberUpdateInfo &h, bool includeOnlineName, bool includeAvatarUrl);
+	static u32 CopyRoomUpdateInfo(const NpRoomUpdateInfo &h);
+	static u32 CopyRoomDataInternalUpdateInfo(const NpRoomDataInternalUpdateInfo &h, const SceNpId *self, bool includeOnlineName, bool includeAvatarUrl);
+	static u32 CopyRoomMemberDataInternalUpdateInfo(const NpRoomMemberDataInternalUpdateInfo &h, bool includeOnlineName, bool includeAvatarUrl);
+	static u32 CopyRoomMessageInfo(const NpRoomMessageInfo &h, bool includeOnlineName, bool includeAvatarUrl);
 
 private:
 	struct Room {

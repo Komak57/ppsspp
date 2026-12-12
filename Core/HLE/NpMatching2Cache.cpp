@@ -20,6 +20,7 @@
 #include "Core/HLE/NpMatching2Cache.h"
 #include "Core/HLE/sceNet.h"
 #include "Core/HLE/sceNpSignaling.h"
+#include "Core/Debugger/Np2Printer.h"
 
 void NpMatching2Cache::clear() {
 	std::lock_guard<std::mutex> lock(mtx_);
@@ -365,4 +366,128 @@ void NpMatching2Cache::CopyRoomData(const NpRoomDataInternal &h, PSPPointer<SceN
 			CopyBinAttr(h.roomBinAttrInternal[i].data, &attr->data);
 		}
 	}
+}
+
+// ---- What notifications carry ----
+
+u32 NpMatching2Cache::CopyRoomMemberUpdateInfo(const NpRoomMemberUpdateInfo &h, bool includeOnlineName, bool includeAvatarUrl) {
+	auto sce = NpAlloc<SceNpMatching2RoomMemberUpdateInfo>();
+	sce->eventCause = h.eventCause;
+	sce->optData = h.optData;
+	sce->roomMemberDataInternal = NpAlloc<SceNpMatching2RoomMemberDataInternal>();
+	CopyRoomMember(h.roomMemberDataInternal, PSPPointer<SceNpMatching2RoomDataInternal>(), sce->roomMemberDataInternal, includeOnlineName, includeAvatarUrl);
+	return sce.ptr;
+}
+
+u32 NpMatching2Cache::CopyRoomUpdateInfo(const NpRoomUpdateInfo &h) {
+	auto sce = NpAlloc<SceNpMatching2RoomUpdateInfo>();
+	sce->eventCause = h.eventCause;
+	sce->errorCode = h.errorCode;
+	sce->optData = h.optData;
+	return sce.ptr;
+}
+
+u32 NpMatching2Cache::CopyRoomDataInternalUpdateInfo(const NpRoomDataInternalUpdateInfo &h, const SceNpId *self, bool includeOnlineName, bool includeAvatarUrl) {
+	auto sce = NpAlloc<SceNpMatching2RoomDataInternalUpdateInfo>();
+	auto room = NpAlloc<SceNpMatching2RoomDataInternal>();
+	sce->newRoomDataInternal = room;
+	CopyRoomData(h.newRoomDataInternal, room, self, includeOnlineName, includeAvatarUrl);
+	print_SceNpMatching2RoomDataInternal(room);
+
+	// The new values are the room's own fields. The old ones need somewhere to live.
+	if (room->flagAttr != h.prevFlagAttr) {
+		sce->newFlagAttr.ptr = room.ptr + offsetof(SceNpMatching2RoomDataInternal, flagAttr);
+		sce->prevFlagAttr = NpAlloc<SceNpMatching2FlagAttr>();
+		*sce->prevFlagAttr = h.prevFlagAttr;
+	}
+	if (room->passwordSlotMask != h.prevRoomPasswordSlotMask) {
+		sce->newRoomPasswordSlotMask.ptr = room.ptr + offsetof(SceNpMatching2RoomDataInternal, passwordSlotMask);
+		sce->prevRoomPasswordSlotMask = NpAlloc<SceNpMatching2RoomPasswordSlotMask>();
+		*sce->prevRoomPasswordSlotMask = h.prevRoomPasswordSlotMask;
+	}
+	if (!h.newRoomBinAttrInternal.empty()) {
+		sce->newRoomBinAttrInternalNum = (u32)h.newRoomBinAttrInternal.size();
+		sce->newRoomBinAttrInternal = NpAlloc<SceNpMatching2RoomBinAttrInternal>(sce->newRoomBinAttrInternalNum);
+		for (u32 i = 0; i < sce->newRoomBinAttrInternalNum; i++) {
+			for (u32 j = 0; j < room->roomBinAttrInternalNum; j++) {
+				if (room->roomBinAttrInternal[j].data.id == h.newRoomBinAttrInternal[i]) {
+					sce->newRoomBinAttrInternal[i] = room->roomBinAttrInternal[j];
+					break;
+				}
+			}
+		}
+	}
+	return sce.ptr;
+}
+
+u32 NpMatching2Cache::CopyRoomMemberDataInternalUpdateInfo(const NpRoomMemberDataInternalUpdateInfo &h, bool includeOnlineName, bool includeAvatarUrl) {
+	auto sce = NpAlloc<SceNpMatching2RoomMemberDataInternalUpdateInfo>();
+	auto member = NpAlloc<SceNpMatching2RoomMemberDataInternal>();
+	sce->newRoomMemberDataInternal = member;
+	CopyRoomMember(h.newRoomMemberDataInternal, PSPPointer<SceNpMatching2RoomDataInternal>(), member, includeOnlineName, includeAvatarUrl);
+	print_SceNpMatching2RoomMemberDataInternal(member);
+
+	if (member->flagAttr != h.prevFlagAttr) {
+		sce->newFlagAttr.ptr = member.ptr + offsetof(SceNpMatching2RoomMemberDataInternal, flagAttr);
+		sce->prevFlagAttr = NpAlloc<SceNpMatching2FlagAttr>();
+		*sce->prevFlagAttr = h.prevFlagAttr;
+	}
+	if (member->teamId != h.prevTeamId) {
+		sce->newTeamId.ptr = member.ptr + offsetof(SceNpMatching2RoomMemberDataInternal, teamId);
+	}
+	if (!h.newRoomMemberBinAttrInternal.empty()) {
+		sce->newRoomMemberBinAttrInternalNum = (u32)h.newRoomMemberBinAttrInternal.size();
+		sce->newRoomMemberBinAttrInternal = NpAlloc<SceNpMatching2RoomMemberBinAttrInternal>(sce->newRoomMemberBinAttrInternalNum);
+		for (u32 i = 0; i < sce->newRoomMemberBinAttrInternalNum; i++) {
+			for (u32 j = 0; j < member->roomMemberBinAttrInternalNum; j++) {
+				if (member->roomMemberBinAttrInternal[j].data.id == h.newRoomMemberBinAttrInternal[i]) {
+					sce->newRoomMemberBinAttrInternal[i] = member->roomMemberBinAttrInternal[j];
+					break;
+				}
+			}
+		}
+	}
+	return sce.ptr;
+}
+
+u32 NpMatching2Cache::CopyRoomMessageInfo(const NpRoomMessageInfo &h, bool includeOnlineName, bool includeAvatarUrl) {
+	auto sce = NpAlloc<SceNpMatching2RoomMessageInfo>();
+	sce->filtered = h.filtered;
+	sce->castType = h.castType;
+	if (h.castType != SCE_NP_MATCHING2_CASTTYPE_BROADCAST) {
+		sce->dst = NpAlloc<SceNpMatching2RoomMessageDestination>();
+	}
+	switch (h.castType) {
+	case SCE_NP_MATCHING2_CASTTYPE_UNICAST:
+		if (!h.dst.empty()) {
+			sce->dst->unicastTarget = h.dst[0];
+		}
+		break;
+	case SCE_NP_MATCHING2_CASTTYPE_MULTICAST:
+		sce->dst->multicastTarget.memberIdNum = (u32)h.dst.size();
+		sce->dst->multicastTarget.memberId = NpAlloc<u16>((u32)h.dst.size());
+		for (size_t i = 0; i < h.dst.size(); i++) {
+			sce->dst->multicastTarget.memberId[i] = h.dst[i];
+		}
+		break;
+	case SCE_NP_MATCHING2_CASTTYPE_MULTICAST_TEAM:
+		if (!h.dst.empty()) {
+			sce->dst->multicastTargetTeamId = (SceNpMatching2TeamId)h.dst[0];
+		}
+		break;
+	default:
+		break;
+	}
+	if (h.hasSrcMember) {
+		sce->srcMember = NpAlloc<SceNpUserInfo2>();
+		CopyUserInfo(h.srcMember, sce->srcMember, includeOnlineName, includeAvatarUrl);
+	}
+	sce->msgLen = (u32)h.msg.size();
+	if (!h.msg.empty()) {
+		sce->msg = NpAlloc<u8>((u32)h.msg.size());
+		for (size_t i = 0; i < h.msg.size(); i++) {
+			sce->msg[i] = h.msg[i];
+		}
+	}
+	return sce.ptr;
 }
