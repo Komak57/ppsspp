@@ -22,7 +22,6 @@
 #include <Core/HLE/sceNetApctl.h>
 #include <Core/HLE/NetInetConstants.h>
 #include <Core/HLE/sceKernelEventFlag.h>
-#include <Core/Net/NPAgents/RPCNHelpers.h>
 #include "Common/System/OSD.h"
 #include "Common/Data/Text/I18n.h"
 #include "Common/StringUtils.h"
@@ -597,8 +596,11 @@ int sceNpSignalingReceiveNotification(NpNotificationType type, const void *objec
 }
 
 int sceNpSignalingReceiveRelay(const NpRoomMessageInfo &info) {
-	// TODO: the firmware's handshake (np_matching2.prx SignalingChannel_Handler 0x28d64).
-	WARN_LOG(Log::Signaling, "Relayed signaling message from member %d of room %llu (%d bytes) dropped: not handled yet", info.memberId, (unsigned long long)info.roomId, (int)info.msg.size());
+	if (!sigServer || !sigServer->IsInitialized()) {
+		WARN_LOG(Log::Signaling, "Relayed signaling message from member %d of room %llu dropped: signaling is not up", info.memberId, (unsigned long long)info.roomId);
+		return 0;
+	}
+	sigServer->ReceiveRelay(info);
 	return 0;
 }
 
@@ -669,52 +671,395 @@ void Register_sceNpSignaling()
 
 // ---- The signaling agent ----
 
-/* DOCUMENTATION:
-    RPCN only supports NAT Type 3 communications to support Symmetric NAT routers.
-     This means ALL traffic must be routed through the DCCP socket until such a time
-     as RPCN can provide a secondary socket to confirm NAT Type 2.
-    UPnP can bypass this, and create a NAT Type 2 for a single entity on a local network,
-     but other players on said network will be unable to request the ports, and be
-     limited to NAT Type 3.
-    Because there is no way to test the router's NAT methods, all traffic will need to
-     behave as if it were NAT Type 2.
+/* How two players get a connection, as firmware 6.60's np_matching2.prx does it.
 
- - PSP_NET_INET_SOCK_DCCP is being used as the "MASTER" P2P socket for all inbound and outbound traffic
- - UPNP_SUBSET_SOCK is a virtual UDP socket for handling the STUN responses
- - P2P_SUBSET_SOCK is a virtual UDP socket for handling P2P connections
+   Each side sends the other an OFFER through the matching server: its connection id, a random
+   key and every address it might be reached on (its own, and the one the server sees). Once a
+   side has sent its offer and has the peer's, it PINGs each of the peer's addresses over UDP
+   and the PONGs say which ones work. It picks the best, tells the peer its CHOICE through the
+   server, and when both choices are in the connection is Established. Each side then sends
+   ACTIVATE, and hearing the peer's is MutualActivated. There is no caller and no answerer:
+   both sides do all of it.
+
+   The messages and packets are the firmware's byte for byte. What carries them is ours: the
+   relayed ones ride a room message marked as signaling (see the RPCN backends), and the UDP
+   ones go out on the P2P socket's vport 0, sub-channel 1.
+
+   COMPATIBILITY: builds up to 0.8 spoke RPCS3's signaling (CONNECT / CONNECT_ACK / CONFIRM,
+   starting with "SIGN") on that same sub-channel. The two cannot talk. Each side drops what
+   the other sends, so a mixed pair never connects and gives up when the setup budget runs out.
+
+   Not done here: the bandwidth probe (UDP type 3), a second socket per connection for NATs
+   that change port per destination, and GetPeerNetInfo over the relay (commands 5 and 6).
 */
 
 // Used for things like 10s
 using namespace std::chrono_literals;
 
 namespace net {
-    // Timings from firmware 6.60 np_matching2.prx. FUN_0002b690 probes a peer every 500ms while
-    // connecting and pings it every 10s once established; FUN_00023944 and FUN_00022ac8 arm a
-    // 60s dead timer at Established and re-arm it on every packet received.
-    static constexpr auto REPEAT_CONNECT_DELAY = std::chrono::milliseconds(500);
-    static constexpr auto REPEAT_PING_DELAY = std::chrono::seconds(10);
-    static constexpr auto PEER_SILENCE_TIMEOUT = std::chrono::seconds(60);
-    // Not from the firmware: a peer heard from this recently is reconnected to without a new
-    // handshake.
-    static constexpr auto QUICK_RECONNECT_WINDOW = std::chrono::seconds(15);
-    static constexpr auto REPEAT_FINISHED_DELAY = std::chrono::milliseconds(500);
-    static constexpr auto REPEAT_INFO_DELAY = std::chrono::milliseconds(200);
+    // np_matching2.prx: FUN_00022920 / FUN_000230ac (budget), FUN_00022f14 (probe window),
+    // FUN_0002b690 (probe and ping intervals), FUN_0002bcd4 (grace, liveness).
+    static constexpr u64 SETUP_BUDGET_US = 30'000'000;
+    static constexpr u64 PROBE_WINDOW_US = 10'000'000;
+    static constexpr u64 PROBE_INTERVAL_US = 500'000;
+    static constexpr u64 BETTER_CANDIDATE_GRACE_US = 1'000'000;
+    static constexpr u64 PING_INTERVAL_US = 10'000'000;
+    static constexpr u64 LIVENESS_US = 60'000'000;
 
     InetSocket* UPNP_SUBSET_SOCK = nullptr;
     InetSocket* P2P_SUBSET_SOCK = nullptr;
 
-    SignalingPacket sig_packet{};
-
+    // What follows vport 0 in the P2P socket's header. 0 is the server's own keep-alive and its
+    // answer; 1 is signaling between players.
     enum VPORT_0_SUBSET : u8
     {
-        SUBSET_RPCN = 0,
+        SUBSET_SERVER = 0,
         SUBSET_SIGNALING = 1,
     };
 
-    RPCNSigAgent::~RPCNSigAgent() {
-        P2P_SUBSET_SOCK->shutdown(SHUT_RDWR);
-        UPNP_SUBSET_SOCK->shutdown(SHUT_RDWR);
-        // g_socketManager.Close(UPNP_SUBSET_SOCK);
+    // conn+8 in the firmware's connection record.
+    enum : u32 {
+        SIG_STATE_DEAD = 0,
+        SIG_STATE_NEW = 1,
+        SIG_STATE_OFFER_SENT = 5,     // waiting for the peer to acknowledge it
+        SIG_STATE_OFFER_ACKED = 6,    // waiting for the peer's offer
+        SIG_STATE_PROBING = 7,
+        SIG_STATE_CHOICE_SENT = 8,    // waiting for the peer to acknowledge it
+        SIG_STATE_CHOICE_ACKED = 9,   // waiting for the peer's choice
+        SIG_STATE_ESTABLISHED = 10,
+    };
+
+    // conn+0x120.
+    enum : u32 {
+        SIG_FLAG_PEER_OFFER = 0x02,
+        SIG_FLAG_PEER_CHOICE = 0x04,
+        SIG_FLAG_SENT_ACTIVATE = 0x40,
+        SIG_FLAG_PEER_ACTIVATED = 0x80,
+    };
+
+    // Tag 1 of a relayed message.
+    enum : u32 {
+        SIG_CMD_OFFER = 1,
+        SIG_CMD_CHOICE = 2,
+        SIG_CMD_CLOSE = 3,
+        SIG_CMD_ACK = 4,
+        SIG_CMD_NETINFO_REQUEST = 5,
+        SIG_CMD_NETINFO_REPLY = 6,
+        SIG_CMD_ACTIVATE = 7,
+        SIG_CMD_DEACTIVATE = 8,
+    };
+
+    enum : u16 {
+        SIG_TAG_CMD = 1,
+        SIG_TAG_SRC_ID = 2,
+        SIG_TAG_DST_ID = 3,
+        SIG_TAG_KEY = 4,
+        SIG_TAG_CANDIDATE = 5,
+        SIG_TAG_CAND_TYPE = 6,
+        SIG_TAG_CAND_ADDR = 7,
+        SIG_TAG_CAND_PORT = 8,
+        SIG_TAG_CAND_MAPPED_ADDR = 9,
+        SIG_TAG_CAND_MAPPED_PORT = 10,
+        SIG_TAG_TXID = 0x11,
+        SIG_TAG_RESULT = 0x12,
+        SIG_TAG_NAT_TYPE = 0x14,
+    };
+
+    // Candidate types. The lower one wins when more than one answers.
+    enum : u32 {
+        SIG_CAND_LOCAL = 1,
+        SIG_CAND_LEARNED = 2,   // a ping came from it
+        SIG_CAND_MAPPED = 3,    // what a server sees us as (STUN on a PSP)
+        SIG_CAND_UPNP = 4,
+    };
+
+    enum : u8 {
+        SIG_PACKET_PING = 1,
+        SIG_PACKET_PONG = 2,
+        SIG_PACKET_BANDWIDTH = 3,
+    };
+    static constexpr size_t SIG_PACKET_SIZE = 0x58;
+
+    static u64 NowUs() {
+        return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    // ---- Relayed messages: {tag u16 BE, length u16 BE, value}, in any order ----
+    // Builder np_matching2.prx FUN_00029214, parser FUN_0002ac48.
+
+    struct NpSigRelay {
+        u32 cmd = 0;
+        u32 txid = 0;
+        u16 srcId = 0;
+        u16 dstId = 0;
+        bool hasKey = false;
+        u8 key[16]{};
+        u16 natType = 0;
+        std::vector<NpSigCandidate> candidates;
+        u32 result = 0;
+    };
+
+    static void PutTag(std::vector<u8> &out, u16 tag, const u8 *value, size_t length) {
+        out.push_back((u8)(tag >> 8));
+        out.push_back((u8)tag);
+        out.push_back((u8)(length >> 8));
+        out.push_back((u8)length);
+        out.insert(out.end(), value, value + length);
+    }
+
+    static void PutTagBE32(std::vector<u8> &out, u16 tag, u32 value) {
+        const u8 bytes[4] = { (u8)(value >> 24), (u8)(value >> 16), (u8)(value >> 8), (u8)value };
+        PutTag(out, tag, bytes, 4);
+    }
+
+    static void PutTagBE16(std::vector<u8> &out, u16 tag, u16 value) {
+        const u8 bytes[2] = { (u8)(value >> 8), (u8)value };
+        PutTag(out, tag, bytes, 2);
+    }
+
+    // The firmware keeps a port in network order and swaps it on the way out with everything
+    // else, so a port is the one field that is little-endian on the wire.
+    static void PutTagPort(std::vector<u8> &out, u16 tag, u16 port) {
+        const u8 bytes[2] = { (u8)port, (u8)(port >> 8) };
+        PutTag(out, tag, bytes, 2);
+    }
+
+    static std::vector<u8> BuildRelay(const NpSigRelay &msg) {
+        std::vector<u8> out;
+        PutTagBE32(out, SIG_TAG_CMD, msg.cmd);
+        PutTagBE32(out, SIG_TAG_TXID, msg.txid);
+        if (msg.cmd == SIG_CMD_ACK) {
+            PutTagBE32(out, SIG_TAG_RESULT, msg.result);
+            return out;
+        }
+        PutTagBE16(out, SIG_TAG_SRC_ID, msg.srcId);
+        PutTagBE16(out, SIG_TAG_DST_ID, msg.dstId);
+        if (msg.cmd != SIG_CMD_OFFER && msg.cmd != SIG_CMD_CHOICE) {
+            return out;
+        }
+        PutTag(out, SIG_TAG_KEY, msg.key, 16);
+        if (msg.cmd == SIG_CMD_OFFER) {
+            PutTagBE16(out, SIG_TAG_NAT_TYPE, msg.natType);
+        }
+        for (const NpSigCandidate &cand : msg.candidates) {
+            std::vector<u8> inner;
+            PutTagBE32(inner, SIG_TAG_CAND_TYPE, cand.type);
+            PutTag(inner, SIG_TAG_CAND_ADDR, (const u8 *)&cand.addr, 4);
+            PutTagPort(inner, SIG_TAG_CAND_PORT, cand.port);
+            if (msg.cmd == SIG_CMD_CHOICE) {
+                PutTag(inner, SIG_TAG_CAND_MAPPED_ADDR, (const u8 *)&cand.mappedAddr, 4);
+                PutTagPort(inner, SIG_TAG_CAND_MAPPED_PORT, cand.mappedPort);
+            }
+            PutTag(out, SIG_TAG_CANDIDATE, inner.data(), inner.size());
+        }
+        return out;
+    }
+
+    // The value of the first `tag` at or after *offset, which is moved past it. Null if there
+    // is none or the list is cut short.
+    static const u8 *FindTag(const u8 *data, size_t size, u16 tag, size_t *length, size_t *offset) {
+        size_t pos = *offset;
+        while (pos + 4 <= size) {
+            const u16 t = (u16)((data[pos] << 8) | data[pos + 1]);
+            const size_t len = (size_t)((data[pos + 2] << 8) | data[pos + 3]);
+            if (pos + 4 + len > size) {
+                return nullptr;
+            }
+            if (t == tag) {
+                *length = len;
+                *offset = pos + 4 + len;
+                return data + pos + 4;
+            }
+            pos += 4 + len;
+        }
+        return nullptr;
+    }
+
+    static bool GetTagBE32(const u8 *data, size_t size, u16 tag, u32 *value) {
+        size_t length = 0, offset = 0;
+        const u8 *v = FindTag(data, size, tag, &length, &offset);
+        if (!v || length != 4) {
+            return false;
+        }
+        *value = ((u32)v[0] << 24) | ((u32)v[1] << 16) | ((u32)v[2] << 8) | v[3];
+        return true;
+    }
+
+    static bool GetTagBE16(const u8 *data, size_t size, u16 tag, u16 *value) {
+        size_t length = 0, offset = 0;
+        const u8 *v = FindTag(data, size, tag, &length, &offset);
+        if (!v || length != 2) {
+            return false;
+        }
+        *value = (u16)((v[0] << 8) | v[1]);
+        return true;
+    }
+
+    static bool GetTagPort(const u8 *data, size_t size, u16 tag, u16 *port) {
+        size_t length = 0, offset = 0;
+        const u8 *v = FindTag(data, size, tag, &length, &offset);
+        if (!v || length != 2) {
+            return false;
+        }
+        *port = (u16)(v[0] | (v[1] << 8));
+        return true;
+    }
+
+    static bool GetTagBytes(const u8 *data, size_t size, u16 tag, u8 *value, size_t wanted) {
+        size_t length = 0, offset = 0;
+        const u8 *v = FindTag(data, size, tag, &length, &offset);
+        if (!v || length != wanted) {
+            return false;
+        }
+        memcpy(value, v, wanted);
+        return true;
+    }
+
+    static bool ParseRelay(const std::vector<u8> &in, NpSigRelay *msg) {
+        const u8 *data = in.data();
+        const size_t size = in.size();
+        if (!GetTagBE32(data, size, SIG_TAG_CMD, &msg->cmd)) {
+            return false;
+        }
+        switch (msg->cmd) {
+        case SIG_CMD_ACK:
+            return GetTagBE32(data, size, SIG_TAG_TXID, &msg->txid) && GetTagBE32(data, size, SIG_TAG_RESULT, &msg->result);
+        case SIG_CMD_OFFER:
+        case SIG_CMD_CHOICE:
+        case SIG_CMD_CLOSE:
+        case SIG_CMD_ACTIVATE:
+        case SIG_CMD_DEACTIVATE:
+            break;
+        default:
+            // Net info requests and replies carry other tags. Left to the caller.
+            return true;
+        }
+        if (!GetTagBE32(data, size, SIG_TAG_TXID, &msg->txid) || !GetTagBE16(data, size, SIG_TAG_SRC_ID, &msg->srcId) || !GetTagBE16(data, size, SIG_TAG_DST_ID, &msg->dstId)) {
+            return false;
+        }
+        if (msg->cmd != SIG_CMD_OFFER && msg->cmd != SIG_CMD_CHOICE) {
+            return true;
+        }
+        if (!GetTagBytes(data, size, SIG_TAG_KEY, msg->key, 16)) {
+            return false;
+        }
+        msg->hasKey = true;
+        if (msg->cmd == SIG_CMD_OFFER && !GetTagBE16(data, size, SIG_TAG_NAT_TYPE, &msg->natType)) {
+            msg->natType = 0;
+        }
+        size_t offset = 0;
+        for (;;) {
+            size_t length = 0;
+            const u8 *inner = FindTag(data, size, SIG_TAG_CANDIDATE, &length, &offset);
+            if (!inner) {
+                break;
+            }
+            NpSigCandidate cand;
+            if (!GetTagBE32(inner, length, SIG_TAG_CAND_TYPE, &cand.type) || !GetTagBytes(inner, length, SIG_TAG_CAND_ADDR, (u8 *)&cand.addr, 4) || !GetTagPort(inner, length, SIG_TAG_CAND_PORT, &cand.port)) {
+                return false;
+            }
+            if (msg->cmd == SIG_CMD_CHOICE && (!GetTagBytes(inner, length, SIG_TAG_CAND_MAPPED_ADDR, (u8 *)&cand.mappedAddr, 4) || !GetTagPort(inner, length, SIG_TAG_CAND_MAPPED_PORT, &cand.mappedPort))) {
+                return false;
+            }
+            msg->candidates.push_back(cand);
+        }
+        // An offer or a choice with no address in it is no use to anyone.
+        return !msg->candidates.empty();
+    }
+
+    // ---- UDP packets: 0x58 bytes ----
+    // Builder np_matching2.prx FUN_0002c0fc, parser FUN_0002caf8.
+
+    struct NpSigPacket {
+        u8 type = 0;
+        SceNpId from{};
+        SceNpId to{};
+        u16 srcId = 0;
+        u16 dstId = 0;
+        u64 timestamp = 0;
+        // Pong only: where the ping came from, network order address and host order port.
+        u32 seenAddr = 0;
+        u16 seenPort = 0;
+    };
+
+    static void PutNpId(u8 *out, const SceNpId &id) {
+        memcpy(out, id.handle.data, 16);
+        memcpy(out + 0x10, id.opt, 8);
+        memcpy(out + 0x18, id.reserved, 8);
+    }
+
+    static void GetNpId(const u8 *in, SceNpId *id) {
+        memset(id, 0, sizeof(*id));
+        memcpy(id->handle.data, in, 16);
+        memcpy(id->opt, in + 0x10, 8);
+        memcpy(id->reserved, in + 0x18, 8);
+    }
+
+    static std::vector<u8> BuildPacket(const NpSigPacket &pkt) {
+        std::vector<u8> out(SIG_PACKET_SIZE, 0);
+        u8 *p = out.data();
+        p[0] = pkt.type;
+        PutNpId(p + 0x04, pkt.from);
+        PutNpId(p + 0x24, pkt.to);
+        p[0x44] = (u8)(pkt.srcId >> 8);
+        p[0x45] = (u8)pkt.srcId;
+        p[0x46] = (u8)(pkt.dstId >> 8);
+        p[0x47] = (u8)pkt.dstId;
+        const u32 hi = (u32)(pkt.timestamp >> 32);
+        const u32 lo = (u32)pkt.timestamp;
+        p[0x48] = (u8)(hi >> 24); p[0x49] = (u8)(hi >> 16); p[0x4a] = (u8)(hi >> 8); p[0x4b] = (u8)hi;
+        p[0x4c] = (u8)(lo >> 24); p[0x4d] = (u8)(lo >> 16); p[0x4e] = (u8)(lo >> 8); p[0x4f] = (u8)lo;
+        if (pkt.type == SIG_PACKET_PONG) {
+            // The address is masked with the two connection ids, receiver's first.
+            memcpy(p + 0x50, &pkt.seenAddr, 4);
+            p[0x50] ^= p[0x46]; p[0x51] ^= p[0x47]; p[0x52] ^= p[0x44]; p[0x53] ^= p[0x45];
+            p[0x54] = (u8)(pkt.seenPort >> 8) ^ p[0x44];
+            p[0x55] = (u8)pkt.seenPort ^ p[0x45];
+        }
+        return out;
+    }
+
+    static bool ParsePacket(const u8 *p, size_t size, NpSigPacket *pkt) {
+        if (size < SIG_PACKET_SIZE || p[0] < SIG_PACKET_PING || p[0] > SIG_PACKET_BANDWIDTH) {
+            return false;
+        }
+        pkt->type = p[0];
+        GetNpId(p + 0x04, &pkt->from);
+        GetNpId(p + 0x24, &pkt->to);
+        pkt->srcId = (u16)((p[0x44] << 8) | p[0x45]);
+        pkt->dstId = (u16)((p[0x46] << 8) | p[0x47]);
+        const u32 hi = ((u32)p[0x48] << 24) | ((u32)p[0x49] << 16) | ((u32)p[0x4a] << 8) | p[0x4b];
+        const u32 lo = ((u32)p[0x4c] << 24) | ((u32)p[0x4d] << 16) | ((u32)p[0x4e] << 8) | p[0x4f];
+        pkt->timestamp = ((u64)hi << 32) | lo;
+        if (pkt->type == SIG_PACKET_PONG) {
+            u8 addr[4] = { (u8)(p[0x50] ^ p[0x46]), (u8)(p[0x51] ^ p[0x47]), (u8)(p[0x52] ^ p[0x44]), (u8)(p[0x53] ^ p[0x45]) };
+            memcpy(&pkt->seenAddr, addr, 4);
+            pkt->seenPort = (u16)(((p[0x54] ^ p[0x44]) << 8) | (u8)(p[0x55] ^ p[0x45]));
+        }
+        return true;
+    }
+
+    // Which of two players has the say when their choices differ. The firmware asks sceNp
+    // (sceNp_2D8E93D2, not read yet); both ends only have to agree, and here they do.
+    static int CompareNpId(const SceNpId &a, const SceNpId &b) {
+        const int handle = strncmp(a.handle.data, b.handle.data, 16);
+        if (handle != 0) {
+            return handle;
+        }
+        return memcmp(a.opt, b.opt, 8);
+    }
+
+    static bool SameNpId(const SceNpId &a, const SceNpId &b) {
+        return strncmp(a.handle.data, b.handle.data, 16) == 0;
+    }
+
+    // ---- The agent ----
+
+    SIGAgent::~SIGAgent() {
+        if (P2P_SUBSET_SOCK)
+            P2P_SUBSET_SOCK->shutdown(SHUT_RDWR);
+        if (UPNP_SUBSET_SOCK)
+            UPNP_SUBSET_SOCK->shutdown(SHUT_RDWR);
         if (sigWakeEvent >= 0) {
             const HLEModule *mod = GetHLEModuleByName("ThreadManForUser");
             if (mod) {
@@ -722,35 +1067,45 @@ namespace net {
             }
             sigWakeEvent = -1;
         }
-        qpackets.clear();
         sig_peers.clear();
     }
-    
-    RPCNSigAgent::RPCNSigAgent() {
+
+    SIGAgent::SIGAgent() {
         auto p2p_sock = g_socketManager.GetP2PSocket();
-        INFO_LOG(Log::Signaling, "RPCNSigAgent: local addr from netconfig: %s", ip2str(netInfo.localAddr.load()).c_str());
-        // Create the Virtual Socket for p2p handshakes
-        // Signaling sockets now bound to vport 0 - no explicit subscription needed
-        // psp_sock will deliver packets based on vport matching
-        WARN_LOG(Log::Signaling, "RPCN: Creating signaling socket for UPnP on vport %d", SCE_INTERNAL_PORT);
-        UPNP_SUBSET_SOCK = CreateSignalingSocket(0, 0, PSP_NET_INET_AF_INET, PSP_NET_INET_SOCK_CONN_DGRAM, PSP_NET_INET_IPPROTO_UNSPEC);
-        WARN_LOG(Log::Signaling, "RPCN: Creating signaling socket for P2P on vport %d", SCE_INTERNAL_PORT);
-        P2P_SUBSET_SOCK = CreateSignalingSocket(0, 1, PSP_NET_INET_AF_INET, PSP_NET_INET_SOCK_CONN_DGRAM, PSP_NET_INET_IPPROTO_UNSPEC);
-        
+        INFO_LOG(Log::Signaling, "Signaling: local addr from netconfig: %s", ip2str(netInfo.localAddr.load()).c_str());
+        UPNP_SUBSET_SOCK = CreateSignalingSocket(0, SUBSET_SERVER, PSP_NET_INET_AF_INET, PSP_NET_INET_SOCK_CONN_DGRAM, PSP_NET_INET_IPPROTO_UNSPEC);
+        P2P_SUBSET_SOCK = CreateSignalingSocket(0, SUBSET_SIGNALING, PSP_NET_INET_AF_INET, PSP_NET_INET_SOCK_CONN_DGRAM, PSP_NET_INET_IPPROTO_UNSPEC);
+
         if (p2p_sock == INVALID_SOCKET || !UPNP_SUBSET_SOCK || !P2P_SUBSET_SOCK) {
             ERROR_LOG(Log::Signaling, "Could not initialize Signaling Sockets.");
             _dbg_assert_msg_(false, "Could not initialize Signaling Sockets.");
             return;
         }
 
+        // The key a PSP hands its kernel for decrypting what peers send it (ioctl 0x802450c9).
+        // It goes out in every offer; nothing is encrypted with it here.
+        for (int i = 0; i < 16; i++) {
+            local_key_[i] = (u8)(rand() & 0xFF);
+        }
+        next_txid_ = (u32)(rand() & 0xFFFF);
+        next_wire_id_ = (u16)(rand() & 0xFFFF);
+
         // The server we signed in to says where its keep-alive goes.
         STUN_addr = npAuthServer ? npAuthServer->SignalingServer() : nullptr;
 
         initialized = true;
     }
-    
-    // Process all all of RPCN's messages, and then process NAT messages
-    int RPCNSigAgent::NATKeepAlive() {
+
+    bool SIGAgent::IsRunning() {
+        return running;
+    }
+
+    bool SIGAgent::IsInitialized() {
+        return initialized;
+    }
+
+    // Process all all of the server's messages, and then process NAT messages
+    int SIGAgent::NATKeepAlive() {
 	    // WARN_LOG(Log::Signaling, "UNTESTED %s()", __FUNCTION__);
         timeval tv{};
         tv.tv_sec = 1;      // timeout 1s
@@ -816,275 +1171,10 @@ namespace net {
         return 0;
     }
 
-    int RPCNSigAgent::MainThreadTick(BlockAllocator* signaling_memory) {
-        // Lazily create the wake event flag on this (kernel) thread. Only the Main thread waits
-        // on it; the Echo thread signals it. Bit 0 = "work pending".
-        if (sigWakeEvent < 0)
-            sigWakeEvent = hleCall(ThreadManForUser, int, sceKernelCreateEventFlag, "SceNpSignalingWake", 0, 0, 0);
-
-	    HandleP2PPacket();
-
-        const auto now = std::chrono::steady_clock::now();
-
-        for (auto it = qpackets.begin(); it != qpackets.end();)
-        {
-            auto& [timestamp, sig] = *it;
-
-            // Next queued packet still waiting
-            if (timestamp > now)
-                break;
-
-            SceNpSignalingCommand cmd = (SceNpSignalingCommand)sig.packet.command;
-
-            if (sig.sig_info->time_last_msg_recvd < now - PEER_SILENCE_TIMEOUT && cmd != SceNpSignalingCommand::Info)
-            {
-                // Nothing from the peer for that long, consider the connection dead
-                ERROR_LOG(Log::Signaling, "Timeout disconnection");
-                update_si_status(sig.sig_info, SCE_NP_SIGNALING_CONN_STATUS_INACTIVE, SCE_NP_SIGNALING_ERROR_TIMEOUT);
-                retire_all_packets(sig.sig_info); // Retire every queued packet for this peer, not just Ping
-                break; // qpackets has been emptied of all packets for this user so we're requeuing
-            }
-
-            // Update the timestamp if necessary
-            switch (sig.packet.command)
-            {
-            case SceNpSignalingCommand::Connect:
-            case SceNpSignalingCommand::Ping:
-                sig.packet.timestamp_sender = get_micro_timestamp(now);
-                break;
-            case SceNpSignalingCommand::ConnectAck:
-                sig.packet.timestamp_receiver = get_micro_timestamp(now);
-                break;
-            default:
-                break;
-            }
-
-            // Resend the packet
-            INFO_LOG(Log::Signaling, "Re-Send %s -> %s", SceNpSignalingCommand_string(sig.packet.command), ip2str(sig.sig_info->addr).c_str());
-            send_signaling_packet(sig.packet, sig.sig_info->addr, sig.sig_info->port);
-
-            // Reschedule another packet
-            auto& si = sig.sig_info;
-
-            std::chrono::milliseconds delay(500);
-            switch (cmd)
-            {
-            case SceNpSignalingCommand::Ping:
-            case SceNpSignalingCommand::Pong:
-                delay = REPEAT_PING_DELAY;
-                break;
-            case SceNpSignalingCommand::Connect:
-            case SceNpSignalingCommand::ConnectAck:
-            case SceNpSignalingCommand::Confirm:
-                delay = REPEAT_CONNECT_DELAY;
-                break;
-            case SceNpSignalingCommand::Finished:
-            case SceNpSignalingCommand::FinishedAck:
-                delay = REPEAT_FINISHED_DELAY;
-                break;
-            case SceNpSignalingCommand::Info:
-                // Don't reschedule
-                if (si->info_counter == 0)
-                {
-                    it = qpackets.erase(it);
-                    continue;
-                }
-
-                delay = REPEAT_INFO_DELAY;
-                si->info_counter--;
-                break;
-            }
-
-            it++;
-
-            reschedule_packet(si, cmd, now + delay);
-        }
-
-        // Mirror the OFW SceNpSignalingMain_thread lifecycle: block until the Echo thread
-        // signals a packet arrived (sceKernelSetEventFlag) or a queued retransmit came due,
-        // instead of riding out a fixed sleep. WAITOR|WAITCLEAR consumes the wake bit; timeout
-        // 0 => wait indefinitely (the Echo thread's fast poll is what bounds retransmit latency).
-        if (sigWakeEvent >= 0)
-            hleCall(ThreadManForUser, int, sceKernelWaitEventFlag, sigWakeEvent, 1u,
-                    (u32)(PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR), 0u, 0u);
-        else
-            hleCall(ThreadManForUser, int, sceKernelDelayThread, 2000);
-
-	    // // WARN_LOG(Log::Signaling, "UNTESTED %s()", __FUNCTION__);
-        // // TODO: Check for ping/pong/timeout?
-        // int msg_count = sign_msgs.size();
-        // if (msg_count == 0)
-        //     hleCall(ThreadManForUser, int, sceKernelDelayThread, 1000000);
-        // return msg_count;
-        return 0;
-    }
-
-    int RPCNSigAgent::EchoThreadTick(BlockAllocator* signaling_memory) {
-	    // WARN_LOG(Log::Signaling, "UNTESTED %s()", __FUNCTION__);
-        timeval tv{};
-        tv.tv_sec = 1;      // timeout 1s
-        tv.tv_usec = 0;
-        fd_set readfds;
-        FD_ZERO(&readfds);
-        FD_SET(P2P_SUBSET_SOCK->sock, &readfds);
-        // int ready = P2P_SUBSET_SOCK->select(&readfds, nullptr, nullptr, &tv);
-        // if (!ready)
-        //     return 0;
-
-        while(true) {
-            u8 buf[1500];
-            SceNetInetSockaddr src{};
-            socklen_t slen = sizeof(src);
-            if (!P2P_SUBSET_SOCK->has_pending_data())
-                break;
-            int n = P2P_SUBSET_SOCK->Recv_Unrealiable(reinterpret_cast<char*>(buf), sizeof(buf), 0,
-                &src, &slen);
-            if (n < 0) {
-                int errorCode = 0;
-#if PPSSPP_PLATFORM(WINDOWS)
-                errorCode = WSAGetLastError();
-                if (errorCode == WSAEWOULDBLOCK) {
-                    // Ran out of messages, move on and process them
-                    break;
-                }
-#else
-                errorCode = errno;
-                if (errorCode == EAGAIN || errorCode == EWOULDBLOCK) {
-                    // Ran out of messages, move on and process them
-                    break;
-                }
-#endif
-                ERROR_LOG(Log::sceNet, "Error recvfrom on IPv4 P2P socket: returned %d, error code %d", n, errorCode);
-                // hleCall(ThreadManForUser, int, sceKernelDelayThread, 100000);
-                continue;
-            }
-            // A datagram can carry several signaling packets back to back. Each must start
-            // with SIGNALING_SIGNATURE and be exactly one SignalingPacket long; anything else
-            // is skipped until the next signature.
-            const size_t pkt_size = sizeof(SignalingPacket);
-            const u8* p = buf;
-            const u8* const end = buf + n;
-            int accepted = 0;
-            size_t discarded = 0;
-
-            SockAddrIN4 saddr{};
-            memcpy(saddr.addr.sa_data, src.sa_data, sizeof(src.sa_data));
-            auto header = "recv_loop::SIGN " + ip2str(saddr.in.sin_addr) + ":" + std::to_string(SCE_INTERNAL_PORT) + "{1}";
-            DEBUG_HEXLOG(Log::Signaling, header.c_str(), reinterpret_cast<const char*>(buf), n, 386);
-
-            while ((size_t)(end - p) >= pkt_size) {
-                u32_be sig;
-                memcpy(&sig, p, sizeof(sig));
-                if (sig != SIGNALING_SIGNATURE) {
-                    p++;
-                    discarded++;
-                    continue;
-                }
-
-                SignalingMessage msg;
-                msg.src_addr = saddr.in.sin_addr.s_addr;
-                msg.src_port = ntohs(saddr.in.sin_port);
-                msg.data.assign(p, p + pkt_size);
-                {
-                    std::lock_guard lock(sign_mtx_);
-                    sign_msgs.push_back(std::move(msg));
-                }
-                accepted++;
-                p += pkt_size;
-            }
-            // Whatever is left is too short to be a packet.
-            discarded += end - p;
-            if (discarded > 0)
-                WARN_LOG(Log::Signaling, "SIGSERV: discarded %d of %d bytes (%d packets kept)", (int)discarded, n, accepted);
-            sign_msg_cv.notify_all();
-            // Wake the Main thread immediately (replaces the fragile resume-from-delay hack).
-            if (sigWakeEvent >= 0)
-                hleCall(ThreadManForUser, int, sceKernelSetEventFlag, sigWakeEvent, 1);
-        }
-
-        // Also wake Main when a queued retransmit is due (it otherwise blocks until a packet
-        // arrives). Safe without a lock: HLE threads run cooperatively - neither this nor the
-        // Main thread is preempted between here and the next sceKernel* yield.
-        if (sigWakeEvent >= 0 && !qpackets.empty() && qpackets.begin()->first <= std::chrono::steady_clock::now())
-            hleCall(ThreadManForUser, int, sceKernelSetEventFlag, sigWakeEvent, 1);
-
-        // Poll fast while any peer is still handshaking so CONNECT/ACK/CONFIRM are picked up
-        // within ~1ms (LAN RTT is ~200us); relax to a lazy cadence once every peer is established.
-        bool handshaking = false;
-        for (auto& kv : sig_peers)
-            if (kv.second->conn_status == SCE_NP_SIGNALING_CONN_STATUS_PENDING) { handshaking = true; break; }
-
-        hleCall(ThreadManForUser, int, sceKernelDelayThread, handshaking ? 1000 : 100000);
-        return 0;
-    }
-    
-    int RPCNSigAgent::HandleP2PPacket() {
-	    // WARN_LOG(Log::Signaling, "UNTESTED %s()", __FUNCTION__);
-        auto msgs = get_sign_msgs();
-
-        for (const auto& msg : msgs)
-        {
-            if (msg.data.size() != sizeof(SignalingPacket)) {
-                VERBOSE_LOG(Log::Signaling, "SIGSERV: Malformed Packet");
-                continue;
-            }
-
-            auto op_addr = msg.src_addr;
-            auto op_port = msg.src_port;
-            const auto* sp = reinterpret_cast<const SignalingPacket*>(msg.data.data());
-
-            //if (!validate_signaling_packet(sp))
-                //continue;
-
-            if (auto conn_id = get_conn_id_from_npid(sp->npid); conn_id != std::nullopt)
-                INFO_LOG(Log::Signaling, "SIGSERV %s Packet Received from %s:%d(%s:%d)", SceNpSignalingCommand_string(sp->command), ip2str(op_addr).c_str(), op_port, sp->npid.ToString().c_str(), conn_id.value());
-            else
-                ERROR_LOG(Log::Signaling, "SIGSERV %s Packet Received from %s:%d(%s:UNK)", SceNpSignalingCommand_string(sp->command), ip2str(op_addr).c_str(), op_port, sp->npid.ToString().c_str());
-
-            auto& sent_packet = sig_packet;
-            auto si = get_signaling_ptr(sp);
-            if (si == nullptr)
-                ERROR_LOG(Log::Signaling, "SIGSERV SigPtr for member '%s' not found.", sp->npid.ToString().c_str());
-
-            if (sp->command == SceNpSignalingCommand::Connect || sp->command == SceNpSignalingCommand::Info) {
-                const u32 conn_id = get_always_conn_id(sp->npid);
-                si = sig_peers.at(conn_id);
-            }
-            if (sp->command == SceNpSignalingCommand::Finished) {
-                // User is unknown to us or the connection is inactive
-                // Ignore packet unless it's a finished packet in case the finished_ack wasn't received by opponent
-                handle_finished(sp, si, sent_packet, op_addr, op_port);
-                return 0;
-            }
-            const auto now = std::chrono::steady_clock::now();
-            if (si)
-                si->time_last_msg_recvd = now;
-
-            switch (sp->command) {
-            case SceNpSignalingCommand::Ping:        handle_ping(sp, sent_packet, op_addr, op_port); break;
-            case SceNpSignalingCommand::Pong:        handle_pong(sp, si); break;
-            case SceNpSignalingCommand::Connect:     handle_connect(sp, si, sent_packet, op_addr, op_port); break;
-            case SceNpSignalingCommand::ConnectAck:  handle_connect_ack(sp, si, sent_packet, op_addr, op_port); break;
-            case SceNpSignalingCommand::Confirm:     handle_confirm(sp, si, sent_packet, op_addr, op_port); break;
-            case SceNpSignalingCommand::Finished:    handle_finished(sp, si, sent_packet, op_addr, op_port); break;
-            case SceNpSignalingCommand::FinishedAck: handle_finished_ack(sp, si); break;
-            default: ERROR_LOG(Log::Signaling, "Invalid signaling command received");  break;
-            }
-        }
-        return 0;
-    }
-
-    template <typename T, typename U>
-    constexpr void write_to_ptr(U&& array, int pos, const T& value)
-    {
-        static_assert(sizeof(T) % sizeof(array[0]) == 0);
-        std::memcpy(static_cast<void*>(&array[pos]), &value, sizeof(value));
-    }
-
-    std::chrono::microseconds RPCNSigAgent::ProcessNATResponses() {
+    std::chrono::microseconds SIGAgent::ProcessNATResponses() {
 	    // WARN_LOG(Log::Signaling, "UNTESTED %s()", __FUNCTION__);
         if (cancelled) {
-            WARN_LOG(Log::Signaling, "RPCN Cancelling");
+            WARN_LOG(Log::Signaling, "Signaling cancelled");
             return std::chrono::duration_cast<std::chrono::microseconds>(5s);
         }
         const auto now = std::chrono::steady_clock::now();
@@ -1093,7 +1183,7 @@ namespace net {
         for (const auto& msg : rpcn_msgs)
         {
             if (cancelled) {
-                WARN_LOG(Log::Signaling, "RPCN Cancelling");
+                WARN_LOG(Log::Signaling, "Signaling cancelled");
                 return std::chrono::duration_cast<std::chrono::microseconds>(5s);
             }
             // Address in network order, port in host order.
@@ -1101,7 +1191,7 @@ namespace net {
             u16 new_port_sig = 0;
             if (npAuthServer && npAuthServer->SignalingPong(msg, &new_addr_sig, &new_port_sig))
             {
-                DEBUG_LOG(Log::Signaling, "RPCN Signal Pong Received");
+                DEBUG_LOG(Log::Signaling, "Server keep-alive answered");
                 const u32 old_addr_sig = netInfo.publicAddr.load();
                 const u16 old_port_sig = netInfo.publicPort.load();
                 netInfo.latency.store(std::chrono::duration_cast<std::chrono::microseconds>(now - last_ping_time_ipv4).count() / 2);
@@ -1117,7 +1207,7 @@ namespace net {
                             netInfo.natType.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE1);
                         else if (new_port_sig == SCE_SIGN_PORT) // Direct Port
                             netInfo.natType.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2);
-                        // RPCN has no way of detecting a type 2 vs type 3
+                        // The server has no way of telling a type 2 from a type 3
                         else
                             netInfo.natType.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE3);
 
@@ -1156,7 +1246,7 @@ namespace net {
             }
             else
             {
-                VERBOSE_HEXLOG(Log::Signaling, "Received faulty RPCN UDP message!", msg.data(), msg.size(), 256);
+                VERBOSE_HEXLOG(Log::Signaling, "Received a faulty UDP message from the server!", msg.data(), msg.size(), 256);
             }
         }
 
@@ -1174,9 +1264,9 @@ namespace net {
             if (!ping.empty() && STUN_addr) {
                 struct sockaddr_in* addr = reinterpret_cast<struct sockaddr_in*>(STUN_addr->ai_addr);
 
-                INFO_LOG(Log::Signaling, "PING -> RPCN");
+                INFO_LOG(Log::Signaling, "PING -> server");
                 if (!send_upnp_packet(ping, addr))
-                    ERROR_LOG(Log::Signaling, "Failed to send IPv4 PING to RPCN");
+                    ERROR_LOG(Log::Signaling, "Failed to send IPv4 PING to the server");
                 last_ping_time_ipv4 = std::chrono::steady_clock::now();
             }
             //return std::chrono::duration_cast<std::chrono::microseconds>(500ms);
@@ -1231,315 +1321,7 @@ namespace net {
         }*/
     }
 
-
-    void RPCNSigAgent::ProcessP2PMessages(SignalingMessage msg) {
-	    WARN_LOG(Log::Signaling, "UNTESTED %s()", __FUNCTION__);
-
-		if (msg.data.size() != sizeof(SignalingPacket)) {
-			ERROR_LOG(Log::Signaling, "SIGSERV: Malformed Packet");
-			return;
-		}
-        auto op_addr = msg.src_addr;
-        auto op_port = msg.src_port;
-		const auto* sp = reinterpret_cast<const SignalingPacket*>(msg.data.data());
-
-        // Would otherwise get a connection of its own that no room member matches.
-        if (sp->npid.handle.data[0] == 0) {
-            ERROR_LOG(Log::Signaling, "SIGSERV: dropping %s from %s:%d with no NP ID", SceNpSignalingCommand_string(sp->command), ip2str(op_addr).c_str(), op_port);
-            return;
-        }
-
-        if (auto conn_id = get_conn_id_from_npid(sp->npid); conn_id != std::nullopt)
-            INFO_LOG(Log::Signaling, "SIGSERV %s Packet Received from %s:%d(%s:%d)", SceNpSignalingCommand_string(sp->command), ip2str(op_addr).c_str(), op_port, sp->npid.ToString().c_str(), conn_id.value());
-        else
-            ERROR_LOG(Log::Signaling, "SIGSERV %s Packet Received from %s:%d(%s:UNK)", SceNpSignalingCommand_string(sp->command), ip2str(op_addr).c_str(), op_port, sp->npid.ToString().c_str());
-
-        auto& sent_packet = sig_packet;
-        auto si = get_signaling_ptr(sp);
-        if (si == nullptr)
-            ERROR_LOG(Log::Signaling, "SIGSERV SigPtr for member '%s' not found.", sp->npid.ToString().c_str());
-
-        if (sp->command == SceNpSignalingCommand::Connect || sp->command == SceNpSignalingCommand::Info) {
-            const u32 conn_id = get_always_conn_id(sp->npid);
-            si = sig_peers.at(conn_id);
-        }
-        if (si && si->rejected && sp->command != SceNpSignalingCommand::Finished && sp->command != SceNpSignalingCommand::FinishedAck) {
-            ERROR_LOG(Log::Signaling, "FINISHED -> %s (rejected, no address from the server)", sp->npid.ToString().c_str());
-            sent_packet.command = SceNpSignalingCommand::Finished;
-            send_signaling_packet(sent_packet, op_addr, op_port);
-            return;
-        }
-        if (sp->command == SceNpSignalingCommand::Finished) {
-            // User is unknown to us or the connection is inactive
-            // Ignore packet unless it's a finished packet in case the finished_ack wasn't received by opponent
-            handle_finished(sp, si, sent_packet, op_addr, op_port);
-            return;
-        }
-        const auto now = std::chrono::steady_clock::now();
-        if (si)
-            si->time_last_msg_recvd = now;
-
-        switch (sp->command) {
-        case SceNpSignalingCommand::Ping:        handle_ping(sp, sent_packet, op_addr, op_port); break;
-        case SceNpSignalingCommand::Pong:        handle_pong(sp, si); break;
-        case SceNpSignalingCommand::Connect:     handle_connect(sp, si, sent_packet, op_addr, op_port); break;
-        case SceNpSignalingCommand::ConnectAck:  handle_connect_ack(sp, si, sent_packet, op_addr, op_port); break;
-        case SceNpSignalingCommand::Confirm:     handle_confirm(sp, si, sent_packet, op_addr, op_port); break;
-        case SceNpSignalingCommand::Finished:    handle_finished(sp, si, sent_packet, op_addr, op_port); break;
-        case SceNpSignalingCommand::FinishedAck: handle_finished_ack(sp, si); break;
-        default: ERROR_LOG(Log::Signaling, "Invalid signaling command received");  break;
-        }
-    }
-
-
-    void RPCNSigAgent::handle_ping(const SignalingPacket* sp, SignalingPacket& sent_packet, u32 op_addr, u16 op_port) {
-        INFO_LOG(Log::Signaling, "PING <- %s", sp->npid.ToString().c_str());
-        /*reply = true;
-        schedule_repeat = false;
-        sent_packet.command = signal_pong;
-        sent_packet.timestamp_sender = sp->timestamp_sender;*/
-
-        sent_packet.command = SceNpSignalingCommand::Pong;
-        sent_packet.timestamp_sender = sp->timestamp_sender;
-        // Reply
-        INFO_LOG(Log::Signaling, "PONG -> %s", sp->npid.ToString().c_str());
-        send_signaling_packet(sent_packet, op_addr, op_port);
-        // Don't Schedule Repeat
-    }
-
-    void RPCNSigAgent::handle_pong(const SignalingPacket* sp, std::shared_ptr<SceSignalingPeer> si) {
-        INFO_LOG(Log::Signaling, "PONG <- %s", sp->npid.ToString().c_str());
-        /*update_rtt(sp->timestamp_sender);
-        reply = false;
-        schedule_repeat = false;
-        reschedule_packet(si, signal_ping, now + 10s);*/
-        const auto update_rtt = [&](u64 rtt_timestamp)
-        {
-            u64 timestamp_now = get_micro_timestamp(std::chrono::steady_clock::now());
-            u64 rtt = timestamp_now - rtt_timestamp;
-            si->last_rtts[(si->rtt_counters % 6)] = rtt;
-            si->rtt_counters++;
-
-            size_t num_rtts = std::min(static_cast<std::size_t>(6), si->rtt_counters);
-            u64 sum = 0;
-            for (size_t index = 0; index < num_rtts; index++)
-            {
-                sum += si->last_rtts[index];
-            }
-
-            si->rtt = (u32)(sum / num_rtts);
-        };
-
-        update_rtt(sp->timestamp_sender);
-        reschedule_packet(si, SceNpSignalingCommand::Ping, std::chrono::steady_clock::now() + REPEAT_PING_DELAY);
-        // Don't Reply
-        // Don't Schedule Repeat
-    }
-
-    void RPCNSigAgent::handle_connect(const SignalingPacket* sp, std::shared_ptr<SceSignalingPeer> si, SignalingPacket& sent_packet, u32 op_addr, u16 op_port) {
-        INFO_LOG(Log::Signaling, "CONNECT <- %s", sp->npid.ToString().c_str());
-        /*reply = true;
-        schedule_repeat = true;
-        sent_packet.command = signal_connect_ack;
-        sent_packet.timestamp_sender = sp->timestamp_sender;
-        sent_packet.timestamp_receiver = get_micro_timestamp(now);
-        update_si_addr(si, op_addr, op_port);*/
-        sent_packet.command = SceNpSignalingCommand::ConnectAck;
-        sent_packet.timestamp_sender = sp->timestamp_sender;
-        sent_packet.timestamp_receiver = get_micro_timestamp(std::chrono::steady_clock::now());
-        update_si_addr(si, op_addr, op_port);
-        // Reply
-        INFO_LOG(Log::Signaling, "CONNECT_ACK -> %s", sp->npid.ToString().c_str());
-        send_signaling_packet(sent_packet, op_addr, op_port);
-        // Schedule Repeat
-        queue_signaling_packet(sent_packet, si, std::chrono::steady_clock::now() + REPEAT_CONNECT_DELAY);
-        // if (signalingThreadId > 0)
-            // __KernelResumeThreadFromWait(signalingThreadId, 0);
-    }
-
-    void RPCNSigAgent::handle_connect_ack(const SignalingPacket* sp, std::shared_ptr<SceSignalingPeer> si, SignalingPacket& sent_packet, u32 op_addr, u16 op_port) {
-        INFO_LOG(Log::Signaling, "CONNECT_ACK <- %s", sp->npid.ToString().c_str());
-        /*update_rtt(sp->timestamp_sender);
-        reply = true;
-        schedule_repeat = false;
-        setup_ping();
-        sent_packet.command = signal_confirm;
-        sent_packet.timestamp_receiver = sp->timestamp_receiver;
-        retire_packet(si, signal_connect);
-        update_si_addr(si, op_addr, op_port);
-        update_si_mapped_addr(si, sp->sent_addr, sp->sent_port);
-        update_si_status(si, SCE_NP_SIGNALING_CONN_STATUS_ACTIVE, CELL_OK);*/
-        const auto setup_ping = [&]()
-        {
-            for (auto it = qpackets.begin(); it != qpackets.end(); it++)
-            {
-                if (it->second.packet.command == SceNpSignalingCommand::Ping && it->second.sig_info == si)
-                {
-                    return;
-                }
-            }
-
-            sent_packet.command = SceNpSignalingCommand::Ping;
-            sent_packet.timestamp_sender = get_micro_timestamp(std::chrono::steady_clock::now());
-            INFO_LOG(Log::Signaling, "PING -> %s", sp->npid.ToString().c_str());
-            send_signaling_packet(sent_packet, si->addr, si->port);
-            queue_signaling_packet(sent_packet, si, std::chrono::steady_clock::now() + REPEAT_PING_DELAY);
-            // if (signalingThreadId > 0)
-                // __KernelResumeThreadFromWait(signalingThreadId, 0);
-        };
-        setup_ping();
-        sent_packet.command = SceNpSignalingCommand::Confirm;
-        sent_packet.timestamp_receiver = sp->timestamp_receiver;
-        retire_packet(si, SceNpSignalingCommand::Connect);
-        update_si_addr(si, op_addr, op_port);
-        update_si_mapped_addr(si, sp->sent_addr, sp->sent_port);
-        update_si_status(si, SCE_NP_SIGNALING_CONN_STATUS_ACTIVE, SCE_NP_MATCHING2_OKAY);
-        // Reply
-        INFO_LOG(Log::Signaling, "CONFIRM -> %s", sp->npid.ToString().c_str());
-        send_signaling_packet(sent_packet, op_addr, op_port);
-        // Don't Schedule Repeat
-    }
-
-    void RPCNSigAgent::handle_confirm(const SignalingPacket* sp, std::shared_ptr<SceSignalingPeer> si, SignalingPacket& sent_packet, u32 op_addr, u16 op_port) {
-        INFO_LOG(Log::Signaling, "CONFIRM <- %s", sp->npid.ToString().c_str());
-        /*update_rtt(sp->timestamp_receiver);
-        reply = false;
-        schedule_repeat = false;
-        setup_ping();
-        retire_packet(si, signal_connect_ack);
-        update_si_addr(si, op_addr, op_port);
-        update_si_mapped_addr(si, sp->sent_addr, sp->sent_port);
-        update_ext_si_status(si, true);*/
-        const auto setup_ping = [&]()
-        {
-            for (auto it = qpackets.begin(); it != qpackets.end(); it++)
-            {
-                if (it->second.packet.command == SceNpSignalingCommand::Ping && it->second.sig_info == si)
-                {
-                    return;
-                }
-            }
-
-            sent_packet.command = SceNpSignalingCommand::Ping;
-            sent_packet.timestamp_sender = get_micro_timestamp(std::chrono::steady_clock::now());
-            INFO_LOG(Log::Signaling, "PING -> %s", sp->npid.ToString().c_str());
-            send_signaling_packet(sent_packet, si->addr, si->port);
-            queue_signaling_packet(sent_packet, si, std::chrono::steady_clock::now() + REPEAT_PING_DELAY);
-            // if (signalingThreadId > 0)
-                // __KernelResumeThreadFromWait(signalingThreadId, 0);
-        };
-        setup_ping();
-        retire_packet(si, SceNpSignalingCommand::ConnectAck);
-        update_si_addr(si, op_addr, op_port);
-        update_si_mapped_addr(si, sp->sent_addr, sp->sent_port);
-        update_ext_si_status(si, true);
-        // Don't Reply
-        // Don't Schedule Repeat
-    }
-
-    void RPCNSigAgent::handle_finished(const SignalingPacket* sp, std::shared_ptr<SceSignalingPeer> si, SignalingPacket& sent_packet, u32 op_addr, u16 op_port) {
-        INFO_LOG(Log::Signaling, "FINISHED <- %s", sp->npid.ToString().c_str());
-        /*reply = true;
-        schedule_repeat = false;
-        sent_packet.command = signal_finished_ack;
-        update_ext_si_status(si, false);
-        update_si_status(si, SCE_NP_SIGNALING_CONN_STATUS_INACTIVE, SCE_NP_SIGNALING_ERROR_TERMINATED_BY_PEER);*/
-        sent_packet.command = SceNpSignalingCommand::FinishedAck;
-        update_ext_si_status(si, false);
-        update_si_status(si, SCE_NP_SIGNALING_CONN_STATUS_INACTIVE, SCE_NP_SIGNALING_ERROR_TERMINATED_BY_PEER);
-        // RPCS3 handles this in sceNpSignalingDeactivateConnection
-        stop_sig(si->conn_id, false);
-        // Reply
-        INFO_LOG(Log::Signaling, "FINISHED_ACK -> %s", sp->npid.ToString().c_str());
-        send_signaling_packet(sent_packet, op_addr, op_port);
-        // Don't Schedule Repeat
-    }
-
-    void RPCNSigAgent::handle_finished_ack(const SignalingPacket* sp, std::shared_ptr<SceSignalingPeer> si) {
-        INFO_LOG(Log::Signaling, "FINISHED_ACK <- %s", sp->npid.ToString().c_str());
-        /*reply = false;
-        schedule_repeat = false;
-        update_si_status(si, SCE_NP_SIGNALING_CONN_STATUS_INACTIVE, SCE_NP_SIGNALING_ERROR_TERMINATED_BY_MYSELF);
-        retire_packet(si, signal_finished);*/
-        update_si_status(si, SCE_NP_SIGNALING_CONN_STATUS_INACTIVE, SCE_NP_SIGNALING_ERROR_TERMINATED_BY_MYSELF);
-        retire_packet(si, SceNpSignalingCommand::Finished);
-        // Don't Reply
-        // Don't Schedule Repeat
-    }
-
-    u64 RPCNSigAgent::get_micro_timestamp(const std::chrono::steady_clock::time_point& time_point)
-    {
-        return std::chrono::duration_cast<std::chrono::microseconds>(time_point.time_since_epoch()).count();
-    }
-
-    // This function assumes addr is in network order
-    // and port is in host order
-    void RPCNSigAgent::connect(u32 conn_id, u32 addr, u16 port) {
-        NOTICE_LOG(Log::Signaling, "Signaling Connecting to %s:%d", ip2str(addr).c_str(), port);
-        std::scoped_lock lk(mtx_);
-        // Send Connect?
-        auto& sent_packet = sig_packet;
-        sent_packet.command = SceNpSignalingCommand::Connect;
-        sent_packet.timestamp_sender = get_micro_timestamp(std::chrono::steady_clock::now());
-
-        std::shared_ptr<SceSignalingPeer> si = sig_peers.at(conn_id);
-        const auto now = std::chrono::steady_clock::now();
-        si->time_last_msg_recvd = now;
-
-        // Only update if those haven't been set before(possible we received a signal_info before)
-        if (si->addr == 0 || si->port == 0)
-        {
-            si->addr = addr;
-            si->port = port;
-        }
-
-        // P2P socket already bound to VPort 0 - no explicit subscription needed
-        INFO_LOG(Log::Signaling, "CONNECT -> %s", si->npid.ToString().c_str());
-        send_signaling_packet(sent_packet, si->addr, si->port);
-        queue_signaling_packet(sent_packet, si, now + REPEAT_CONNECT_DELAY);
-        // if (signalingThreadId > 0)
-            // __KernelResumeThreadFromWait(signalingThreadId, 0);
-    }
-
-    // What the game is told when the server sent no address for a peer. The same code as the
-    // silence timeout, which is how this ended before, a minute later.
-    static constexpr s32 NO_ADDRESS_ERROR = SCE_NP_SIGNALING_ERROR_TIMEOUT;
-
-    // The handshake can't start without an address. Reports the connection dead now, and from
-    // then on answers anything that peer sends with FINISHED so its side gives up as well.
-    void RPCNSigAgent::reject_sig(u32 conn_id) {
-        std::lock_guard lock(mtx_);
-        auto it = sig_peers.find(conn_id);
-        if (it == sig_peers.end())
-            return;
-        std::shared_ptr<SceSignalingPeer> si = it->second;
-        ERROR_LOG(Log::Signaling, "No address for %s (member %d): rejecting the connection", si->npid.ToString().c_str(), si->member_id);
-        si->rejected = true;
-        update_si_status(si, SCE_NP_SIGNALING_CONN_STATUS_INACTIVE, NO_ADDRESS_ERROR);
-    }
-
-    bool RPCNSigAgent::create_connection() {
-        ERROR_LOG(Log::Signaling, "UNINPLEMENTED");
-        return false;
-    }
-    bool RPCNSigAgent::destroy_connection() {
-        ERROR_LOG(Log::Signaling, "UNINPLEMENTED");
-        return false;
-    }
-    void RPCNSigAgent::stop(const char* reason) {
-        ERROR_LOG(Log::Signaling, "UNINPLEMENTED");
-    }
-
-    void RPCNSigAgent::queue_signaling_packet(SignalingPacket& sp, std::shared_ptr<SceSignalingPeer> si, std::chrono::steady_clock::time_point wakeup_time) {
-        INFO_LOG(Log::Signaling, "queue_signaling_packet(command: %d, dest: %s:%d (%s), wake: %d)", sp.command, ip2str(si->addr).c_str(), si->port, si->npid.ToString().c_str(), wakeup_time.time_since_epoch());
-        queued_packet qp;
-        qp.sig_info = std::move(si);
-        qp.packet = sp;
-        qpackets.emplace(wakeup_time, std::move(qp));
-    }
-
-
-    bool RPCNSigAgent::send_upnp_packet(const std::vector<u8>& data, sockaddr_in* dest) {
+    bool SIGAgent::send_upnp_packet(const std::vector<u8>& data, sockaddr_in* dest) {
         INFO_LOG(Log::Signaling, "send_upnp_packet(size: %d, ip: %s, port: %d)", data.size(), ip2str(dest->sin_addr).c_str(), ntohs(dest->sin_port));
         
         if (!sendto(data, *dest)) {
@@ -1549,123 +1331,13 @@ namespace net {
         return true;
     }
 
-    // Assumes addr is in Network order
-    // Assumes port is in Host order
-    void RPCNSigAgent::send_signaling_packet(SignalingPacket& sp, u32 addr, u16 port) {
-        INFO_LOG(Log::Signaling, "send_signaling_packet(command: %d, ip: %s, port: %d)", sp.command, ip2str(addr).c_str(), port);
-        std::vector<u8> packet(sizeof(SignalingPacket) + VPORT_HEADER_SIZE);
-        VPORT_HEADER header{};
-        header.dest = 0;
-        header.flags = SUBSET_SIGNALING;
-        std::memcpy(packet.data(), &header, VPORT_HEADER_SIZE);
-        // reinterpret_cast<u16_le&>(packet[0]) = 0; // VPort 0 (LE)
-        // packet[2] = SUBSET_SIGNALING;
-        //sockaddr_in local_ip;
-        //getLocalIp(&local_ip);
-        sp.sent_addr = addr;
-        sp.sent_port = port;
-        std::memcpy(packet.data() + VPORT_HEADER_SIZE, &sp, sizeof(SignalingPacket));
-
-        sockaddr_in dest;
-        memset(&dest, 0, sizeof(sockaddr_in));
-        dest.sin_family = AF_INET;
-        dest.sin_addr.s_addr = addr;
-        dest.sin_port = htons(port);
-
-        if (!sendto(packet, dest)) {
-            ERROR_LOG(Log::Signaling, "Failed to send signaling packet on IPv4 socket %s:%d", ip2str(addr).c_str(), port);
-        }
-    }
-
-    void RPCNSigAgent::send_information_packets(u32 addr, u16 port, const SceNpId& npid)
-    {
-        std::lock_guard lock(mtx_);
-
-        const u32 conn_id = get_always_conn_id(npid);
-        std::shared_ptr<SceSignalingPeer> si = sig_peers.at(conn_id);
-        si->addr = addr;
-        si->port = port;
-        si->info_counter = 10;
-
-        auto& sent_packet = sig_packet;
-        sent_packet.command = SceNpSignalingCommand::Info;
-
-        INFO_LOG(Log::Signaling, "INFO -> %s", si->npid.ToString().c_str());
-        send_signaling_packet(sent_packet, si->addr, si->port);
-        queue_signaling_packet(sent_packet, si, std::chrono::steady_clock::now() + REPEAT_INFO_DELAY);
-        // if (signalingThreadId > 0)
-            // __KernelResumeThreadFromWait(signalingThreadId, 0);
-    }
-
-    void RPCNSigAgent::reschedule_packet(std::shared_ptr<SceSignalingPeer>& si, SceNpSignalingCommand cmd, std::chrono::steady_clock::time_point new_timepoint) {
-        for (auto it = qpackets.begin(); it != qpackets.end(); it++)
-        {
-            if (it->second.packet.command == cmd && it->second.sig_info == si)
-            {
-                auto new_queue = qpackets.extract(it);
-                new_queue.key() = new_timepoint;
-                qpackets.insert(std::move(new_queue));
-                return;
-            }
-        }
-    }
-    
-    void RPCNSigAgent::retire_packet(std::shared_ptr<SceSignalingPeer>& si, SceNpSignalingCommand cmd) {
-        for (auto it = qpackets.begin(); it != qpackets.end(); it++)
-        {
-            if (it->second.packet.command == cmd && it->second.sig_info == si)
-            {
-                qpackets.erase(it);
-                return;
-            }
-        }
-    }
-
-    void RPCNSigAgent::retire_all_packets(std::shared_ptr<SceSignalingPeer>& si)
-    {
-        for (auto it = qpackets.begin(); it != qpackets.end();)
-        {
-            if (it->second.sig_info == si)
-                it = qpackets.erase(it);
-            else
-                it++;
-        }
-    }
-
-    // // This function assumes addr and port are in network order
-    // bool RPCNSigAgent::send_packet_ipv4(const std::vector<u8>& data, sockaddr_in dest) {
-
-    //     INFO_LOG(Log::Signaling, "Sending packet(%d bytes) to %s:%d", data.size(), ip2str(dest.sin_addr).c_str(), ntohs(dest.sin_port));
-
-    //     std::string datahex;
-    //     VERBOSE_HEXLOG(Log::Signaling, "RPCNSigAgent::send_SignalingPacket", reinterpret_cast<const char*>(data.data()), data.size(), 386);
-    //     if (!UPNP_SUBSET_SOCK) {
-    //         ERROR_LOG(Log::sceNet, "Socket not found");
-    //         return false;
-    //     }
-    //     int ret = UPNP_SUBSET_SOCK->sendto(reinterpret_cast<const char*>(data.data()), data.size(), 0, reinterpret_cast<const sockaddr*>(&dest), sizeof(dest));
-    //     if (ret < 0)
-    //     {
-    //         int errorCode = 0;
-    // #if PPSSPP_PLATFORM(WINDOWS)
-    //         errorCode = WSAGetLastError();
-    // #else
-    //         errorCode = errno;
-    // #endif
-    //         ERROR_LOG(Log::sceNet, "SendTo Failed: %d", errorCode);
-    //         return false;
-    //     }
-    //     DEBUG_LOG(Log::sceNet, "Sent %i bytes", ret);
-    //     return true;
-    // }
-
-    // Send data on the raw DCCP socket, not the CONN_DGRAM sockets
-    bool RPCNSigAgent::sendto(const std::vector<u8>& data, sockaddr_in dest) {
+    // Send data on the raw P2P socket, not the CONN_DGRAM sockets
+    bool SIGAgent::sendto(const std::vector<u8>& data, sockaddr_in dest) {
 
         INFO_LOG(Log::Signaling, "Sending packet(%d bytes) to %s:%d", data.size(), ip2str(dest.sin_addr).c_str(), ntohs(dest.sin_port));
 
         std::string datahex;
-        DEBUG_HEXLOG(Log::Signaling, "RPCNSigAgent::sendto", reinterpret_cast<const char*>(data.data()), data.size(), 386);
+        DEBUG_HEXLOG(Log::Signaling, "SIGAgent::sendto", reinterpret_cast<const char*>(data.data()), data.size(), 386);
         SOCKET p2p_sock = g_socketManager.GetP2PSocket();
         if (p2p_sock == INVALID_SOCKET) {
             ERROR_LOG(Log::sceNet, "Socket not found");
@@ -1699,406 +1371,707 @@ namespace net {
         return true;
     }
 
-    u32 RPCNSigAgent::init_sig(const SceNpId& npid)
-    {
-        std::lock_guard lock(mtx_);
+    // ---- Called by the matching side, on whatever thread it is on ----
 
-        const u32 conn_id = get_always_conn_id(npid);
-
-        if (sig_peers[conn_id]->conn_status == SCE_NP_SIGNALING_CONN_STATUS_INACTIVE)
-        {
-        INFO_LOG(Log::Signaling, "SIGSERV: Creating new sig1 connection and requesting infos from RPCN");
-            sig_peers[conn_id]->conn_status = SCE_NP_SIGNALING_CONN_STATUS_PENDING;
-
-        // Request peer infos from RPCN
-        if (npServer->RequestSignalingInfo(npid.ToString(), conn_id) < 0)
-            ERROR_LOG(Log::Signaling, "SIGSERV: RPCN Request Failed");
-        }
-
-        return conn_id;
+    void SIGAgent::set_self_sig_info(SceNpId& npid) {
+        std::lock_guard<std::recursive_mutex> lock(mtx_);
+        self_npid_ = npid;
     }
 
-    // Creates P2P Signaling connection
-    u32 RPCNSigAgent::init_sig(const SceNpId& npid, SceNpMatching2RoomId room_id, SceNpMatching2RoomMemberId member_id)
-    {
-        std::lock_guard lock(mtx_);
-        u32 conn_id = get_always_conn_id(npid);
+    // Makes sure there is a connection record for a room member. Nothing is sent until
+    // connect().
+    u32 SIGAgent::init_sig(const SceNpId& npid, SceNpMatching2RoomId room_id, SceNpMatching2RoomMemberId member_id) {
+        std::lock_guard<std::recursive_mutex> lock(mtx_);
+        const std::string key = npid.ToString();
+        u32 conn_id;
+        if (auto it = npid_to_conn_id.find(key); it != npid_to_conn_id.end()) {
+            conn_id = it->second;
+        } else {
+            conn_id = cur_conn_id++;
+            npid_to_conn_id.emplace(key, conn_id);
+            auto si = std::make_shared<SceSignalingPeer>();
+            si->conn_id = conn_id;
+            si->npid = npid;
+            sig_peers.emplace(conn_id, std::move(si));
+        }
         auto& si = sig_peers.at(conn_id);
         si->room_id = room_id;
         si->member_id = member_id;
         si->rejected = false;
-
-        // If connection exists from prior state notify
-        if (si->conn_status != SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) {
+        if (si->state == SIG_STATE_DEAD) {
+            si->state = SIG_STATE_NEW;
             si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_PENDING;
-            si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE3;
         }
-
-        // Do NOT fire Established here: at this point the connection is only PENDING.
-        // Firing 0x5102 before mutual establishment makes the game believe the peer is
-        // reachable, poll GetConnectionStatus (still pending), and then receive a second
-        // Established once the CONFIRM actually lands. Established must only be signalled
-        // on the mutual-activated transition, which update_si_status / update_ext_si_status
-        // handle when the P2P handshake completes.
-
         return conn_id;
     }
 
-    u32 RPCNSigAgent::get_always_conn_id(const SceNpId& npid)
-    {
-        std::string npid_str = npid.ToString();
-
-        if (npid_to_conn_id.find(npid_str) != npid_to_conn_id.end())
-            return npid_to_conn_id.at(npid_str);
-
-        u32 conn_id = 0;
-        if (npid.Equals(*NpGetNpId())) {
-            WARN_LOG(Log::Signaling, "Creating ConnID for Self for '%s'", npid_str.c_str());
-        }
-        else {
-            WARN_LOG(Log::Signaling, "ConnID for member '%s' not found. Creating.", npid_str.c_str());
-            conn_id = cur_conn_id++;
-        }
-
-        npid_to_conn_id.emplace(std::move(npid_str), conn_id);
-        sig_peers.emplace(conn_id, std::make_shared<SceSignalingPeer>());
-        auto& si = sig_peers.at(conn_id);
-        si->conn_id = conn_id;
-        si->npid = npid;
-
-        return conn_id;
-    }
-
-    std::optional<u32> RPCNSigAgent::get_conn_id_from_npid(const SceNpId& npid)
-    {
-        std::lock_guard lock(mtx_);
-
-        std::string npid_str = npid.ToString();
-
-        if (npid_to_conn_id.find(npid_str) != npid_to_conn_id.end())
-            return npid_to_conn_id.at(npid_str);
-
+    std::optional<u32> SIGAgent::get_conn_id_from_npid(const SceNpId& npid) {
+        std::lock_guard<std::recursive_mutex> lock(mtx_);
+        if (auto it = npid_to_conn_id.find(npid.ToString()); it != npid_to_conn_id.end())
+            return it->second;
         return std::nullopt;
     }
 
-    std::optional<SceSignalingPeer> RPCNSigAgent::get_sig_infos(u32 conn_id)
-    {
-        std::lock_guard lock(mtx_);
-        if (sig_peers.find(conn_id) != sig_peers.end())
-            return *sig_peers.at(conn_id);
-
+    std::optional<SceSignalingPeer> SIGAgent::get_sig_infos(u32 conn_id) {
+        std::lock_guard<std::recursive_mutex> lock(mtx_);
+        if (auto it = sig_peers.find(conn_id); it != sig_peers.end())
+            return *it->second;
         return std::nullopt;
     }
 
-    void RPCNSigAgent::set_self_sig_info(SceNpId& npid)
-    {
-        std::lock_guard lock(mtx_);
-        sig_packet.npid = npid;
+    std::shared_ptr<SceSignalingPeer> SIGAgent::GetPeer(u32 conn_id) {
+        std::lock_guard<std::recursive_mutex> lock(mtx_);
+        auto it = sig_peers.find(conn_id);
+        return it == sig_peers.end() ? nullptr : it->second;
     }
 
-    std::shared_ptr<SceSignalingPeer> RPCNSigAgent::get_signaling_ptr(const SignalingPacket* sp)
-    {
-        std::string npid = sp->npid.ToString();
-
-        if (npid_to_conn_id.find(npid) == npid_to_conn_id.end())
-            return nullptr;
-
-        u32 conn_id = npid_to_conn_id.at(npid);
-
-        if (sig_peers.find(conn_id) == sig_peers.end())
-        {
-            ERROR_LOG(Log::Signaling, "SIGSERV: ID Discrepancy");
-            return nullptr;
+    bool SIGAgent::isSignalingPeer(u32 addr) {
+        std::lock_guard<std::recursive_mutex> lock(mtx_);
+        for (auto const& [id, peer] : sig_peers) {
+            if (peer && peer->addr == addr && peer->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE)
+                return true;
         }
-
-        return sig_peers.at(conn_id);
+        return false;
     }
 
-    void RPCNSigAgent::update_si_addr(std::shared_ptr<SceSignalingPeer>& si, u32 new_addr, u16 new_port)
-    {
-        if (!si)
-            return;
+    void SIGAgent::Post(Command &&command) {
+        std::lock_guard<std::mutex> lock(inbox_mtx_);
+        inbox_.push_back(std::move(command));
+    }
 
-        const bool port_moved = si->addr == new_addr && si->port != 0 && si->port != new_port;
-        if (si->addr != new_addr || si->port != new_port)
+    // Starts the handshake with a member. The address is the one the server knows the member
+    // by: the firmware never has that, and it is only kept for a net info request.
+    void SIGAgent::connect(u32 conn_id, u32 addr, u16 port) {
         {
-            in_addr addr_old, addr_new;
-            addr_old.s_addr = si->addr;
-            addr_new.s_addr = new_addr;
-
-            NOTICE_LOG(Log::Signaling, "Updated Address from %s:%d to %s:%d", ip2str(addr_old).c_str(), si->port, ip2str(addr_new).c_str(), new_port);
-
-            si->addr = new_addr;
-            si->port = new_port;
-            // Same peer, same alias: only where its datagrams go changes.
-            if (si->alias) {
-                if (si->alias == addr_old.s_addr) {
-                    // No member id, so the address itself was the alias.
-                    UnregisterSessionPeer(si->alias);
-                    si->alias = new_addr;
-                }
-                RegisterSessionPeer(si->alias, new_addr, htons(new_port));
+            std::lock_guard<std::recursive_mutex> lock(mtx_);
+            auto it = sig_peers.find(conn_id);
+            if (it == sig_peers.end())
+                return;
+            if (it->second->addr == 0 || it->second->port == 0) {
+                it->second->addr = addr;
+                it->second->port = port;
             }
-
-            if (port_moved)
-                si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE3;
-        } else if (si->nat_type > SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2)
-        {
-            // Heard from them on the address RPCN reported: the mapping is stable.
-            si->nat_type = SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2;
         }
+        Command command;
+        command.type = Command::Start;
+        command.conn_id = conn_id;
+        Post(std::move(command));
     }
 
-    void RPCNSigAgent::update_si_mapped_addr(std::shared_ptr<SceSignalingPeer>& si, u32 new_addr, u16 new_port)
-    {
-        if (!si)
+    // The server has no address for this member, so it can't be told where we are either.
+    void SIGAgent::reject_sig(u32 conn_id) {
+        std::lock_guard<std::recursive_mutex> lock(mtx_);
+        if (auto it = sig_peers.find(conn_id); it != sig_peers.end())
+            Die(it->second, SCE_NP_MATCHING2_SIGNALING_ERROR_TIMEOUT);
+    }
+
+    // Only the way down is anyone else's to ask for. It happens here and now, so that a
+    // connection ended for one room is over before the same player is met in the next.
+    void SIGAgent::update_si_status(std::shared_ptr<SceSignalingPeer>& si, s32 new_status, s32 error_code) {
+        if (!si || new_status != SCE_NP_SIGNALING_CONN_STATUS_INACTIVE)
             return;
-
-        // If the address given to us by op is a translation IP, just replace it with our public ip(v4)
-        /*if (np::is_ipv6_supported() && np::ip_address_translator::is_ipv6(new_addr))
-        {
-            auto& nph = g_fxo->get<named_thread<np::np_handler>>();
-            new_addr = nph.get_public_ip_addr();
-        }*/
-
-        if (si->mapped_addr != new_addr || si->mapped_port != new_port)
-        {
-            in_addr addr_old, addr_new;
-            addr_old.s_addr = si->mapped_addr;
-            addr_new.s_addr = new_addr;
-
-            NOTICE_LOG(Log::Signaling, "Updated Mapped Address from %s:%d to %s:%d", ip2str(addr_old).c_str(), si->mapped_port, ip2str(addr_new).c_str(), new_port);
-
-            si->mapped_addr = new_addr;
-            si->mapped_port = new_port;
-
-            const u32 pub_addr = netInfo.publicAddr.load();
-            const u16 pub_port = netInfo.publicPort.load();
-            if (pub_addr != 0 && new_addr == pub_addr && new_port != pub_port)
-                netInfo.natType.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE3);
-        }
+        std::lock_guard<std::recursive_mutex> lock(mtx_);
+        Die(si, error_code);
     }
 
-    void RPCNSigAgent::update_si_status(std::shared_ptr<SceSignalingPeer>& si, s32 new_status, s32 error_code)
-    {
-        if (!si)
-            return;
-
-        if (si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_PENDING && new_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE)
-        {
-            si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_ACTIVE;
-            si->established_room_id = si->room_id;
-            si->established_member_id = si->member_id;
-
-            // Register the peer DOWN into sceNetInet's session table so its socket
-            // layer routes traffic to this address as P2P - without sceNetInet ever
-            // knowing the signaling layer exists. Outside a room there is no member id, and the
-            // real address stands in for the alias.
-            si->alias = SessionPeerAlias(si->member_id);
-            if (!si->alias)
-                si->alias = si->addr;
-            RegisterSessionPeer(si->alias, si->addr, htons(si->port));
-
-            notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_Established, error_code);
-
-            if (si->op_activated)
-                si->sig_status = SCE_NP_SIGNALING_EVENT_EXT_MUTUAL_ACTIVATED;
-
-            // auto last_sig_status = si->sig_status;
-            // if (si->op_activated)
-            //     si->sig_status = SCE_NP_SIGNALING_EVENT_EXT_MUTUAL_ACTIVATED;
-            // else if (si->sig_status < SCE_NP_SIGNALING_EVENT_ESTABLISHED)
-            //     si->sig_status = SCE_NP_SIGNALING_EVENT_ESTABLISHED;
-
-            // if (last_sig_status != SCE_NP_SIGNALING_EVENT_EXT_MUTUAL_ACTIVATED && si->sig_status == SCE_NP_SIGNALING_EVENT_EXT_MUTUAL_ACTIVATED) {
-            //     notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_Established, error_code);
-            // }
-        }
-        else if ((si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_PENDING || si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) && new_status == SCE_NP_SIGNALING_CONN_STATUS_INACTIVE)
-        {
-            si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_INACTIVE;
-            si->established_room_id = 0;
-            si->established_member_id = 0;
-            // Peer no longer active: drop it from sceNetInet's session table.
-            UnregisterSessionPeer(si->alias);
-            si->alias = 0;
-            // si->sig_status = SCE_NP_SIGNALING_EVENT_DEAD;
-            // Quietly, with no PeerDeactivated: a flag left set here stops the next connection
-            // to this peer from reporting MutualActivated.
-            si->op_activated = false;
-
-            notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_Dead, error_code);
-            retire_all_packets(si);
-        }
-    }
-
-    void RPCNSigAgent::update_ext_si_status(std::shared_ptr<SceSignalingPeer>& si, bool op_activated)
-    {
-        if (!si)
-            return;
-
-
-        if (op_activated && !si->op_activated)
-        {
-            si->op_activated = true;
-
-            // auto last_sig_status = si->sig_status;
-            if (si->conn_status != SCE_NP_SIGNALING_CONN_STATUS_ACTIVE)
-                notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_PeerActivated, SCE_NP_MATCHING2_OKAY);
-            else
-                notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_MutualActivated, SCE_NP_MATCHING2_OKAY);
-            //     si->sig_status = SCE_NP_SIGNALING_EVENT_EXT_MUTUAL_ACTIVATED;
-
-            // if (last_sig_status != SCE_NP_SIGNALING_EVENT_EXT_MUTUAL_ACTIVATED && si->sig_status == SCE_NP_SIGNALING_EVENT_EXT_MUTUAL_ACTIVATED) {
-            //     notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_Established, SCE_NP_MATCHING2_OKAY);
-            // }
-        }
-        else if (!op_activated && si->op_activated)
-        {
-            si->op_activated = false;
-            // si->sig_status = SCE_NP_SIGNALING_EVENT_EXT_PEER_DEACTIVATED;
-
-            notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_PeerDeactivated, SCE_NP_MATCHING2_OKAY);
-            // retire_all_packets(si);
-        }
-    }
-
-    void RPCNSigAgent::DisconnectUsers(SceNpMatching2RoomId room_id)
-    {
-        std::lock_guard lock(mtx_);
-
-        for (auto& [conn_id, si] : sig_peers)
-        {
+    void SIGAgent::DisconnectUsers(SceNpMatching2RoomId room_id) {
+        std::lock_guard<std::recursive_mutex> lock(mtx_);
+        for (auto& [conn_id, si] : sig_peers) {
             if (si->room_id == room_id)
-            {
-                stop_sig_nl(conn_id, false);
+                Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_MYSELF);
+        }
+    }
+
+    // RPCN's nudge to send something a peer's way so its NAT lets us in. Both sides ping every
+    // address they were offered, which does the same job.
+    void SIGAgent::send_information_packets(u32 addr, u16 port, const SceNpId& npid) {
+    }
+
+    void SIGAgent::ReceiveRelay(const NpRoomMessageInfo &info) {
+        Command command;
+        command.type = Command::Relay;
+        command.relay = info;
+        Post(std::move(command));
+    }
+
+    // ---- Everything below runs on the signaling threads ----
+
+    u32 SIGAgent::NextTxid() {
+        next_txid_ = next_txid_ == 0xFFFF ? 1 : next_txid_ + 1;
+        return 0x42000000 | next_txid_;
+    }
+
+    void SIGAgent::SendRelayTo(SceNpMatching2RoomId room_id, SceNpMatching2RoomMemberId member_id, const std::vector<u8> &msg) {
+        NpRoomMessageSend send;
+        send.kind = NpRoomMessageKind::Signaling;
+        send.roomId = room_id;
+        send.castType = SCE_NP_MATCHING2_CASTTYPE_UNICAST;
+        send.dst.push_back(member_id);
+        send.msg = msg;
+        const int ret = __NpMatching2SendRoomMessage(0, __NpMatching2SignalingRequestId(), send);
+        if (ret < 0)
+            ERROR_LOG(Log::Signaling, "Could not relay a signaling message to member %d of room %llu: %08x", member_id, (unsigned long long)room_id, ret);
+    }
+
+    // Offer, choice, close, activate and deactivate share a head. The rest is filled in by the
+    // caller.
+    void SIGAgent::SendRelay(std::shared_ptr<SceSignalingPeer>& si, NpSigRelay &msg) {
+        msg.txid = NextTxid();
+        msg.srcId = si->wire_id;
+        msg.dstId = si->peer_wire_id;
+        memcpy(msg.key, local_key_, 16);
+        si->pending_txid = msg.txid;
+        DEBUG_LOG(Log::Signaling, "Relay %d -> %s (txid %08x, ids %04x/%04x)", msg.cmd, si->npid.ToString().c_str(), msg.txid, msg.srcId, msg.dstId);
+        SendRelayTo(si->room_id, si->member_id, BuildRelay(msg));
+    }
+
+    void SIGAgent::SendPacket(const std::vector<u8> &payload, u32 addr, u16 port) {
+        if (addr == 0 || port == 0)
+            return;
+        std::vector<u8> packet(VPORT_HEADER_SIZE + payload.size());
+        VPORT_HEADER header{};
+        header.dest = 0;
+        header.flags = SUBSET_SIGNALING;
+        memcpy(packet.data(), &header, VPORT_HEADER_SIZE);
+        memcpy(packet.data() + VPORT_HEADER_SIZE, payload.data(), payload.size());
+
+        sockaddr_in dest{};
+        dest.sin_family = AF_INET;
+        dest.sin_addr.s_addr = addr;
+        dest.sin_port = htons(port);
+        if (!sendto(packet, dest))
+            ERROR_LOG(Log::Signaling, "Failed to send a signaling packet to %s:%d", ip2str(addr).c_str(), port);
+    }
+
+    void SIGAgent::SendPing(std::shared_ptr<SceSignalingPeer>& si, u32 addr, u16 port) {
+        NpSigPacket pkt;
+        pkt.type = SIG_PACKET_PING;
+        pkt.from = self_npid_;
+        pkt.to = si->npid;
+        pkt.srcId = si->wire_id;
+        pkt.dstId = si->peer_wire_id;
+        pkt.timestamp = NowUs();
+        SendPacket(BuildPacket(pkt), addr, port);
+    }
+
+    // The addresses we can be reached on (FUN_00023ac4). A PSP learns its outside address from
+    // Sony's STUN server; ours is what the matching server's keep-alive answer says.
+    std::vector<NpSigCandidate> SIGAgent::LocalCandidates() {
+        std::vector<NpSigCandidate> list;
+        auto add = [&](u32 type, u32 addr, u16 port) {
+            if (addr == 0 || port == 0)
+                return;
+            for (const NpSigCandidate &have : list) {
+                if (have.addr == addr && have.port == port)
+                    return;
             }
+            NpSigCandidate cand;
+            cand.type = type;
+            cand.addr = addr;
+            cand.port = port;
+            list.push_back(cand);
+        };
+
+        u16 localPort = SCE_SIGN_PORT;
+        sockaddr_in local{};
+        socklen_t localLen = sizeof(local);
+        const SOCKET p2p_sock = g_socketManager.GetP2PSocket();
+        if (p2p_sock != INVALID_SOCKET && getsockname(p2p_sock, reinterpret_cast<sockaddr*>(&local), &localLen) == 0 && local.sin_port != 0)
+            localPort = ntohs(local.sin_port);
+
+        add(SIG_CAND_LOCAL, netInfo.localAddr.load(), localPort);
+        add(SIG_CAND_MAPPED, netInfo.publicAddr.load(), netInfo.publicPort.load());
+        if (netInfo.upnpStatus.load() == SCE_NP_SIGNALING_NETINFO_UPNP_STATUS_VALID)
+            add(SIG_CAND_UPNP, netInfo.publicAddr.load(), localPort);
+        return list;
+    }
+
+    // State 1 -> 5 (FUN_00023ef4, FUN_00023ac4).
+    void SIGAgent::Begin(std::shared_ptr<SceSignalingPeer>& si) {
+        if (si->state != SIG_STATE_NEW)
+            return;
+        si->budget_deadline = NowUs() + SETUP_BUDGET_US;
+        // A new id for every attempt, as the firmware's new record would have, so a peer can
+        // tell we started over. Never 0: that means "not known yet".
+        next_wire_id_ = next_wire_id_ == 0xFFFF ? 1 : next_wire_id_ + 1;
+        si->wire_id = next_wire_id_;
+
+        NpSigRelay msg;
+        msg.cmd = SIG_CMD_OFFER;
+        msg.natType = (u16)netInfo.natType.load();
+        msg.candidates = LocalCandidates();
+        if (msg.candidates.empty()) {
+            ERROR_LOG(Log::Signaling, "No address of our own to offer %s", si->npid.ToString().c_str());
+            Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_TIMEOUT);
+            return;
+        }
+        INFO_LOG(Log::Signaling, "OFFER -> %s (%d addresses)", si->npid.ToString().c_str(), (int)msg.candidates.size());
+        si->state = SIG_STATE_OFFER_SENT;
+        SendRelay(si, msg);
+    }
+
+    // Both offers are in: state 7.
+    void SIGAgent::EnterProbing(std::shared_ptr<SceSignalingPeer>& si) {
+        const u64 now = NowUs();
+        si->state = SIG_STATE_PROBING;
+        si->deadline = now + PROBE_WINDOW_US;
+        si->next_tick = now;
+    }
+
+    // Our pick of the peer's addresses (FUN_0002c2e8).
+    void SIGAgent::Select(std::shared_ptr<SceSignalingPeer>& si, const NpSigCandidate &cand) {
+        const u64 now = NowUs();
+        NpSigRelay msg;
+        msg.cmd = SIG_CMD_CHOICE;
+        msg.candidates.push_back(cand);
+        INFO_LOG(Log::Signaling, "CHOICE -> %s: %s:%d (type %d), they see us as %s:%d", si->npid.ToString().c_str(), ip2str(cand.addr).c_str(), cand.port, cand.type, ip2str(cand.mappedAddr).c_str(), cand.mappedPort);
+
+        // One side's choice stands for both. The other takes its addresses from the peer's.
+        if (CompareNpId(self_npid_, si->npid) >= 0) {
+            si->addr = cand.addr;
+            si->port = cand.port;
+            si->mapped_addr = cand.mappedAddr;
+            si->mapped_port = cand.mappedPort;
+        }
+        si->rtt = cand.rtt;
+        si->deadline = now + LIVENESS_US;
+        si->next_tick = now + PING_INTERVAL_US;
+        si->state = SIG_STATE_CHOICE_SENT;
+        SendRelay(si, msg);
+    }
+
+    // Both choices are in: state 10 (FUN_00023944).
+    void SIGAgent::Establish(std::shared_ptr<SceSignalingPeer>& si) {
+        si->state = SIG_STATE_ESTABLISHED;
+        si->budget_deadline = 0;
+        si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_ACTIVE;
+        si->established_room_id = si->room_id;
+        si->established_member_id = si->member_id;
+
+        // Where a PSP registers the peer with its kernel (ioctl 0x802450cb), we tell
+        // sceNetInet's session table. Outside a room there is no member id, and the real
+        // address stands in for the alias.
+        si->alias = SessionPeerAlias(si->member_id);
+        if (!si->alias)
+            si->alias = si->addr;
+        RegisterSessionPeer(si->alias, si->addr, htons(si->port));
+
+        NOTICE_LOG(Log::Signaling, "Established with %s at %s:%d", si->npid.ToString().c_str(), ip2str(si->addr).c_str(), si->port);
+        notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_Established, SCE_NP_MATCHING2_OKAY);
+
+        if (!(si->flags & SIG_FLAG_SENT_ACTIVATE)) {
+            NpSigRelay msg;
+            msg.cmd = SIG_CMD_ACTIVATE;
+            SendRelay(si, msg);
+            si->flags |= SIG_FLAG_SENT_ACTIVATE;
+        }
+        if (si->flags & SIG_FLAG_PEER_ACTIVATED) {
+            si->op_activated = true;
+            notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_MutualActivated, SCE_NP_MATCHING2_OKAY);
         }
     }
 
-    void RPCNSigAgent::stop_sig_nl(u32 conn_id, bool forceful)
-    {
-        if (sig_peers.find(conn_id) == sig_peers.end())
+    // The end of a connection, whatever state it was in (FUN_000278f8).
+    void SIGAgent::Die(std::shared_ptr<SceSignalingPeer>& si, s32 error_code) {
+        if (si->state == SIG_STATE_DEAD && si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_INACTIVE)
             return;
+        if (si->state > SIG_STATE_NEW && si->state >= SIG_STATE_OFFER_SENT) {
+            NpSigRelay msg;
+            msg.cmd = SIG_CMD_CLOSE;
+            SendRelay(si, msg);
+        }
+        if (si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) {
+            UnregisterSessionPeer(si->alias);
+        }
+        const bool told = si->conn_status != SCE_NP_SIGNALING_CONN_STATUS_INACTIVE;
+        NOTICE_LOG(Log::Signaling, "Connection to %s is over (state %d): %08x", si->npid.ToString().c_str(), si->state, error_code);
 
-        std::shared_ptr<SceSignalingPeer> si = sig_peers.at(conn_id);
+        si->state = SIG_STATE_DEAD;
+        si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_INACTIVE;
+        si->alias = 0;
+        si->established_room_id = 0;
+        si->established_member_id = 0;
+        si->op_activated = false;
+        si->flags = 0;
+        si->wire_id = 0;
+        si->peer_wire_id = 0;
+        si->pending_txid = 0;
+        si->candidates.clear();
+        si->budget_deadline = 0;
+        si->deadline = 0;
+        si->next_tick = 0;
+        si->addr = 0;
+        si->port = 0;
 
-        // P2P socket remains bound to VPort 0 - no unsubscribe needed
-        retire_all_packets(si);
+        if (told)
+            notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_Dead, error_code);
+    }
 
-        // If forceful we don't go through any transition and don't call any CB
-        if (forceful)
+    // The peer's answer to something we relayed (FUN_00022f14).
+    void SIGAgent::HandleAck(const NpSigRelay &msg) {
+        for (auto& [conn_id, si] : sig_peers) {
+            if (si->pending_txid == 0 || si->pending_txid != msg.txid)
+                continue;
+            si->pending_txid = 0;
+            if (msg.result != 0) {
+                // A 6.60 peer never sends one: it acknowledges with 0 even what it turns down.
+                if (si->state == SIG_STATE_OFFER_SENT || si->state == SIG_STATE_CHOICE_SENT)
+                    Die(si, (s32)(0x8002ac00 | msg.result));
+                return;
+            }
+            if (si->state == SIG_STATE_OFFER_SENT) {
+                if (si->flags & SIG_FLAG_PEER_OFFER)
+                    EnterProbing(si);
+                else
+                    si->state = SIG_STATE_OFFER_ACKED;
+            } else if (si->state == SIG_STATE_CHOICE_SENT) {
+                if (si->flags & SIG_FLAG_PEER_CHOICE)
+                    Establish(si);
+                else
+                    si->state = SIG_STATE_CHOICE_ACKED;
+            }
+            return;
+        }
+    }
+
+    // Anything relayed to us by a room member (SignalingChannel_Handler 0x28d64, FUN_00029bd0).
+    void SIGAgent::HandleRelay(const NpRoomMessageInfo &info) {
+        NpSigRelay msg;
+        if (!ParseRelay(info.msg, &msg)) {
+            ERROR_LOG(Log::Signaling, "Malformed signaling message from member %d of room %llu (%d bytes)", info.memberId, (unsigned long long)info.roomId, (int)info.msg.size());
+            return;
+        }
+        if (msg.cmd == SIG_CMD_ACK) {
+            HandleAck(msg);
+            return;
+        }
+        if (msg.cmd == SIG_CMD_NETINFO_REQUEST || msg.cmd == SIG_CMD_NETINFO_REPLY) {
+            WARN_LOG(Log::Signaling, "Net info over the relay (command %d) is not handled", msg.cmd);
+            return;
+        }
+        if (!npServer || !npServer->cache.Exists(info.roomId, info.memberId)) {
+            ERROR_LOG(Log::Signaling, "Signaling message %d from member %d, who is not in room %llu", msg.cmd, info.memberId, (unsigned long long)info.roomId);
+            return;
+        }
+        const SceNpId npid = npServer->cache.GetNpId(info.roomId, info.memberId);
+
+        // Every one of these is acknowledged, with 0 whether or not it is taken (the firmware
+        // works out an error and then sends 0).
+        NpSigRelay ack;
+        ack.cmd = SIG_CMD_ACK;
+        ack.txid = msg.txid;
+        SendRelayTo(info.roomId, info.memberId, BuildRelay(ack));
+
+        std::shared_ptr<SceSignalingPeer> si;
+        if (auto it = npid_to_conn_id.find(npid.ToString()); it != npid_to_conn_id.end())
+            si = sig_peers.at(it->second);
+
+        if (msg.cmd == SIG_CMD_OFFER) {
+            if (msg.dstId == 0) {
+                // The peer doesn't know our id: its first word to us. An id of its own that
+                // isn't the one we have means it started over, and so do we.
+                if (si && si->state != SIG_STATE_DEAD && si->peer_wire_id != 0 && si->peer_wire_id != msg.srcId) {
+                    Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_PEER);
+                }
+                const u32 conn_id = init_sig(npid, info.roomId, info.memberId);
+                si = sig_peers.at(conn_id);
+            } else if (!si || si->wire_id != msg.dstId || (si->peer_wire_id != 0 && si->peer_wire_id != msg.srcId)) {
+                WARN_LOG(Log::Signaling, "OFFER from %s for a connection we don't have (%04x/%04x)", npid.ToString().c_str(), msg.srcId, msg.dstId);
+                return;
+            }
+            INFO_LOG(Log::Signaling, "OFFER <- %s (%d addresses)", npid.ToString().c_str(), (int)msg.candidates.size());
+            // FUN_000230ac.
+            si->peer_wire_id = msg.srcId;
+            memcpy(si->peer_key, msg.key, 16);
+            if (msg.natType != 0)
+                si->nat_type = (u8)msg.natType;
+            si->candidates = msg.candidates;
+            si->flags |= SIG_FLAG_PEER_OFFER;
+            if (si->state == SIG_STATE_NEW)
+                Begin(si);
+            else if (si->state == SIG_STATE_OFFER_ACKED)
+                EnterProbing(si);
+            return;
+        }
+
+        if (!si || si->state == SIG_STATE_DEAD || si->peer_wire_id != msg.srcId || si->wire_id != msg.dstId) {
+            WARN_LOG(Log::Signaling, "Signaling message %d from %s for a connection we don't have (%04x/%04x)", msg.cmd, npid.ToString().c_str(), msg.srcId, msg.dstId);
+            return;
+        }
+        switch (msg.cmd) {
+        case SIG_CMD_CHOICE:
         {
-            si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_INACTIVE;
-            si->op_activated = false;
+            // FUN_000232ac. Its "peer" address is us and its "mapped" one is itself.
+            const NpSigCandidate &cand = msg.candidates[0];
+            INFO_LOG(Log::Signaling, "CHOICE <- %s: us at %s:%d, them at %s:%d", npid.ToString().c_str(), ip2str(cand.addr).c_str(), cand.port, ip2str(cand.mappedAddr).c_str(), cand.mappedPort);
+            if (CompareNpId(self_npid_, si->npid) < 0) {
+                si->mapped_addr = cand.addr;
+                si->mapped_port = cand.port;
+                si->addr = cand.mappedAddr;
+                si->port = cand.mappedPort;
+            }
+            si->flags |= SIG_FLAG_PEER_CHOICE;
+            if (si->state == SIG_STATE_CHOICE_ACKED)
+                Establish(si);
+            break;
         }
+        case SIG_CMD_CLOSE:
+            INFO_LOG(Log::Signaling, "CLOSE <- %s", npid.ToString().c_str());
+            Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_PEER);
+            break;
+        case SIG_CMD_ACTIVATE:
+            // FUN_0002359c.
+            INFO_LOG(Log::Signaling, "ACTIVATE <- %s", npid.ToString().c_str());
+            si->flags |= SIG_FLAG_PEER_ACTIVATED;
+            if (si->state == SIG_STATE_ESTABLISHED && !si->op_activated) {
+                si->op_activated = true;
+                notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_MutualActivated, SCE_NP_MATCHING2_OKAY);
+            }
+            break;
+        case SIG_CMD_DEACTIVATE:
+            INFO_LOG(Log::Signaling, "DEACTIVATE <- %s", npid.ToString().c_str());
+            si->flags &= ~SIG_FLAG_PEER_ACTIVATED;
+            if (si->state == SIG_STATE_ESTABLISHED && si->op_activated) {
+                si->op_activated = false;
+                notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_PeerDeactivated, SCE_NP_MATCHING2_OKAY);
+            }
+            break;
+        default:
+            break;
+        }
+    }
 
-        // Do not queue packets for an already dead connection
-        if (si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_INACTIVE)
+    // A ping or a pong off the wire (FUN_0002c888, FUN_0002baa0, FUN_0002bcd4).
+    void SIGAgent::HandlePacket(const UdpPacket &udp) {
+        NpSigPacket pkt;
+        if (!ParsePacket(udp.data.data(), udp.data.size(), &pkt)) {
+            // Most likely a build from before this protocol. See COMPATIBILITY above.
+            VERBOSE_LOG(Log::Signaling, "Dropping %d bytes from %s:%d that are not a signaling packet", (int)udp.data.size(), ip2str(udp.addr).c_str(), udp.port);
+            return;
+        }
+        if (!SameNpId(pkt.to, self_npid_))
+            return;
+        auto it = npid_to_conn_id.find(pkt.from.ToString());
+        if (it == npid_to_conn_id.end())
+            return;
+        auto& si = sig_peers.at(it->second);
+        if (pkt.srcId != si->peer_wire_id || pkt.dstId != si->wire_id)
+            return;
+        if (si->state < SIG_STATE_PROBING || si->state > SIG_STATE_ESTABLISHED)
+            return;
+        const u64 now = NowUs();
+        si->time_last_msg_recvd = std::chrono::steady_clock::now();
+
+        if (pkt.type == SIG_PACKET_PING) {
+            if (si->state == SIG_STATE_PROBING) {
+                bool known = false;
+                for (const NpSigCandidate &cand : si->candidates)
+                    known = known || (cand.addr == udp.addr && cand.port == udp.port);
+                if (!known) {
+                    NpSigCandidate cand;
+                    cand.type = SIG_CAND_LEARNED;
+                    cand.addr = udp.addr;
+                    cand.port = udp.port;
+                    si->candidates.push_back(cand);
+                    INFO_LOG(Log::Signaling, "PING from %s on an address it didn't offer: %s:%d", si->npid.ToString().c_str(), ip2str(udp.addr).c_str(), udp.port);
+                }
+            }
+            NpSigPacket pong;
+            pong.type = SIG_PACKET_PONG;
+            pong.from = self_npid_;
+            pong.to = si->npid;
+            pong.srcId = si->wire_id;
+            pong.dstId = si->peer_wire_id;
+            pong.timestamp = pkt.timestamp;
+            pong.seenAddr = udp.addr;
+            pong.seenPort = udp.port;
+            SendPacket(BuildPacket(pong), udp.addr, udp.port);
+            return;
+        }
+        if (pkt.type != SIG_PACKET_PONG)
             return;
 
-        auto& sent_packet = sig_packet;
-        sent_packet.command = SceNpSignalingCommand::Finished;
-
-        INFO_LOG(Log::Signaling, "FINISHED -> %s", si->npid.ToString().c_str());
-        send_signaling_packet(sent_packet, si->addr, si->port);
-        queue_signaling_packet(sent_packet, std::move(si), std::chrono::steady_clock::now() + REPEAT_FINISHED_DELAY);
-        // if (signalingThreadId > 0)
-            // __KernelResumeThreadFromWait(signalingThreadId, 0);
+        const u32 rtt = (u32)(now - pkt.timestamp);
+        if (si->state != SIG_STATE_PROBING) {
+            if (udp.addr == si->addr && udp.port == si->port) {
+                si->last_rtts[si->rtt_counters % 6] = rtt;
+                si->rtt_counters++;
+                si->rtt = rtt;
+                si->deadline = now + LIVENESS_US;
+            }
+            return;
+        }
+        for (size_t i = 0; i < si->candidates.size(); i++) {
+            NpSigCandidate &cand = si->candidates[i];
+            if (cand.addr != udp.addr || cand.port != udp.port)
+                continue;
+            cand.replies++;
+            if (cand.replied)
+                return;
+            cand.replied = true;
+            cand.mappedAddr = pkt.seenAddr;
+            cand.mappedPort = pkt.seenPort;
+            cand.rtt = rtt;
+            // Nothing of a worse type is worth waiting on. If a better one might still answer,
+            // it gets a second to.
+            bool better = false;
+            for (NpSigCandidate &other : si->candidates) {
+                if (other.type > cand.type)
+                    other.disabled = true;
+                else if (other.type < cand.type)
+                    better = true;
+            }
+            if (better) {
+                si->deadline = std::min(si->deadline, now + BETTER_CANDIDATE_GRACE_US);
+            } else {
+                const NpSigCandidate chosen = cand;
+                Select(si, chosen);
+            }
+            return;
+        }
     }
 
-    void RPCNSigAgent::stop_sig(u32 conn_id, bool forceful)
-    {
-        std::lock_guard lock(mtx_);
-        stop_sig_nl(conn_id, forceful);
+    // What a connection has coming by the clock (FUN_0002b690, FUN_000236fc).
+    void SIGAgent::RunTimers() {
+        const u64 now = NowUs();
+        for (auto& [conn_id, si] : sig_peers) {
+            if (si->state == SIG_STATE_DEAD || si->state == SIG_STATE_NEW)
+                continue;
+            if (si->state < SIG_STATE_ESTABLISHED && si->budget_deadline != 0 && now >= si->budget_deadline) {
+                ERROR_LOG(Log::Signaling, "No connection to %s within the setup budget (state %d)", si->npid.ToString().c_str(), si->state);
+                Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_TIMEOUT);
+                continue;
+            }
+            if (si->state < SIG_STATE_PROBING || now < si->next_tick)
+                continue;
+
+            if (si->state == SIG_STATE_PROBING) {
+                if (now >= si->deadline) {
+                    const NpSigCandidate *best = nullptr;
+                    for (const NpSigCandidate &cand : si->candidates) {
+                        if (cand.replied && (!best || cand.type < best->type))
+                            best = &cand;
+                    }
+                    if (!best) {
+                        ERROR_LOG(Log::Signaling, "None of %s's %d addresses answered", si->npid.ToString().c_str(), (int)si->candidates.size());
+                        Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_PEER_UNREACHABLE);
+                    } else {
+                        const NpSigCandidate chosen = *best;
+                        Select(si, chosen);
+                    }
+                    continue;
+                }
+                for (NpSigCandidate &cand : si->candidates) {
+                    if (cand.disabled)
+                        continue;
+                    cand.probes++;
+                    SendPing(si, cand.addr, cand.port);
+                }
+                si->next_tick = now + PROBE_INTERVAL_US;
+                continue;
+            }
+
+            // States 8 to 10: the keep-alive.
+            if (now >= si->deadline) {
+                ERROR_LOG(Log::Signaling, "Nothing from %s for a minute", si->npid.ToString().c_str());
+                Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_TIMEOUT);
+                continue;
+            }
+            SendPing(si, si->addr, si->port);
+            si->next_tick = now + PING_INTERVAL_US;
+        }
     }
-}
 
-// The agent's defaults.
-namespace net {
-	int SIGAgent::NATKeepAlive() {
-		return 0;
-	}
+    bool SIGAgent::WorkPending() {
+        {
+            std::lock_guard<std::mutex> lock(inbox_mtx_);
+            if (!inbox_.empty() || !udp_.empty())
+                return true;
+        }
+        const u64 now = NowUs();
+        std::lock_guard<std::recursive_mutex> lock(mtx_);
+        for (auto const& [conn_id, si] : sig_peers) {
+            if (si->state == SIG_STATE_DEAD || si->state == SIG_STATE_NEW)
+                continue;
+            if (si->state < SIG_STATE_ESTABLISHED && si->budget_deadline != 0 && now >= si->budget_deadline)
+                return true;
+            if (si->state >= SIG_STATE_PROBING && now >= si->next_tick)
+                return true;
+        }
+        return false;
+    }
 
+    // The firmware's SceNpSignalingMain: every change to a connection happens here.
     int SIGAgent::MainThreadTick(BlockAllocator* signaling_memory) {
+        // Only this thread waits on it; the Echo thread signals it. Bit 0 = "work pending".
+        if (sigWakeEvent < 0)
+            sigWakeEvent = hleCall(ThreadManForUser, int, sceKernelCreateEventFlag, "SceNpSignalingWake", 0, 0, 0);
+
+        std::vector<Command> commands;
+        std::vector<UdpPacket> packets;
+        {
+            std::lock_guard<std::mutex> lock(inbox_mtx_);
+            commands.swap(inbox_);
+            packets.swap(udp_);
+        }
+        {
+            std::lock_guard<std::recursive_mutex> lock(mtx_);
+            for (Command &command : commands) {
+                switch (command.type) {
+                case Command::Start:
+                    if (auto it = sig_peers.find(command.conn_id); it != sig_peers.end())
+                        Begin(it->second);
+                    break;
+                case Command::Relay:
+                    HandleRelay(command.relay);
+                    break;
+                }
+            }
+            for (const UdpPacket &packet : packets)
+                HandlePacket(packet);
+            RunTimers();
+        }
+
+        if (sigWakeEvent >= 0)
+            hleCall(ThreadManForUser, int, sceKernelWaitEventFlag, sigWakeEvent, 1u,
+                    (u32)(PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR), 0u, 0u);
+        else
+            hleCall(ThreadManForUser, int, sceKernelDelayThread, 2000);
         return 0;
     }
+
+    // The firmware's SceNpSignalingEcho: the UDP side, and what wakes the main thread.
     int SIGAgent::EchoThreadTick(BlockAllocator* signaling_memory) {
+        while (P2P_SUBSET_SOCK && P2P_SUBSET_SOCK->has_pending_data()) {
+            u8 buf[1500];
+            SceNetInetSockaddr src{};
+            socklen_t slen = sizeof(src);
+            int n = P2P_SUBSET_SOCK->Recv_Unrealiable(reinterpret_cast<char*>(buf), sizeof(buf), 0, &src, &slen);
+            if (n <= 0)
+                break;
+            SockAddrIN4 saddr{};
+            memcpy(saddr.addr.sa_data, src.sa_data, sizeof(src.sa_data));
+            DEBUG_HEXLOG(Log::Signaling, ("recv_loop::SIGN " + ip2str(saddr.in.sin_addr)).c_str(), reinterpret_cast<const char*>(buf), n, 386);
+
+            UdpPacket packet;
+            packet.addr = saddr.in.sin_addr.s_addr;
+            packet.port = ntohs(saddr.in.sin_port);
+            packet.data.assign(buf, buf + n);
+            std::lock_guard<std::mutex> lock(inbox_mtx_);
+            udp_.push_back(std::move(packet));
+        }
+
+        if (sigWakeEvent >= 0 && WorkPending())
+            hleCall(ThreadManForUser, int, sceKernelSetEventFlag, sigWakeEvent, 1);
+
+        // Fast while any connection is still being set up, lazy once they all are.
+        bool handshaking = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mtx_);
+            for (auto const& [conn_id, si] : sig_peers)
+                handshaking = handshaking || (si->state != SIG_STATE_DEAD && si->state != SIG_STATE_ESTABLISHED);
+        }
+        hleCall(ThreadManForUser, int, sceKernelDelayThread, handshaking ? 1000 : 100000);
         return 0;
     }
-	int SIGAgent::HandleP2PPacket() {
-		return 0;
-	}
-
-    std::chrono::microseconds SIGAgent::ProcessNATResponses() {
-		return std::chrono::duration_cast<std::chrono::microseconds>(5s);
-	}
-
-    bool SIGAgent::IsRunning() { return running; }
-	bool SIGAgent::IsInitialized() { return initialized; }
-	// Signaling Helpers
-
-	u32 SIGAgent::init_sig(const SceNpId& npid) {
-		return 0;
-	}
-
-	u32 SIGAgent::init_sig(const SceNpId& npid, SceNpMatching2RoomId room_id, SceNpMatching2RoomMemberId member_id) {
-		return 0;
-	}
-
-	u32 SIGAgent::get_always_conn_id(const SceNpId& npid) {
-		return 0;
-	}
-
-	std::optional<u32> SIGAgent::get_conn_id_from_npid(const SceNpId& npid) {
-		return std::nullopt;
-	}
-
-	std::optional<SceSignalingPeer> SIGAgent::get_sig_infos(u32 conn_id) {
-		return std::nullopt;
-	}
-
-	void SIGAgent::set_self_sig_info(SceNpId& npid) {
-	}
-
-	std::shared_ptr<SceSignalingPeer> SIGAgent::get_signaling_ptr(const SignalingPacket* sp) {
-		return nullptr;
-	}
-
-	void SIGAgent::update_si_addr(std::shared_ptr<SceSignalingPeer>& si, u32 new_addr, u16 new_port) {
-	}
-
-	void SIGAgent::update_si_mapped_addr(std::shared_ptr<SceSignalingPeer>& si, u32 new_addr, u16 new_port) {
-	}
-
-	void SIGAgent::update_si_status(std::shared_ptr<SceSignalingPeer>& si, s32 new_status, s32 error_code) {
-	}
-
-	void SIGAgent::update_ext_si_status(std::shared_ptr<SceSignalingPeer>& si, bool op_activated) {
-	}
-
-	// Connection Helpers
-
-	void SIGAgent::connect(u32 conn_id, u32 addr, u16 port) {
-	}
-
-	void SIGAgent::reject_sig(u32 conn_id) {
-	}
-
-	bool SIGAgent::create_connection() {
-		return false;
-	}
-
-	bool SIGAgent::destroy_connection() {
-		return false;
-	}
-
-	void SIGAgent::stop(const char* reason) {
-	}
-
-	void SIGAgent::DisconnectUsers(SceNpMatching2RoomId room_id) {
-	}
-
-	// Notification Functions
-
 }
