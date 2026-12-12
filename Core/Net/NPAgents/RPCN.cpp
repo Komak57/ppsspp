@@ -2,6 +2,7 @@
 // requests that share it, and the notifications the server pushes.
 
 #include "Core/Net/NPAgent.h"
+#include "Common/Thread/ThreadUtil.h"
 #include "Core/Net/NPAgents/RPCN.h"
 #include "Core/HLE/sceNpSignaling.h"
 #include <TimeUtil.h>
@@ -152,6 +153,8 @@ namespace net {
 	}
 
 	void RPCN::Matching::read_loop() {
+		// Attached for anything a reply handler does that reaches Java on Android (file access).
+		AndroidJNIThreadContext jniContext;
 		while (running && !cancelled) {
 			Packet packet;
 			int ret = Recv(&packet, &cancelled); // Uses NPAuthAgent::Recv
@@ -2163,6 +2166,8 @@ namespace net {
 	}
 
 	void RPCN::Auth::read_loop() {
+		// Attached for anything a reply handler does that reaches Java on Android (file access).
+		AndroidJNIThreadContext jniContext;
 		while (running && !cancelled) {
 			Packet packet;
 			int ret = Recv(&packet, &cancelled); // Uses NPAuthAgent::Recv

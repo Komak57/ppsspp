@@ -1,6 +1,7 @@
 // A copy of RPCN.cpp that is taken to the next RPCN protocol version first.
 
 #include "Core/Net/NPAgent.h"
+#include "Common/Thread/ThreadUtil.h"
 #include "Core/Net/NPAgents/RPCNBeta.h"
 #include "Core/HLE/sceNpSignaling.h"
 #include <TimeUtil.h>
@@ -151,6 +152,8 @@ namespace net {
 	}
 
 	void RPCNBeta::Matching::read_loop() {
+		// Attached for anything a reply handler does that reaches Java on Android (file access).
+		AndroidJNIThreadContext jniContext;
 		while (running && !cancelled) {
 			Packet packet;
 			int ret = Recv(&packet, &cancelled); // Uses NPAuthAgent::Recv
@@ -2173,6 +2176,8 @@ namespace net {
 	}
 
 	void RPCNBeta::Auth::read_loop() {
+		// Attached for anything a reply handler does that reaches Java on Android (file access).
+		AndroidJNIThreadContext jniContext;
 		while (running && !cancelled) {
 			Packet packet;
 			int ret = Recv(&packet, &cancelled); // Uses NPAuthAgent::Recv

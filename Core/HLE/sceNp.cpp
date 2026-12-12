@@ -136,6 +136,8 @@ void __NpInit() {
 }
 static void NpConnectWorker(std::shared_ptr<NpConnectJob> job) {
 	SetCurrentThreadName("NpConnect");
+	// Connect() reads the server's saved certificate, and on Android a file check goes through Java.
+	AndroidJNIThreadContext jniContext;
 	net::NPAuthAgent *agent = job->agent.get();
 	NpConnectError error = NpConnectError::None;
 	if (agent->NeedsServer() && job->host.empty()) {
