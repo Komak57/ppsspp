@@ -1360,6 +1360,13 @@ namespace net {
         }
         const bool told = si->conn_status != SCE_NP_SIGNALING_CONN_STATUS_INACTIVE;
         NOTICE_LOG(Log::Signaling, "Connection to %s is over (state %d): %08x", si->npid.ToString().c_str(), si->state, error_code);
+        // A handshake that never finished is no fault in the session the game has: the other
+        // side spoke another protocol, or no address of its got through a NAT. The game hears
+        // that this player's connection is dead and nothing more. PSP2i takes an error code
+        // here as its own Infra error (matching2_room_signaling_cbfunc 08cb35fc) and leaves
+        // the room it was in.
+        if (si->state != SIG_STATE_ESTABLISHED)
+            error_code = SCE_NP_MATCHING2_OKAY;
 
         si->state = SIG_STATE_DEAD;
         si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_INACTIVE;
