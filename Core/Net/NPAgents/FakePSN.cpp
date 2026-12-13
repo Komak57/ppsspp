@@ -171,11 +171,11 @@ namespace net {
 		room.members.push_back(std::move(me));
 
 		auto response = Alloc<SceNpMatching2CreateJoinRoomResponse>();
-		response->roomDataInternal = PSPPointer<SceNpMatching2RoomDataInternal>::Create(sceNpSignalingCopyRoomData(ctxId, room));
+		response->roomDataInternal = PSPPointer<SceNpMatching2RoomDataInternal>::Create(__NpMatching2CopyRoomData(ctxId, room));
 		if (!response->roomDataInternal.IsValid()) {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_CreateJoinRoom, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND, 0);
 		}
-		cache.AddRoom(*response->roomDataInternal);
+		cache.AddRoom(room);
 		cache.SavePassword(room.roomId);
 		rooms_[room.roomId] = std::move(room);
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_CreateJoinRoom, SCE_NP_MATCHING2_OKAY, response.ptr);
@@ -198,7 +198,7 @@ namespace net {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM, 0);
 		}
 		auto response = Alloc<SceNpMatching2GetRoomDataInternalResponse>();
-		response->roomDataInternal = PSPPointer<SceNpMatching2RoomDataInternal>::Create(sceNpSignalingCopyRoomData(ctxId, room->second));
+		response->roomDataInternal = PSPPointer<SceNpMatching2RoomDataInternal>::Create(__NpMatching2CopyRoomData(ctxId, room->second));
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_OKAY, response.ptr);
 	}
 
@@ -253,7 +253,7 @@ namespace net {
 		if (room == rooms_.end() || req->memberId != FIRST_MEMBER_ID) {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM, 0);
 		}
-		auto copy = PSPPointer<SceNpMatching2RoomDataInternal>::Create(sceNpSignalingCopyRoomData(ctxId, room->second));
+		auto copy = PSPPointer<SceNpMatching2RoomDataInternal>::Create(__NpMatching2CopyRoomData(ctxId, room->second));
 		if (!copy.IsValid()) {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND, 0);
 		}
@@ -264,49 +264,33 @@ namespace net {
 
 	// A server delivers a broadcast to its sender as well, and PSP2i waits for its own to come
 	// back: it sends these with no callback and carries on from the message event.
-	int FakePSN::Matching::SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SendRoomMessageRequest* req) {
-		if (rooms_.find(req->roomId) == rooms_.end()) {
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM, 0);
+	int FakePSN::Matching::SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpRoomMessageSend& send) {
+		if (rooms_.find(send.roomId) == rooms_.end()) {
+			return __NpMatching2RoomMessageSent(ctxId, reqId, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM);
 		}
-		int result = notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_OKAY, 0);
+		int result = __NpMatching2RoomMessageSent(ctxId, reqId, SCE_NP_MATCHING2_OKAY);
 
 		NpRoomMessageInfo info;
-		info.roomId = req->roomId;
+		info.kind = send.kind;
+		info.roomId = send.roomId;
 		info.memberId = FIRST_MEMBER_ID;
-		info.castType = req->castType;
-		bool toMe = false;
-		switch (req->castType) {
-		case SCE_NP_MATCHING2_CASTTYPE_BROADCAST:
-			toMe = true;
-			break;
-		case SCE_NP_MATCHING2_CASTTYPE_UNICAST:
-			info.dst.push_back(req->dst.unicastTarget);
-			toMe = req->dst.unicastTarget == FIRST_MEMBER_ID;
-			break;
-		case SCE_NP_MATCHING2_CASTTYPE_MULTICAST:
-			if (req->dst.multicastTarget.memberId.IsValid()) {
-				for (u32 i = 0; i < req->dst.multicastTarget.memberIdNum; i++) {
-					const u16 target = req->dst.multicastTarget.memberId[i];
-					info.dst.push_back(target);
-					toMe = toMe || target == FIRST_MEMBER_ID;
-				}
-			}
-			break;
-		default:
-			break;
+		info.castType = send.castType;
+		info.dst = send.dst;
+		bool toMe = send.castType == SCE_NP_MATCHING2_CASTTYPE_BROADCAST;
+		if (send.castType == SCE_NP_MATCHING2_CASTTYPE_UNICAST || send.castType == SCE_NP_MATCHING2_CASTTYPE_MULTICAST) {
+			for (u16 target : send.dst)
+				toMe = toMe || target == FIRST_MEMBER_ID;
 		}
-		if (!toMe) {
+		// There is nobody to signal with.
+		if (!toMe || send.kind == NpRoomMessageKind::Signaling) {
 			return result;
 		}
 		info.hasSrcMember = true;
 		info.srcMember.npId = *NpGetNpId();
 		info.srcMember.hasOnlineName = true;
 		info.srcMember.onlineName = online_name;
-		if (req->msgLen != 0 && Memory::IsValidRange(req->msg.ptr, req->msgLen)) {
-			const u8* msg = Memory::GetPointerUnchecked(req->msg.ptr);
-			info.msg.assign(msg, msg + req->msgLen);
-		}
-		sceNpSignalingReceiveNotification(NpNotificationType::RoomMessageReceived, &info);
+		info.msg = send.msg;
+		__NpMatching2ReceiveNotification(send.kind == NpRoomMessageKind::Chat ? NpNotificationType::RoomChatMessageReceived : NpNotificationType::RoomMessageReceived, &info);
 		return result;
 	}
 

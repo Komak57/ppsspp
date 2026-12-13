@@ -2,6 +2,7 @@
 // requests that share it, and the notifications the server pushes.
 
 #include "Core/Net/NPAgent.h"
+#include "Common/Thread/ThreadUtil.h"
 #include "Core/Net/NPAgents/RPCN.h"
 #include "Core/HLE/sceNpSignaling.h"
 #include <TimeUtil.h>
@@ -35,6 +36,9 @@
 using namespace std::literals::chrono_literals;
 
 namespace net {
+	// The wire room as the cache keeps it. Defined with the notifications.
+	static NpRoomDataInternal ToHost(const RoomDataInternal* w);
+
 	// FIXME: Populate with actual connection credentials for RPCN
 	RPCN::Matching::Matching(std::string host, int port, RPCN::Auth* session) : session_(session), shared_(session != nullptr) {
 		this->host_ = host;
@@ -152,6 +156,8 @@ namespace net {
 	}
 
 	void RPCN::Matching::read_loop() {
+		// Attached for anything a reply handler does that reaches Java on Android (file access).
+		AndroidJNIThreadContext jniContext;
 		while (running && !cancelled) {
 			Packet packet;
 			int ret = Recv(&packet, &cancelled); // Uses NPAuthAgent::Recv
@@ -551,17 +557,23 @@ namespace net {
 		case ErrorType::NoError:
 			break;
 		case ErrorType::LoginError:
-			return hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_BUSY, "Login Error");
+			ERROR_LOG(Log::Matching, "Login Error");
+			return SCE_NP_MATCHING2_SERVER_ERROR_BUSY;
 		case ErrorType::LoginAlreadyLoggedIn:
-			return hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_ALREADY_JOINED, "User is already signed in");
+			ERROR_LOG(Log::Matching, "User is already signed in");
+			return SCE_NP_MATCHING2_SERVER_ERROR_ALREADY_JOINED;
 		case ErrorType::LoginInvalidUsername:
-			return hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_USER, "Invalid Login Credentials");
+			ERROR_LOG(Log::Matching, "Invalid Login Credentials");
+			return SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_USER;
 		case ErrorType::LoginInvalidPassword:
-			return hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_PASSWORD_MISMATCH, "Invalid Login Credentials");
+			ERROR_LOG(Log::Matching, "Invalid Login Credentials");
+			return SCE_NP_MATCHING2_SERVER_ERROR_PASSWORD_MISMATCH;
 		case ErrorType::LoginInvalidToken:
-			return hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_INVALID_TICKET, "Invalid Token");
+			ERROR_LOG(Log::Matching, "Invalid Token");
+			return SCE_NP_MATCHING2_SERVER_ERROR_INVALID_TICKET;
 		default:
-			return hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, "Unable to Log In (%d)", resp.error);
+			ERROR_LOG(Log::Matching, "Unable to Log In (%d)", resp.error);
+			return SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST;
 		}
 		resp.stream = new vec_stream(resp.data, 1);
 
@@ -1255,7 +1267,7 @@ namespace net {
 
 		// Cache Rooms
 		//rooms.push_back(roomData);
-		npServer->cache.AddRoom(*respData->roomDataInternal);
+		npServer->cache.AddRoom(ToHost(roomData));
 		npServer->cache.SavePassword(respData->roomDataInternal->roomId);
 
 		int ret = notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_CreateJoinRoom, SCE_NP_MATCHING2_OKAY, respData.ptr);
@@ -1367,7 +1379,7 @@ namespace net {
 		RPCNHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(np_memory, joinRoomResp->room_data(), room_resp->roomDataInternal, npId, _context->second->include_onlinename, _context->second->include_avatarurl);
 		print_SceNpMatching2RoomDataInternal(room_resp->roomDataInternal);
 		// Cache room_info
-		npServer->cache.AddRoom(*room_resp->roomDataInternal);
+		npServer->cache.AddRoom(ToHost(joinRoomResp->room_data()));
 
 		// RPCS3 triggers this in sceNpSignalingActivateConnection
 		//sigServer->init_sig(*npId, room_resp->roomDataInternal->roomId, room_resp->roomDataInternal->memberList.me->memberId);
@@ -1543,37 +1555,23 @@ namespace net {
 		RPCNHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(np_memory, roomDataInternal, room_resp->roomDataInternal, NpGetNpId(), _context->second->include_onlinename, _context->second->include_avatarurl);
 		print_SceNpMatching2RoomDataInternal(room_resp->roomDataInternal);
 		// Cache the new Room Info
-		npServer->cache.AddRoom(*room_resp->roomDataInternal);
+		npServer->cache.AddRoom(ToHost(roomDataInternal));
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_OKAY, room_resp.ptr);
 	}
-	int RPCN::Matching::SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SendRoomMessageRequest* req) {
-
+	int RPCN::Matching::SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpRoomMessageSend& send) {
 		flatbuffers::FlatBufferBuilder builder(1024);
 
-		std::vector<u16> dst;
-		switch (req->castType)
-		{
-		case SCE_NP_MATCHING2_CASTTYPE_BROADCAST:
-			break;
-		case SCE_NP_MATCHING2_CASTTYPE_UNICAST:
-			dst.push_back(req->dst.unicastTarget);
-			break;
-		case SCE_NP_MATCHING2_CASTTYPE_MULTICAST:
-			for (u32 i = 0; i < req->dst.multicastTarget.memberIdNum && req->dst.multicastTarget.memberId.IsValid(); i++)
-			{
-				dst.push_back(req->dst.multicastTarget.memberId[i]);
-			}
-			break;
-		case SCE_NP_MATCHING2_CASTTYPE_MULTICAST_TEAM:
-			dst.push_back(req->dst.multicastTargetTeamId);
-			break;
-		default:
-			_assert_(false);
-			break;
-		}
+		// RPCN has one kind of room message and nothing to say what one is for, so chat and
+		// signaling messages carry a marker: a last entry in dst below 16, which is never a
+		// member id. The server passes dst on untouched and ignores an id that matches nobody
+		// (RPCN 1.5.0 req_send_room_message). A build without this delivers such a message to
+		// the game as an ordinary one, with one destination too many.
+		std::vector<u16> dst = send.dst;
+		if (send.kind != NpRoomMessageKind::Game)
+			dst.push_back((u16)send.kind);
 
-		auto req_finished = CreateSendRoomMessageRequest(builder, req->roomId, req->castType, builder.CreateVector(dst.data(), dst.size()), builder.CreateVector(Memory::GetPointerUnchecked(req->msg.ptr), req->msgLen), req->option);
+		auto req_finished = CreateSendRoomMessageRequest(builder, send.roomId, send.castType, builder.CreateVector(dst.data(), dst.size()), builder.CreateVector(send.msg.data(), send.msg.size()), send.option);
 		builder.Finish(req_finished);
 
 		// Wrap and send the packet
@@ -1582,27 +1580,24 @@ namespace net {
 
 		packet.Pack(CommandType::SendRoomMessage, generate_uid(ctxId, reqId));
 
-		INFO_LOG(Log::Matching, "Sending Room #%d a Message", req->roomId);
+		INFO_LOG(Log::Matching, "Sending Room #%llu a Message (kind %d, %d bytes)", (unsigned long long)send.roomId, (int)send.kind, (int)send.msg.size());
 
 		// NPAgent::Send()
 		bool flushed = Send(&packet, 5.0, &cancelled);
 		if (!flushed) {
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, 0); // "Unable to Send"
+			return __NpMatching2RoomMessageSent(ctxId, reqId, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE); // "Unable to Send"
 		}
 		return SCE_NP_MATCHING2_OKAY;
 	}
 	int RPCN::Matching::SendRoomMessage_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+		s32 error = SCE_NP_MATCHING2_OKAY;
 		switch ((ErrorType)resp.error) {
 		case ErrorType::NoError: break;
-		case ErrorType::RoomMissing:
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM, 0); // "Room doesn't exist"
-		case ErrorType::Unauthorized:
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_SERVER_ERROR_FORBIDDEN, 0); // "Unauthorized"
-		default:
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_ERROR_ABORTED, 0); // "Unknown Error"
+		case ErrorType::RoomMissing: error = SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM; break; // "Room doesn't exist"
+		case ErrorType::Unauthorized: error = SCE_NP_MATCHING2_SERVER_ERROR_FORBIDDEN; break; // "Unauthorized"
+		default: error = SCE_NP_MATCHING2_ERROR_ABORTED; break; // "Unknown Error"
 		}
-		resp.stream = new vec_stream(resp.data, 1);
-		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage, SCE_NP_MATCHING2_OKAY, 0);
+		return __NpMatching2RoomMessageSent(ctxId, reqId, error);
 	}
 	int RPCN::Matching::SetRoomDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomDataInternalRequest* req) {
 		flatbuffers::FlatBufferBuilder builder(1024);
@@ -2163,6 +2158,8 @@ namespace net {
 	}
 
 	void RPCN::Auth::read_loop() {
+		// Attached for anything a reply handler does that reaches Java on Android (file access).
+		AndroidJNIThreadContext jniContext;
 		while (running && !cancelled) {
 			Packet packet;
 			int ret = Recv(&packet, &cancelled); // Uses NPAuthAgent::Recv
@@ -2309,16 +2306,21 @@ namespace net {
 		return resolved;
 	}
 
-	// 1, our user id, our local address. RPCN only records it for a signed-in session. The
-	// signaling agent only exists while signed in, so being asked without one is a fault
-	// worth showing.
+	// 1, our user id, our local address. RPCN only records it for a signed-in session.
 	std::vector<u8> RPCN::Auth::SignalingPing() {
 		auto n = GetI18NCategory(I18NCat::NETWORKING);
+		// Asked twice a second, so the log hears of it once each way. The game is shown it as
+		// signal strength (sceNetApctl).
+		static bool heldBack = false;
 		if (!IsLoggedIn()) {
-			ERROR_LOG(Log::Signaling, "Signaling keep-alive held back: not signed in");
-			g_OSD.Show(OSDType::MESSAGE_ERROR, std::string(n->T("SH: Keep-alive held back, not signed in")), 0.0f, "sigkeepalive");
+			if (!heldBack)
+				WARN_LOG(Log::Signaling, "Signaling keep-alive held back: not signed in");
+			heldBack = true;
 			return {};
 		}
+		if (heldBack)
+			NOTICE_LOG(Log::Signaling, "Signaling keep-alive resumed");
+		heldBack = false;
 		const u32 localAddr = netInfo.localAddr.load();
 		// NEVER send 0.0.0.0 as your localAddr
 		if (localAddr == INADDR_ANY) {
@@ -3086,15 +3088,18 @@ namespace net {
 		bool flushed = Send(&packet, 5.0, &cancelled);
 		if (!flushed) {
 			ERROR_LOG(Log::sceNet, "Unable to Send");
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, hleLogError(Log::sceNet, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE), 0);
+			ERROR_LOG(Log::sceNet, "%s: %08x", __FUNCTION__, (u32)(SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE));
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, 0);
 		}
 		//worldInfoOut->emplace(worldInfo.worldId, worldInfo);
 		return SCE_NP_MATCHING2_OKAY;
 	}
 
 	int RPCN::Auth::GetWorldInfo_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
-		if (resp.error != (u8)ErrorType::NoError)
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST), 0);
+		if (resp.error != (u8)ErrorType::NoError) {
+			ERROR_LOG(Log::Matching, "%s: %08x", __FUNCTION__, (u32)(SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST));
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0);
+		}
 		resp.stream = new vec_stream(resp.data, 1);
 
 		// Currently under the assumption that the first byte is some error code
@@ -3105,7 +3110,8 @@ namespace net {
 		// First attempts for new games won't contain a world.
 		if (num_worlds == 0) {
 			ERROR_LOG(Log::Matching, "No Worlds Returned");
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, hleLogError(Log::Matching, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_WORLD), 0);
+			ERROR_LOG(Log::Matching, "%s: %08x", __FUNCTION__, (u32)(SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_WORLD));
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_WORLD, 0);
 		}
 
 		u32 alloc = sizeof(SceNpMatching2GetWorldInfoListResponse);
@@ -3258,14 +3264,6 @@ namespace net {
 		return h;
 	}
 
-	// The room cache only ever asks for a member's id and NP ID.
-	static SceNpMatching2RoomMemberDataInternal CacheEntry(const NpRoomMemberDataInternal& member) {
-		SceNpMatching2RoomMemberDataInternal entry{};
-		entry.memberId = member.memberId;
-		entry.userInfo.npId = member.userInfo.npId;
-		return entry;
-	}
-
 	int RPCN::Matching::Notify(NotificationType type, RPCNResponse& resp) {
 		switch (type) {
 		case NotificationType::UserJoinedRoom:
@@ -3291,7 +3289,7 @@ namespace net {
 				return SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND;
 			}
 			// Cache new Room Member
-			cache.AddMember(info.roomId, CacheEntry(member));
+			cache.SetMember(info.roomId, member);
 
 			// We initiate signaling if necessary
 			if (const auto* peer = notification->signaling()) {
@@ -3307,14 +3305,14 @@ namespace net {
 				auto connId = sigServer->init_sig(member.userInfo.npId, info.roomId, member.memberId);
 				if (addr_p2p == 0 || port_p2p == 0) {
 					// The game hears about the member first, then that the connection failed.
-					int result = sceNpSignalingReceiveNotification(NpNotificationType::UserJoinedRoom, &info);
+					int result = __NpMatching2ReceiveNotification(NpNotificationType::UserJoinedRoom, &info);
 					sigServer->reject_sig(connId);
 					return result;
 				}
 				// Connect to Signaling Server
 				sigServer->connect(connId, addr_p2p, port_p2p);
 			}
-			return sceNpSignalingReceiveNotification(NpNotificationType::UserJoinedRoom, &info);
+			return __NpMatching2ReceiveNotification(NpNotificationType::UserJoinedRoom, &info);
 		}
 		case NotificationType::UserLeftRoom:
 		{
@@ -3340,7 +3338,7 @@ namespace net {
 			g_OSD.Show(OSDType::MESSAGE_ERROR, std::string(n->T("SH: Player Leaving")) + std::string(" [") + std::string(member.userInfo.npId.ToString()) + std::string("]"), 0.0f, "userleaveroom");
 
 			// Enqueue the room MemberLeft event BEFORE tearing down signaling.
-			int result = sceNpSignalingReceiveNotification(NpNotificationType::UserLeftRoom, &info);
+			int result = __NpMatching2ReceiveNotification(NpNotificationType::UserLeftRoom, &info);
 
 			auto conn_id = sigServer->get_conn_id_from_npid(member.userInfo.npId);
 			if (conn_id) {
@@ -3367,7 +3365,7 @@ namespace net {
 
 			NOTICE_LOG(Log::Signaling, "NOTI RoomDestroyed Received notification that room(%d) was destroyed", info.roomId);
 			sigServer->DisconnectUsers(info.roomId);
-			return sceNpSignalingReceiveNotification(NpNotificationType::RoomDestroyed, &info);
+			return __NpMatching2ReceiveNotification(NpNotificationType::RoomDestroyed, &info);
 		}
 		case NotificationType::UpdatedRoomDataInternal:
 		{
@@ -3386,15 +3384,10 @@ namespace net {
 				info.newRoomBinAttrInternal.assign(ids->begin(), ids->end());
 			}
 
-			SceNpMatching2RoomDataInternal room{};
-			room.roomId = info.newRoomDataInternal.roomId;
-			cache.AddRoom(room);
-			for (const NpRoomMemberDataInternal& member : info.newRoomDataInternal.members) {
-				cache.AddMember(room.roomId, CacheEntry(member));
-			}
+			cache.UpdateRoom(info.newRoomDataInternal);
 
 			NOTICE_LOG(Log::Signaling, "NOTI Received notification that room(%d)'s data was updated", info.roomId);
-			return sceNpSignalingReceiveNotification(NpNotificationType::UpdatedRoomDataInternal, &info);
+			return __NpMatching2ReceiveNotification(NpNotificationType::UpdatedRoomDataInternal, &info);
 		}
 		case NotificationType::UpdatedRoomMemberDataInternal:
 		{
@@ -3417,10 +3410,10 @@ namespace net {
 			if (!cache.Exists(info.roomId)) {
 				return SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND;
 			}
-			cache.AddMember(info.roomId, CacheEntry(member));
+			cache.SetMember(info.roomId, member);
 
 			NOTICE_LOG(Log::Signaling, "NOTI User %s(%d) data was updated for room (%d)", member.userInfo.npId.ToString().c_str(), member.memberId, info.roomId);
-			return sceNpSignalingReceiveNotification(NpNotificationType::UpdatedRoomMemberDataInternal, &info);
+			return __NpMatching2ReceiveNotification(NpNotificationType::UpdatedRoomMemberDataInternal, &info);
 		}
 		case NotificationType::RoomMessageReceived:
 		{
@@ -3447,7 +3440,18 @@ namespace net {
 			if (const auto* msg = message_info->msg()) {
 				info.msg.assign(msg->begin(), msg->end());
 			}
-			return sceNpSignalingReceiveNotification(NpNotificationType::RoomMessageReceived, &info);
+			// The marker SendRoomMessage() puts on anything that isn't the game's own message.
+			// A team cast's one entry is a team id, which can be that small.
+			if (info.castType != SCE_NP_MATCHING2_CASTTYPE_MULTICAST_TEAM && !info.dst.empty()) {
+				const u16 last = info.dst.back();
+				if (last == (u16)NpRoomMessageKind::Chat || last == (u16)NpRoomMessageKind::Signaling) {
+					info.kind = (NpRoomMessageKind)last;
+					info.dst.pop_back();
+				}
+			}
+			if (info.kind == NpRoomMessageKind::Signaling)
+				return sceNpSignalingReceiveRelay(info);
+			return __NpMatching2ReceiveNotification(info.kind == NpRoomMessageKind::Chat ? NpNotificationType::RoomChatMessageReceived : NpNotificationType::RoomMessageReceived, &info);
 		}
 		case NotificationType::SignalingHelper:
 		{

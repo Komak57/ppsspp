@@ -16,7 +16,9 @@
 #include "Core/HLE/Np2Types.h"
 #include "Core/np2_structs_generated.h"
 #include "Core/Net/HTTPS.h"
-#include "Core/Net/NpMatching2Cache.h"
+#include "Core/HLE/NpMatching2Cache.h"
+
+struct NpRoomMessageSend;
 
 #define RETRY_COUNT 1
 
@@ -471,7 +473,7 @@ namespace net {
 		virtual int SetRoomDataExternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomDataExternalRequest* req);
 		virtual int SetRoomMemberDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomMemberDataInternalRequest* req);
 		virtual int GetRoomMemberDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomMemberDataInternalRequest* req);
-		virtual int SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SendRoomMessageRequest* req);
+		virtual int SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpRoomMessageSend& send);
 		virtual int SetUserInfo(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetUserInfoRequest* req);
 		virtual int PingRoomOwner(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2RoomId room_id);
 		virtual int RequestSignalingInfo(std::string npid, u32 conn_id, bool isNetInfo = false);
@@ -492,7 +494,7 @@ namespace net {
 		uintptr_t sock() const { if (tls.enabled) return tls.netCtx.fd; else return sock_; }
 
 		int tries = 0;
-		Cache cache;
+		NpMatching2Cache cache;
 
 	protected:
 		uintptr_t sock_ = -1;

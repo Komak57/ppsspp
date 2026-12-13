@@ -172,7 +172,7 @@
     <ClInclude Include="..\..\Core\Net\HTTPConnection.h" />
     <ClInclude Include="..\..\Core\Net\HTTPS.h" />
     <ClInclude Include="..\..\Core\Net\NPAgent.h" />
-    <ClInclude Include="..\..\Core\Net\NpMatching2Cache.h" />
+    <ClInclude Include="..\..\Core\HLE\NpMatching2Cache.h" />
     <ClInclude Include="..\..\Core\Net\NPAgents\RPCNHelpers.h" />
     <ClInclude Include="..\..\Core\Net\NPAgents\RPCN.h" />
     <ClInclude Include="..\..\Core\Net\NPAgents\PSN.h" />
@@ -479,7 +479,7 @@
     <ClCompile Include="..\..\Core\Net\NPAgents\RPCN.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgents\RPCNBeta.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgents\RPCNBetaHelpers.cpp" />
-    <ClCompile Include="..\..\Core\Net\NpMatching2Cache.cpp" />
+    <ClCompile Include="..\..\Core\HLE\NpMatching2Cache.cpp" />
     <ClCompile Include="..\..\Core\Net\NPAgents\np2_structs.pb.c">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

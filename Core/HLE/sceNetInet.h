@@ -68,22 +68,20 @@ static const int NETINET_IDLE_POLL_US = 200;
 // register peers DOWN into it; sceNetInet consults it to decide P2P routing.
 // sceNetInet itself must never depend on the signaling/NP layer - this is the
 // one-way seam that keeps it a standalone socket system.
-//   addr/port are network order; port 0 = wildcard (any port at that address).
 //
-// A peer is keyed by an alias address, which is what the game and every socket see. The real
-// endpoint is only used for the physical send and to recognise where a datagram came from, so
-// two peers behind one public address stay apart.
-// 240.0.x.y, the room member id in the low 16 bits. 0 for member id 0.
-u32 SessionPeerAlias(u16 memberId);
-void RegisterSessionPeer(u32 alias, u32 addr, u16 port);
-void UnregisterSessionPeer(u32 alias);
-bool IsSessionPeer(u32 alias);
-u16 GetSessionPeerPort(u32 alias);
-// The peer's real address, or 0 if the alias is not registered.
-u32 GetSessionPeerAddr(u32 alias);
-// The alias of the peer a datagram from addr:port belongs to, or 0. Falls back to the address
-// alone when exactly one peer has it, for a NAT that moved the port.
-u32 FindSessionPeer(u32 addr, u16 port);
+// A peer is its real UDP endpoint, address and port both in network order, as in the firmware
+// (pspnet_inet FUN_0001eae0 looks a destination up by address and port). The game is given the
+// same endpoint by sceNpMatching2SignalingGetConnectionStatus and hands it back when it sends
+// or connects, so two peers behind one public address differ by port.
+void RegisterSessionPeer(u32 addr, u16 port);
+void UnregisterSessionPeer(u32 addr, u16 port);
+// Any peer at this address.
+bool IsSessionPeer(u32 addr);
+bool IsSessionPeerEndpoint(u32 addr, u16 port);
+// The real UDP port to reach the peer at addr that the caller knows as portHint (0 is
+// SCE_SIGN_PORT, as in the firmware). When no peer has that port, the only peer at the address
+// is taken to be meant. 0 if there is no peer there, or no telling which.
+u16 ResolveSessionPeerPort(u32 addr, u16 portHint);
 
 void __NetInetShutdown();
 // CoreTiming event used to apply async-op results on the emu thread (worker

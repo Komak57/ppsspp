@@ -201,7 +201,8 @@ namespace net {
 		bool cancelled = false;
 		net::RequestProgress progress(&cancelled);
 		if (!client.Resolve(url.Host().c_str(), url.Port())) {
-			return hleLogError(Log::Matching, SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE, "HTTP failed to resolve %s", url.Resource().c_str());
+			ERROR_LOG(Log::Matching, "HTTP failed to resolve %s", url.Resource().c_str());
+			return SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE;
 		}
 
 		client.SetDataTimeout(20.0);
@@ -215,7 +216,8 @@ namespace net {
 			int err = client.SendRequest("GET", req, requestHeaders, &progress);
 			if (err < 0) {
 				client.Disconnect();
-				return hleLogError(Log::Matching, SCE_NP_COMMUNITY_SERVER_ERROR_FORBIDDEN, "HTTP GET Error = %d", err);
+				ERROR_LOG(Log::Matching, "HTTP GET Error = %d", err);
+				return SCE_NP_COMMUNITY_SERVER_ERROR_FORBIDDEN;
 			}
 
 			core::Buffer readbuf;
@@ -224,7 +226,8 @@ namespace net {
 			//int code = client.ReadResponse(&readbuf, &progress);
 			if (code != 200) {
 				client.Disconnect();
-				return hleLogError(Log::Matching, SCE_NP_COMMUNITY_SERVER_ERROR_INTERNAL_SERVER_ERROR, "HTTP Error Code = %d", code);
+				ERROR_LOG(Log::Matching, "HTTP Error Code = %d", code);
+				return SCE_NP_COMMUNITY_SERVER_ERROR_INTERNAL_SERVER_ERROR;
 			}
 			client.Disconnect();
 
@@ -237,8 +240,10 @@ namespace net {
 			// TODO: Use XML Parser to get the Tag and it's attributes instead of searching for keywords on the string
 			std::string text;
 			size_t ofs = entity.find("titleid=");
-			if (ofs == std::string::npos)
-				return hleLogError(Log::Matching, SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE, "titleid not found");
+			if (ofs == std::string::npos) {
+				ERROR_LOG(Log::Matching, "titleid not found");
+				return SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE;
+			}
 
 			ofs += 9;
 			size_t ofs2 = entity.find('"', ofs);
@@ -252,16 +257,20 @@ namespace net {
 
 				ofs = entity.find("<agent-fqdn", ++ofs2);
 				if (ofs == std::string::npos) {
-					if (i == 1)
-						return hleLogError(Log::Matching, SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE, "agent-fqdn not found");
+					if (i == 1) {
+						ERROR_LOG(Log::Matching, "agent-fqdn not found");
+						return SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE;
+					}
 					else
 						break;
 				}
 
 				size_t frontPos = ++ofs;
 				ofs = entity.find("id=", frontPos);
-				if (ofs == std::string::npos)
-					return hleLogError(Log::Matching, SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE, "agent id not found");
+				if (ofs == std::string::npos) {
+					ERROR_LOG(Log::Matching, "agent id not found");
+					return SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE;
+				}
 
 				ofs += 4;
 				ofs2 = entity.find('"', ofs);
@@ -270,8 +279,10 @@ namespace net {
 				INFO_LOG(Log::Matching, "%s - Agent-FQDN#%d ID: %s", __FUNCTION__, i, text.c_str());
 
 				ofs = entity.find("port=", frontPos);
-				if (ofs == std::string::npos)
-					return hleLogError(Log::Matching, SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE, "agent port not found");
+				if (ofs == std::string::npos) {
+					ERROR_LOG(Log::Matching, "agent port not found");
+					return SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE;
+				}
 
 				ofs += 6;
 				ofs2 = entity.find('"', ofs);
@@ -280,8 +291,10 @@ namespace net {
 				INFO_LOG(Log::Matching, "%s - Agent-FQDN#%d Port: %s", __FUNCTION__, i, text.c_str());
 
 				ofs = entity.find("status=", frontPos);
-				if (ofs == std::string::npos)
-					return hleLogError(Log::Matching, SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE, "agent status not found");
+				if (ofs == std::string::npos) {
+					ERROR_LOG(Log::Matching, "agent status not found");
+					return SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE;
+				}
 
 				ofs += 8;
 				ofs2 = entity.find('"', ofs);
@@ -293,8 +306,10 @@ namespace net {
 				INFO_LOG(Log::Matching, "%s - Agent-FQDN#%d Status: %s", __FUNCTION__, i, text.c_str());
 
 				ofs = entity.find('>', ++ofs2);
-				if (ofs == std::string::npos)
-					return hleLogError(Log::Matching, SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE, "agent host not found");
+				if (ofs == std::string::npos) {
+					ERROR_LOG(Log::Matching, "agent host not found");
+					return SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE;
+				}
 
 				ofs2 = entity.find("</agent-fqdn", ++ofs);
 				text = entity.substr(ofs, ofs2 - ofs);
@@ -684,7 +699,8 @@ namespace net {
 		bool cancelled = false;
 		net::RequestProgress progress(&cancelled);
 		if (!client.Resolve(url.Host().c_str(), url.Port())) {
-			return hleLogError(Log::sceNet, SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE, "HTTP failed to resolve %s", url.Resource().c_str());
+			ERROR_LOG(Log::sceNet, "HTTP failed to resolve %s", url.Resource().c_str());
+			return SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE;
 		}
 
 		client.SetDataTimeout(20.0);
@@ -698,7 +714,8 @@ namespace net {
 			int err = client.SendRequest("GET", req, requestHeaders, &progress);
 			if (err < 0) {
 				client.Disconnect();
-				return hleLogError(Log::sceNet, SCE_NP_COMMUNITY_SERVER_ERROR_FORBIDDEN, "HTTP GET Error = %d", err);
+				ERROR_LOG(Log::sceNet, "HTTP GET Error = %d", err);
+				return SCE_NP_COMMUNITY_SERVER_ERROR_FORBIDDEN;
 			}
 
 			core::Buffer readbuf;
@@ -707,7 +724,8 @@ namespace net {
 			//int code = client.ReadResponse(&readbuf, &progress);
 			if (code != 200) {
 				client.Disconnect();
-				return hleLogError(Log::sceNet, SCE_NP_COMMUNITY_SERVER_ERROR_INTERNAL_SERVER_ERROR, "HTTP Error Code = %d", code);
+				ERROR_LOG(Log::sceNet, "HTTP Error Code = %d", code);
+				return SCE_NP_COMMUNITY_SERVER_ERROR_INTERNAL_SERVER_ERROR;
 			}
 			client.Disconnect();
 
@@ -720,8 +738,10 @@ namespace net {
 			// TODO: Use XML Parser to get the Tag and it's attributes instead of searching for keywords on the string
 			std::string text;
 			size_t ofs = entity.find("titleid=");
-			if (ofs == std::string::npos)
-				return hleLogError(Log::sceNet, SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE, "titleid not found");
+			if (ofs == std::string::npos) {
+				ERROR_LOG(Log::sceNet, "titleid not found");
+				return SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE;
+			}
 
 			ofs += 9;
 			size_t ofs2 = entity.find('"', ofs);
@@ -735,16 +755,20 @@ namespace net {
 
 				ofs = entity.find("<agent-fqdn", ++ofs2);
 				if (ofs == std::string::npos) {
-					if (i == 1)
-						return hleLogError(Log::sceNet, SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE, "agent-fqdn not found");
+					if (i == 1) {
+						ERROR_LOG(Log::sceNet, "agent-fqdn not found");
+						return SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE;
+					}
 					else
 						break;
 				}
 
 				size_t frontPos = ++ofs;
 				ofs = entity.find("id=", frontPos);
-				if (ofs == std::string::npos)
-					return hleLogError(Log::sceNet, SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE, "agent id not found");
+				if (ofs == std::string::npos) {
+					ERROR_LOG(Log::sceNet, "agent id not found");
+					return SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE;
+				}
 
 				ofs += 4;
 				ofs2 = entity.find('"', ofs);
@@ -753,8 +777,10 @@ namespace net {
 				INFO_LOG(Log::sceNet, "%s - Agent-FQDN#%d ID: %s", __FUNCTION__, i, text.c_str());
 
 				ofs = entity.find("port=", frontPos);
-				if (ofs == std::string::npos)
-					return hleLogError(Log::sceNet, SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE, "agent port not found");
+				if (ofs == std::string::npos) {
+					ERROR_LOG(Log::sceNet, "agent port not found");
+					return SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE;
+				}
 
 				ofs += 6;
 				ofs2 = entity.find('"', ofs);
@@ -763,8 +789,10 @@ namespace net {
 				INFO_LOG(Log::sceNet, "%s - Agent-FQDN#%d Port: %s", __FUNCTION__, i, text.c_str());
 
 				ofs = entity.find("status=", frontPos);
-				if (ofs == std::string::npos)
-					return hleLogError(Log::sceNet, SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE, "agent status not found");
+				if (ofs == std::string::npos) {
+					ERROR_LOG(Log::sceNet, "agent status not found");
+					return SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE;
+				}
 
 				ofs += 8;
 				ofs2 = entity.find('"', ofs);
@@ -776,8 +804,10 @@ namespace net {
 				INFO_LOG(Log::sceNet, "%s - Agent-FQDN#%d Status: %s", __FUNCTION__, i, text.c_str());
 
 				ofs = entity.find('>', ++ofs2);
-				if (ofs == std::string::npos)
-					return hleLogError(Log::sceNet, SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE, "agent host not found");
+				if (ofs == std::string::npos) {
+					ERROR_LOG(Log::sceNet, "agent host not found");
+					return SCE_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_TITLE;
+				}
 
 				ofs2 = entity.find("</agent-fqdn", ++ofs);
 				text = entity.substr(ofs, ofs2 - ofs);

@@ -1328,7 +1328,7 @@ static u32 sceNetGetLocalEtherAddr(u32 addrAddr) {
 	if (adhocctlCurrentMode == ADHOCCTL_MODE_NONE)
 		return hleLogDebug(Log::sceNet, 0x80410180, "address not available?");
 
-	return sceWlanGetEtherAddr(addrAddr);
+	return hleCall(sceWlanDrv, u32, sceWlanGetEtherAddr, addrAddr);
 }
 
 static u32 sceWlanDevIsPowerOn() {
@@ -1581,6 +1581,38 @@ static int sceNetApctlTerm() {
 	return hleLogInfo(Log::sceNet, retval);
 }
 
+
+// The signal strength a game reads, in percent. With no access point to measure, it is what an
+// Infra session has to show for itself: next to nothing when the NP server connection is gone,
+// and otherwise the slowest round trip to a connected player, 50 ms or better reading as full
+// and 400 ms or worse as 41%. Those two ends are a first guess. PSP2i draws three bars, for
+// more than 80, 60 and 40 (FUN_089b94c4), so only a lost server shows it none.
+static u8 NetApctlStrength() {
+	static u8 lastStrength = 0;
+	u8 strength = netApctlInfo.strength;
+	u32 rttMs = 0;
+	bool signedOut = false;
+	if (sigServer && sigServer->IsInitialized()) {
+		signedOut = !npAuthServer || !npAuthServer->IsLoggedIn();
+		rttMs = sigServer->WorstRtt() / 1000;
+		if (signedOut)
+			strength = 1;
+		else if (rttMs >= 400)
+			strength = 41;
+		else if (rttMs > 50)
+			strength = (u8)(99 - (rttMs - 50) * 58 / 350);
+	}
+	// Why it reads what it does, whenever that changes.
+	if (strength != lastStrength) {
+		if (signedOut)
+			WARN_LOG(Log::sceNet, "Signal strength %d%% -> %d%%: the NP server connection is gone", lastStrength, strength);
+		else
+			INFO_LOG(Log::sceNet, "Signal strength %d%% -> %d%%: slowest peer round trip %u ms", lastStrength, strength, rttMs);
+		lastStrength = strength;
+	}
+	return strength;
+}
+
 static int sceNetApctlGetInfo(int code, u32 pInfoAddr) {
 	DEBUG_LOG(Log::sceNet, "sceNetApctlGetInfo(%i, %08x) at %08x", code, pInfoAddr, currentMIPS->pc);
 
@@ -1621,7 +1653,7 @@ static int sceNetApctlGetInfo(int code, u32 pInfoAddr) {
 	case PSP_NET_APCTL_INFO_STRENGTH:
 		if (!Memory::IsValidRange(pInfoAddr, 1))
 			return hleLogError(Log::sceNet, -1, "apctl invalid arg");
-		Memory::WriteUnchecked_U8(netApctlInfo.strength, pInfoAddr);
+		Memory::WriteUnchecked_U8(NetApctlStrength(), pInfoAddr);
 		NotifyMemInfo(MemBlockFlags::WRITE, pInfoAddr, 1, "NetApctlGetInfo");
 		break;
 	case PSP_NET_APCTL_INFO_CHANNEL:
@@ -1987,7 +2019,7 @@ int NetApctl_GetBSSDescEntryUser(int entryId, int infoId, u32 resultAddr) {
 	case PSP_NET_APCTL_DESC_SIGNAL_STRENGTH:
 		// Return 1 byte
 		if (entryId == 0)
-			Memory::WriteUnchecked_U8(netApctlInfo.strength, resultAddr);
+			Memory::WriteUnchecked_U8(NetApctlStrength(), resultAddr);
 		else {
 			// Randomize signal strength between 1%~99% since games like MGS:PW are using signal strength to determine the strength of the recruit
 			Memory::WriteUnchecked_U8((int)(((float)rand() / (float)RAND_MAX) * 99.0 + 1.0), resultAddr);
@@ -2049,14 +2081,14 @@ static int sceNetApctlAddInternal03Handler(u32 handlerPtr, u32 handlerArg) {
 	ERROR_LOG(Log::sceNet, "UNIMPL %s(%08x, %08x)", __FUNCTION__, handlerPtr, handlerArg);
 	// This seems to be a 3rd kind of handler
 	// Simple forward, don't need to use hleCall
-	return sceNetApctlAddHandler(handlerPtr, handlerArg);
+	return hleCall(sceNetApctl, u32, sceNetApctlAddHandler, handlerPtr, handlerArg);
 }
 
 static int sceNetApctlDelInternal03Handler(u32 handlerID) {
 	ERROR_LOG(Log::sceNet, "UNIMPL %s(%i)", __FUNCTION__, handlerID);
 	// This seems to be a 3rd kind of handler
 	// Simple forward, don't need to use hleCall
-	return sceNetApctlDelHandler(handlerID);
+	return hleCall(sceNetApctl, int, sceNetApctlDelHandler, handlerID);
 }
 
 static int sceNetApctl_lib2_69745F0A(int handlerId) {
@@ -2066,7 +2098,7 @@ static int sceNetApctl_lib2_69745F0A(int handlerId) {
 static int sceNetApctl_lib2_4C19731F(int code, u32 pInfoAddr) {
 	ERROR_LOG(Log::sceNet, "UNIMPL %s(%i, %08x)", __FUNCTION__, code, pInfoAddr);
 	// Simple forward, don't need to use hleCall
-	return sceNetApctlGetInfo(code, pInfoAddr);
+	return hleCall(sceNetApctl, int, sceNetApctlGetInfo, code, pInfoAddr);
 }
 
 static int sceNetApctlScan() {
@@ -2075,18 +2107,18 @@ static int sceNetApctlScan() {
 
 static int sceNetApctlGetBSSDescIDList(u32 sizeAddr, u32 bufAddr) {
 	ERROR_LOG(Log::sceNet, "UNIMPL %s(%08x, %08x)", __FUNCTION__, sizeAddr, bufAddr);
-	return sceNetApctlGetBSSDescIDListUser(sizeAddr, bufAddr);
+	return hleCall(sceNetApctl, int, sceNetApctlGetBSSDescIDListUser, sizeAddr, bufAddr);
 }
 
 static int sceNetApctlGetBSSDescEntry(int entryId, int infoId, u32 resultAddr) {
 	ERROR_LOG(Log::sceNet, "UNIMPL %s(%i, %i, %08x)", __FUNCTION__, entryId, infoId, resultAddr);
-	return sceNetApctlGetBSSDescEntryUser(entryId, infoId, resultAddr);
+	return hleCall(sceNetApctl, int, sceNetApctlGetBSSDescEntryUser, entryId, infoId, resultAddr);
 }
 
 static int sceNetApctl_lib2_C20A144C(int connIndex, u32 ps3MacAddressPtr) {
 	ERROR_LOG(Log::sceNet, "UNIMPL %s(%i, %08x)", __FUNCTION__, connIndex, ps3MacAddressPtr);
 	// Simple forward, don't need to use hleCall
-	return sceNetApctlConnect(connIndex);
+	return hleCall(sceNetApctl, int, sceNetApctlConnect, connIndex);
 }
 
 void __NetUpnpInit() {

@@ -22,9 +22,10 @@
 #include <cstdint>
 #include <Swap.h>
 #include <mutex>
+#include <optional>
 #include "Core/HLE/Np2Types.h"
 #include <Core/Util/BlockAllocator.h>
-#include "Core/Net/NpMatching2Cache.h"
+#include "Core/HLE/NpMatching2Cache.h"
 
 extern std::recursive_mutex npMatching2EvtMtx;
 extern BlockAllocator np_memory;
@@ -141,6 +142,20 @@ SceNpMatching2RequestId RegisterNpMatching2Handler(SceNpMatching2ContextId ctxId
 SceNpMatching2RequestId RegisterNpMatching2DefaultHandler(SceNpMatching2ContextId& ctxId, SceNpMatching2RequestId assignedReqId, SceNpMatching2EventType event_type);
 int notifyRequestHandler(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2Event event, s32 errorCode, u32 dataPtr);
 int notifyRoomMessageHandler(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId, RPCNMatching2RequestEvent requestEvent, u32 dataPtr);
+
+struct NpRoomMessageSend;
+// The top nibble of a request id is its class, as in the firmware: 0 the game's, 2 the
+// signaling system's own. Nothing of class 2 reaches a game callback.
+const u32 NP_MATCHING2_REQUEST_CLASS_SIGNALING = 2;
+inline u32 NpMatching2RequestClass(SceNpMatching2RequestId reqId) { return reqId >> 28; }
+// A request id for a message the signaling system sends for itself.
+SceNpMatching2RequestId __NpMatching2SignalingRequestId();
+// sceNpMatching2SendRoomMessage and SendRoomChatMessage without the guest memory, for them
+// and for anything of ours that sends one. Returns 0 or an error; the request's callback is
+// raised by __NpMatching2RoomMessageSent.
+int __NpMatching2SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpRoomMessageSend &send);
+// A backend's word on how a room message went, as a matching error code (0 for sent).
+int __NpMatching2RoomMessageSent(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, s32 errorCode);
 int notifyRoomEventHandler(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId, SceNpMatching2Event event, u32 dataPtr);
 int notifySignalingHandler(SceNpMatching2RoomId room_id, SceNpMatching2RoomMemberId memberId, u32 conn_state, SceNpMatching2Event event, s32 errorCode);
 
@@ -149,3 +164,25 @@ void __Np2Shutdown();
 void __NpMatching2WakeThread();
 
 void Register_sceNpMatching2();
+
+// The order of the event table in sceNp2.cpp.
+enum class NpNotificationType {
+	UserJoinedRoom,
+	UserLeftRoom,
+	RoomDestroyed,
+	UpdatedRoomDataInternal,
+	UpdatedRoomMemberDataInternal,
+	RoomMessageReceived,
+	// An NpRoomMessageInfo as well, heard as a chat message.
+	RoomChatMessageReceived,
+	Count,
+};
+
+// The one way in for every notification, whichever server it came from. `object` is the
+// struct that `type` names above. It is copied into PSP memory and the game's callback for
+// the event is queued. Anything else a server's notification calls for is that backend's job.
+int __NpMatching2ReceiveNotification(NpNotificationType type, const void *object);
+
+// A whole room in PSP memory, for a reply where the backend has one to hand over.
+// Returns the address of the SceNpMatching2RoomDataInternal, or 0 if the context is unknown.
+u32 __NpMatching2CopyRoomData(SceNpMatching2ContextId ctxId, const NpRoomDataInternal &room);

@@ -149,6 +149,8 @@ struct VirtualPacket {
 	                                // game socket never cross-deliver
 	uint32_t seq_id = 0;			// key for packet order
 	bool seq_ack = false;			// key for packet order
+	u16 physPort = 0;				// The peer's real UDP port, network order: where a received packet
+									// came from, or where a sent one goes
 	u64 enqueue_time_us = 0;		// Microseconds since received (for TTL checking)
 	u64 last_sent_us = 0;			// Microseconds since re-sent
 	int sent_count = 0;				// Number of attempts to re-send
@@ -161,6 +163,7 @@ struct VirtualPacket {
         new_pkt.header_flags = header_flags;
 		new_pkt.sockType = sockType;
 		new_pkt.seq_id = seq_id;
+		new_pkt.physPort = physPort;
         new_pkt.enqueue_time_us = enqueue_time_us;
 		new_pkt.last_sent_us = last_sent_us;
 		new_pkt.sent_count = sent_count;
@@ -252,6 +255,10 @@ struct InetSocket {
 	// SO_USECRYPTO_RX|TX (0x1000/0x2000) bits, set via setsockopt. A socket with
 	// these is a permanent P2P socket (CONN_DGRAM). See IsP2P().
 	u16 soCrypto = 0;
+	// The real UDP port of the peer a reliable P2P socket is connected to, network order: the
+	// vport slot of the connect address, or where an accepted connection's SYN came from. With
+	// dst's address it names the peer in the session table.
+	u16 peerPort = 0;
 	s64 readReadySinceUs = -1;
 
 	// Packet queue for virtual sockets (SOCK_PACKET and SOCK_CONN_DGRAM)

@@ -1462,8 +1462,8 @@
     <ClCompile Include="Dialog\PSPHtmlViewer.cpp">
       <Filter>Dialog</Filter>
     </ClCompile>
-    <ClCompile Include="Net\NpMatching2Cache.cpp">
-      <Filter>Net</Filter>
+    <ClCompile Include="HLE\NpMatching2Cache.cpp">
+      <Filter>HLE\Libraries</Filter>
     </ClCompile>
     <ClCompile Include="Debugger\Np2Printer.cpp">
       <Filter>Debugger</Filter>
@@ -2424,8 +2424,8 @@
     <ClInclude Include="Dialog\PSPHtmlViewer.h">
       <Filter>Dialog</Filter>
     </ClInclude>
-    <ClInclude Include="Net\NpMatching2Cache.h">
-      <Filter>Net</Filter>
+    <ClInclude Include="HLE\NpMatching2Cache.h">
+      <Filter>HLE\Libraries</Filter>
     </ClInclude>
     <ClInclude Include="HLE\NetInetTypes.h" />
     <ClInclude Include="Debugger\Np2Printer.h">
