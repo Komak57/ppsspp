@@ -14,6 +14,11 @@
 #define TIME_WAIT_US 60000000; // TCP waits 60 seconds
 #define BASE_RTO_US 500000.0 // Wait 500ms before first retry
 #define MAX_RETRIES 5
+// Data is retried for longer than a handshake, each wait twice the last up to MAX_RTO_US:
+// 0.5, 1, 2, 4, then 8 seconds, about 40 seconds in all. A link that drops for a few
+// seconds must not cost the connection: the game's own timeout decides when a peer is gone.
+#define MAX_RTO_US 8000000.0
+#define MAX_DATA_RETRIES 7
 SocketManager g_socketManager;
 static std::mutex g_socketMutex;  // TODO: Remove once the adhoc thread is gone
 // Unique Signature for Tagged Packets
@@ -324,13 +329,19 @@ void SocketManager::RetransmitSweep() {
 				continue;
 			if (expected_flag != 0 && pkt.header_flags != expected_flag)// wrong stage
 				continue;
-			if (pkt.sent_count > MAX_RETRIES) {							// given up
+			if (pkt.sent_count > (expected_flag != 0 ? MAX_RETRIES : MAX_DATA_RETRIES)) {	// given up
 				if (expected_flag != 0) // Control flag
 					return true;
 				continue;
 			}
 			u64 now_us = (u64)(time_now_d() * 1000000);
-			if (now_us - pkt.last_sent_us < BASE_RTO_US)				// too soon
+			double rto_us = BASE_RTO_US;
+			if (expected_flag == 0) {
+				for (int i = 0; i < pkt.sent_count && rto_us < MAX_RTO_US; i++)
+					rto_us *= 2.0;
+				rto_us = std::min(rto_us, MAX_RTO_US);
+			}
+			if (now_us - pkt.last_sent_us < rto_us)						// too soon
 				continue;
 
 			auto vpkt = pkt.clone();
