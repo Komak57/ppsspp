@@ -1103,6 +1103,16 @@ namespace net {
         return false;
     }
 
+    u32 SIGAgent::WorstRtt() {
+        std::lock_guard<std::recursive_mutex> lock(mtx_);
+        u32 worst = 0;
+        for (auto const& [id, peer] : sig_peers) {
+            if (peer && peer->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE)
+                worst = std::max(worst, peer->rtt);
+        }
+        return worst;
+    }
+
     void SIGAgent::Post(Command &&command) {
         std::lock_guard<std::mutex> lock(inbox_mtx_);
         inbox_.push_back(std::move(command));

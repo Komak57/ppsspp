@@ -190,6 +190,8 @@ namespace net {
 		bool IsRunning();
 		bool IsInitialized();
 		bool isSignalingPeer(u32 addr);
+		// The slowest round trip to a connected peer, in microseconds. 0 with none measured.
+		u32 WorstRtt();
 
 		// For the matching side. Safe on any thread: what they ask for is done by the signaling
 		// threads.

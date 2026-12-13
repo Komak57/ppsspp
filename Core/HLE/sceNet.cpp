@@ -1581,6 +1581,37 @@ static int sceNetApctlTerm() {
 	return hleLogInfo(Log::sceNet, retval);
 }
 
+
+// The signal strength a game reads, in percent. With no access point to measure, it is what an
+// Infra session has to show for itself: next to nothing when the NP server connection is gone,
+// and otherwise the slowest round trip to a connected player, 50 ms or better reading as full
+// and 400 ms or worse as 20%. Those two ends are a first guess (PSP2i draws three bars).
+static u8 NetApctlStrength() {
+	static u8 lastStrength = 0;
+	u8 strength = netApctlInfo.strength;
+	u32 rttMs = 0;
+	bool signedOut = false;
+	if (sigServer && sigServer->IsInitialized()) {
+		signedOut = !npAuthServer || !npAuthServer->IsLoggedIn();
+		rttMs = sigServer->WorstRtt() / 1000;
+		if (signedOut)
+			strength = 1;
+		else if (rttMs >= 400)
+			strength = 20;
+		else if (rttMs > 50)
+			strength = (u8)(99 - (rttMs - 50) * 79 / 350);
+	}
+	// Why it reads what it does, whenever that changes.
+	if (strength != lastStrength) {
+		if (signedOut)
+			WARN_LOG(Log::sceNet, "Signal strength %d%% -> %d%%: the NP server connection is gone", lastStrength, strength);
+		else
+			INFO_LOG(Log::sceNet, "Signal strength %d%% -> %d%%: slowest peer round trip %u ms", lastStrength, strength, rttMs);
+		lastStrength = strength;
+	}
+	return strength;
+}
+
 static int sceNetApctlGetInfo(int code, u32 pInfoAddr) {
 	DEBUG_LOG(Log::sceNet, "sceNetApctlGetInfo(%i, %08x) at %08x", code, pInfoAddr, currentMIPS->pc);
 
@@ -1621,7 +1652,7 @@ static int sceNetApctlGetInfo(int code, u32 pInfoAddr) {
 	case PSP_NET_APCTL_INFO_STRENGTH:
 		if (!Memory::IsValidRange(pInfoAddr, 1))
 			return hleLogError(Log::sceNet, -1, "apctl invalid arg");
-		Memory::WriteUnchecked_U8(netApctlInfo.strength, pInfoAddr);
+		Memory::WriteUnchecked_U8(NetApctlStrength(), pInfoAddr);
 		NotifyMemInfo(MemBlockFlags::WRITE, pInfoAddr, 1, "NetApctlGetInfo");
 		break;
 	case PSP_NET_APCTL_INFO_CHANNEL:
@@ -1987,7 +2018,7 @@ int NetApctl_GetBSSDescEntryUser(int entryId, int infoId, u32 resultAddr) {
 	case PSP_NET_APCTL_DESC_SIGNAL_STRENGTH:
 		// Return 1 byte
 		if (entryId == 0)
-			Memory::WriteUnchecked_U8(netApctlInfo.strength, resultAddr);
+			Memory::WriteUnchecked_U8(NetApctlStrength(), resultAddr);
 		else {
 			// Randomize signal strength between 1%~99% since games like MGS:PW are using signal strength to determine the strength of the recruit
 			Memory::WriteUnchecked_U8((int)(((float)rand() / (float)RAND_MAX) * 99.0 + 1.0), resultAddr);

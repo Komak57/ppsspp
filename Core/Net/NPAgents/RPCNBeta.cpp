@@ -2316,16 +2316,21 @@ namespace net {
 		return resolved;
 	}
 
-	// 1, our user id, our local address. RPCN only records it for a signed-in session. The
-	// signaling agent only exists while signed in, so being asked without one is a fault
-	// worth showing.
+	// 1, our user id, our local address. RPCN only records it for a signed-in session.
 	std::vector<u8> RPCNBeta::Auth::SignalingPing() {
 		auto n = GetI18NCategory(I18NCat::NETWORKING);
+		// Asked twice a second, so the log hears of it once each way. The game is shown it as
+		// signal strength (sceNetApctl).
+		static bool heldBack = false;
 		if (!IsLoggedIn()) {
-			ERROR_LOG(Log::Signaling, "Signaling keep-alive held back: not signed in");
-			g_OSD.Show(OSDType::MESSAGE_ERROR, std::string(n->T("SH: Keep-alive held back, not signed in")), 0.0f, "sigkeepalive");
+			if (!heldBack)
+				WARN_LOG(Log::Signaling, "Signaling keep-alive held back: not signed in");
+			heldBack = true;
 			return {};
 		}
+		if (heldBack)
+			NOTICE_LOG(Log::Signaling, "Signaling keep-alive resumed");
+		heldBack = false;
 		const u32 localAddr = netInfo.localAddr.load();
 		// NEVER send 0.0.0.0 as your localAddr
 		if (localAddr == INADDR_ANY) {
