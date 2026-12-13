@@ -222,6 +222,8 @@ namespace net {
 		struct UdpPacket {
 			u32 addr = 0;
 			u16 port = 0;
+			// When it was read off the socket, on NowUs()'s clock.
+			u64 time = 0;
 			std::vector<u8> data;
 		};
 

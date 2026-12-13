@@ -1585,7 +1585,8 @@ static int sceNetApctlTerm() {
 // The signal strength a game reads, in percent. With no access point to measure, it is what an
 // Infra session has to show for itself: next to nothing when the NP server connection is gone,
 // and otherwise the slowest round trip to a connected player, 50 ms or better reading as full
-// and 400 ms or worse as 20%. Those two ends are a first guess (PSP2i draws three bars).
+// and 400 ms or worse as 41%. Those two ends are a first guess. PSP2i draws three bars, for
+// more than 80, 60 and 40 (FUN_089b94c4), so only a lost server shows it none.
 static u8 NetApctlStrength() {
 	static u8 lastStrength = 0;
 	u8 strength = netApctlInfo.strength;
@@ -1597,9 +1598,9 @@ static u8 NetApctlStrength() {
 		if (signedOut)
 			strength = 1;
 		else if (rttMs >= 400)
-			strength = 20;
+			strength = 41;
 		else if (rttMs > 50)
-			strength = (u8)(99 - (rttMs - 50) * 79 / 350);
+			strength = (u8)(99 - (rttMs - 50) * 58 / 350);
 	}
 	// Why it reads what it does, whenever that changes.
 	if (strength != lastStrength) {

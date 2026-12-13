@@ -1565,7 +1565,8 @@ namespace net {
         if (pkt.type != SIG_PACKET_PONG)
             return;
 
-        const u32 rtt = (u32)(now - pkt.timestamp);
+        // From our ping to the pong's arrival, not to when this thread got round to it.
+        const u32 rtt = udp.time > pkt.timestamp ? (u32)(udp.time - pkt.timestamp) : 0;
         if (si->state != SIG_STATE_PROBING) {
             if (udp.addr == si->addr && udp.port == si->port) {
                 si->last_rtts[si->rtt_counters % 6] = rtt;
@@ -1730,6 +1731,7 @@ namespace net {
             UdpPacket packet;
             packet.addr = saddr.in.sin_addr.s_addr;
             packet.port = ntohs(saddr.in.sin_port);
+            packet.time = NowUs();
             packet.data.assign(buf, buf + n);
             std::lock_guard<std::mutex> lock(inbox_mtx_);
             udp_.push_back(std::move(packet));
@@ -1738,14 +1740,19 @@ namespace net {
         if (sigWakeEvent >= 0 && WorkPending())
             hleCall(ThreadManForUser, int, sceKernelSetEventFlag, sigWakeEvent, 1);
 
-        // Fast while any connection is still being set up, lazy once they all are.
+        // Fast while any connection is still being set up. With connections up, often enough
+        // that a ping is answered within a few milliseconds: the wait here is part of the round
+        // trip the other side measures. Lazy with nobody to talk to.
         bool handshaking = false;
+        bool connected = false;
         {
             std::lock_guard<std::recursive_mutex> lock(mtx_);
-            for (auto const& [conn_id, si] : sig_peers)
+            for (auto const& [conn_id, si] : sig_peers) {
                 handshaking = handshaking || (si->state != SIG_STATE_DEAD && si->state != SIG_STATE_ESTABLISHED);
+                connected = connected || si->state == SIG_STATE_ESTABLISHED;
+            }
         }
-        hleCall(ThreadManForUser, int, sceKernelDelayThread, handshaking ? 1000 : 100000);
+        hleCall(ThreadManForUser, int, sceKernelDelayThread, handshaking ? 1000 : (connected ? 5000 : 100000));
         return 0;
     }
 }
