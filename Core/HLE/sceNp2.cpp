@@ -842,15 +842,8 @@ static int sceNpMatching2ContextStart(int ctxId)
 	if (ctx_it->second->started.load())
 		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_CONTEXT_ALREADY_STARTED);
 
-	// Matching is where peers start connecting to each other, and nobody can join a member
-	// who has no NAT type. It comes with the server's answer to the signaling keep-alive, so
-	// without one (a firewall dropping UDP) this is as far as the player gets.
-	if (npAuthServer && npAuthServer->NeedsServer() && netInfo.natType.load() == SCE_NP_SIGNALING_NETINFO_NAT_STATUS_UNKNOWN) {
-		auto n = GetI18NCategory(I18NCat::NETWORKING);
-		g_OSD.Show(OSDType::MESSAGE_ERROR, std::string(n->T("SH: No NAT type. A firewall may be blocking UDP.")), 0.0f, "signat");
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, "No NAT type: the server has not answered the signaling keep-alive");
-	}
-
+	// No NAT type is needed here (np_matching2.prx 0xca8 looks at none). A connection waits for
+	// it in signaling, where the firmware does.
 		// TODO: use sceNpGetUserProfile and check server availability using sceNpService_76867C01
 	ctx_it->second->started.store(1, std::memory_order_release);
 
