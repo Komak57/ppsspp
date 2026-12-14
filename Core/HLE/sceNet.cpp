@@ -1076,9 +1076,9 @@ void __NetintrDrain() {
 	}
 	*SceNetNetintrEventBits = 0; // consumed; don't re-drain on a spurious wake
 
-	// The sowakeup analog: satisfy parked poll/select ops right now instead of
-	// waiting for the next 200us tick (which stays on as the timeout backstop).
-	__NetInetWakeCheck(false);
+	// The sowakeup analog: let whatever was waiting on this data go now instead of at the next
+	// 200us tick (which stays on as the timeout backstop).
+	__NetInetDrainOps();
 }
 
 // Net Interrupt Thread (firmware: "SceNetNetintr", pspnet.prx FUN_000024c8)

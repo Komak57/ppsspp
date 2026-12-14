@@ -62,7 +62,7 @@ static int __NetInetCostUs(NetOpClass cls, int retval) {
 
 struct NetInetOp {
 	SceUID threadID = -1;
-	int socket = -1;
+	int socket = -1;           // the socket the op is on, or -1 for a wait across several (poll, select)
 	std::function<int()> run;  // one non-blocking host attempt; sets socket_errno; returns host retval
 	bool active = false;
 };
@@ -177,7 +177,8 @@ static int __NetInetRunInline(NetOpClass cls, const std::function<int()> &run) {
 // thread via __KernelResumeThreadFromWait when the op completes.
 static int __NetInetParkOp(InetSocket *inetSock, int socket, std::function<int()> run, const char *reason) {
 	SceUID tid = __KernelGetCurThread();
-	inetSock->threadID = tid;
+	if (inetSock)
+		inetSock->threadID = tid;
 	NetInetOp *op = nullptr;
 	for (auto &candidate : g_netOps) {
 		if (!candidate.active) { op = &candidate; break; }
@@ -224,24 +225,25 @@ static void __NetInetOpShutdown() {
 }
 
 // ============================================================================
-// Blocking poll support. sceNetInetPoll parks the calling PSP thread in a
-// WAITTYPE_NET wait and this recurring tick - on the emu thread, where both
-// kernel and socket state are safe to touch - re-evaluates each outstanding
-// poll set until an fd becomes ready, the timeout lapses, or a socket dies.
-// Virtual (P2P) sockets report readiness from their queues; real host fds are
-// checked with a zero-timeout select inside the tick, so no worker threads or
-// cross-thread signaling are involved and wakeups can't be lost.
+// Waiting for readiness. sceNetInetPoll and sceNetInetSelect are the same wait:
+// look at a set of sockets without blocking, and if nothing is ready and the
+// caller gave time to wait, park the PSP thread as an op like any blocking
+// recv/send/connect. The op's attempt is the same look again, so the one retry
+// tick serves them all, on the emu thread where kernel and socket state are safe
+// to touch. Virtual (P2P) sockets report readiness from their queues; real host
+// fds are checked with a zero-timeout select, so the host never blocks.
 // ============================================================================
-struct NetInetPollOp {
-	SceUID threadID = -1;
-	u32 fdsPtr = 0;
-	u32 nfds = 0;
-	s64 deadlineUs = -1; // -1 = infinite (firmware treats timeout == -1 as no deadline)
-	bool active = false;
-};
-static std::vector<NetInetPollOp> g_pollOps; // emu-thread only, no locking needed
-static int netInetPollEvent = -1;
-static const int NETINET_POLL_TICK_US = 200;
+
+// What a parked look reports: the count once anything is ready, 0 at the deadline (no errno,
+// as the firmware swallows its internal EWOULDBLOCK), and otherwise "look again".
+// deadlineUs < 0 is no deadline.
+static int __NetInetReadyOrPending(int count, s64 deadlineUs) {
+	if (count != 0)
+		return count;
+	if (deadlineUs >= 0 && (s64)CoreTiming::GetGlobalTimeUs() >= deadlineUs)
+		return 0;
+	return NETINET_OP_PENDING;
+}
 
 // Per-socket receive arrival delay.
 static const s64 RX_ARRIVAL_DELAY_US = 50000; // 50 ms (~3 frames)
@@ -325,49 +327,10 @@ static int __NetInetPollScan(SceNetInetPollfd *fdarray, u32 nfds) {
 	return count;
 }
 
+// Poll waits had a tick of their own before they became ops. A savestate from then may hold
+// one scheduled, so the event stays registered and does nothing.
+static int netInetPollEvent = -1;
 static void __NetInetPollTick(u64 userdata, int cyclesLate) {
-	bool anyActive = false;
-	const s64 now = (s64)CoreTiming::GetGlobalTimeUs();
-	for (auto &op : g_pollOps) {
-		if (!op.active)
-			continue;
-		if (!HLEKernel::VerifyWait(op.threadID, WAITTYPE_NET, op.threadID)) {
-			// The thread was released some other way (deleted, wait canceled).
-			op.active = false;
-			continue;
-		}
-		SceNetInetPollfd *fdarray = (SceNetInetPollfd *)Memory::GetPointerUnchecked(op.fdsPtr);
-		if (!fdarray) {
-			op.active = false;
-			_sce_pspnet_set_thread_errno(ERROR_INET_EFAULT, op.threadID);
-			__KernelResumeThreadFromWait(op.threadID, -1);
-			continue;
-		}
-		int count = __NetInetPollScan(fdarray, op.nfds);
-		const bool expired = op.deadlineUs >= 0 && now >= op.deadlineUs;
-		if (count != 0 || expired) {
-			// Timeout expiry is a clean 0-events result with no errno - firmware
-			// swallows the internal EWOULDBLOCK the same way.
-			op.active = false;
-			__KernelResumeThreadFromWait(op.threadID, count);
-			continue;
-		}
-		anyActive = true;
-	}
-	if (anyActive)
-		CoreTiming::ScheduleEvent(usToCycles(NETINET_POLL_TICK_US), netInetPollEvent, 0);
-}
-
-// Called from __NetInetShutdown (emu thread): release any thread still parked in poll.
-static void __NetInetPollShutdown() {
-	for (auto &op : g_pollOps) {
-		if (op.active && HLEKernel::VerifyWait(op.threadID, WAITTYPE_NET, op.threadID)) {
-			_sce_pspnet_set_thread_errno(ERROR_INET_EINTR, op.threadID);
-			__KernelResumeThreadFromWait(op.threadID, -1);
-		}
-		op.active = false;
-	}
-	g_pollOps.clear();
 }
 
 void __NetInetRegisterEvents() {
@@ -463,38 +426,12 @@ void __NetInetShutdown()
 	}
 
 	netInetInited = false;
-	__NetInetPollShutdown();
 	__NetInetOpShutdown();
 	g_socketManager.CloseAll();
 	g_inetLastErrno.clear();
 	{
 		std::lock_guard<std::mutex> guard(g_sessionPeerLock);
 		g_sessionPeers.clear();
-	}
-}
-
-void __NetInetWakeCheck(bool checkDeadlines) {
-	const s64 now = checkDeadlines ? (s64)CoreTiming::GetGlobalTimeUs() : 0;
-	for (auto &op : g_pollOps) {
-		if (!op.active)
-			continue;
-		if (!HLEKernel::VerifyWait(op.threadID, WAITTYPE_NET, op.threadID)) {
-			op.active = false;   // thread released some other way
-			continue;
-		}
-		SceNetInetPollfd *fdarray = (SceNetInetPollfd *)Memory::GetPointerUnchecked(op.fdsPtr);
-		if (!fdarray) {
-			op.active = false;
-			_sce_pspnet_set_thread_errno(ERROR_INET_EFAULT, op.threadID);
-			__KernelResumeThreadFromWait(op.threadID, -1);
-			continue;
-		}
-		int count = __NetInetPollScan(fdarray, op.nfds);
-		const bool expired = checkDeadlines && op.deadlineUs >= 0 && now >= op.deadlineUs;
-		if (count != 0 || expired) {
-			op.active = false;
-			__KernelResumeThreadFromWait(op.threadID, count);  // 0 on expiry, no errno
-		}
 	}
 }
 
@@ -720,18 +657,10 @@ public:
 };
 // FIXME: select is being used here without an inetSocket pointer
 // FIXME: nfds is number of fd(s) as in posix poll, or was it maximum fd value as in posix select? Star Wars Battlefront Renegade seems to set the nfds to 64, while Coded Arms Contagion is using 256
-int sceNetInetSelect(int nfds, u32 readfdsPtr, u32 writefdsPtr, u32 exceptfdsPtr, u32 timeoutPtr) {
-	SceNetInetFdSet	*readfds = readfdsPtr ? (SceNetInetFdSet*)Memory::GetPointerWriteOrException(readfdsPtr) : nullptr;
-	SceNetInetFdSet	*writefds = writefdsPtr ? (SceNetInetFdSet*)Memory::GetPointerWriteOrException(writefdsPtr) : nullptr;
-	SceNetInetFdSet	*exceptfds = exceptfdsPtr ? (SceNetInetFdSet*)Memory::GetPointerWriteOrException(exceptfdsPtr) : nullptr;
-	SceNetInetTimeval *timeout = timeoutPtr ? (SceNetInetTimeval*)Memory::GetPointerWriteOrException(timeoutPtr) : nullptr;
-
-	timeval tmout = {5, 543210}; // Workaround timeout value when timeout = NULL
-	if (timeout)
-	{
-		tmout.tv_sec = timeout->tv_sec;
-		tmout.tv_usec = timeout->tv_usec;
-	}
+// One look at a select: reads the three sets as the caller filled them and rewrites them with
+// what is ready. Returns how many are, or -1 with socket_errno set if the host's select failed.
+static int __NetInetSelectScan(int nfds, SceNetInetFdSet *readfds, SceNetInetFdSet *writefds, SceNetInetFdSet *exceptfds) {
+	timeval tmout = {0, 0}; // never blocks the host
 	// First, translate the specified fd_sets to host sockets.
 
 	fd_set rdfds, wrfds, exfds;
@@ -851,11 +780,9 @@ int sceNetInetSelect(int nfds, u32 readfdsPtr, u32 writefdsPtr, u32 exceptfdsPtr
 	_dbg_assert_(excnt < FD_SETSIZE);
 
 	VERBOSE_LOG(Log::sceNet, "Select(host: %d): Read count: %d, Write count: %d, Except count: %d, TimeVal: %u.%u", maxHostSocket + 1, rdcnt, wrcnt, excnt, (int)tmout.tv_sec, (int)tmout.tv_usec);
-	// TODO: Simulate blocking behaviour when timeout = NULL to prevent PPSSPP from freezing
-	// Note: select can overwrite tmout.
 	int retval = 0;
 	if (realfds > 0) // Windows returns EINVAL when you select with no FDS
-		retval = select(maxHostSocket + 1, readfds ? &rdfds : nullptr, writefds ? &wrfds : nullptr, exceptfds ? &exfds : nullptr, /*(timeout == NULL) ? NULL :*/ &tmout);
+		retval = select(maxHostSocket + 1, readfds ? &rdfds : nullptr, writefds ? &wrfds : nullptr, exceptfds ? &exfds : nullptr, &tmout);
 	int ready_count = 0; // Number of waiting FD's
 	// Convert the results back to PSP fd_sets.
 	if (readfds)
@@ -924,14 +851,47 @@ int sceNetInetSelect(int nfds, u32 readfdsPtr, u32 writefdsPtr, u32 exceptfdsPtr
 	DEBUG_LOG(Log::sceNet, "Select(host: %d): %s", maxHostSocket + 1, _log.c_str());
 
 	if (retval < 0)
+		return -1;
+	return ready_count;
+}
+
+int sceNetInetSelect(int nfds, u32 readfdsPtr, u32 writefdsPtr, u32 exceptfdsPtr, u32 timeoutPtr) {
+	SceNetInetFdSet	*readfds = readfdsPtr ? (SceNetInetFdSet*)Memory::GetPointerWriteOrException(readfdsPtr) : nullptr;
+	SceNetInetFdSet	*writefds = writefdsPtr ? (SceNetInetFdSet*)Memory::GetPointerWriteOrException(writefdsPtr) : nullptr;
+	SceNetInetFdSet	*exceptfds = exceptfdsPtr ? (SceNetInetFdSet*)Memory::GetPointerWriteOrException(exceptfdsPtr) : nullptr;
+	SceNetInetTimeval *timeout = timeoutPtr ? (SceNetInetTimeval*)Memory::GetPointerWriteOrException(timeoutPtr) : nullptr;
+
+	// A look overwrites the sets with its answer, so a later look needs what was asked.
+	SceNetInetFdSet wanted[3]{};
+	if (readfds)
+		wanted[0] = *readfds;
+	if (writefds)
+		wanted[1] = *writefds;
+	if (exceptfds)
+		wanted[2] = *exceptfds;
+
+	int count = __NetInetSelectScan(nfds, readfds, writefds, exceptfds);
+	if (count < 0)
 	{
-		// UpdateErrnoFromHost(__KernelGetCurThread(), socket_errno, __FUNCTION__);
 		_sce_pspnet_set_thread_errno(convertInetErrnoHost2PSP(socket_errno));
-		return hleLogDebug(Log::sceNet, retval);
+		return hleLogDebug(Log::sceNet, count);
 	}
-	// if (retval == 0)
-	// return hleDelayResult(hleLogDebug(Log::sceNet, retval), "workaround until blocking-socket", 500); // Using hleDelayResult as a workaround for games that need blocking-socket to be implemented (ie. Coded Arms Contagion)
-	return hleLogDebug(Log::sceNet, ready_count);
+	// A zero timeout is a pure status check. No timeout at all waits for as long as it takes.
+	const bool statusOnly = timeout && timeout->tv_sec == 0 && timeout->tv_usec == 0;
+	if (count != 0 || statusOnly)
+		return hleLogDebug(Log::sceNet, count);
+
+	const s64 deadlineUs = timeout ? (s64)CoreTiming::GetGlobalTimeUs() + (s64)timeout->tv_sec * 1000000 + (s64)timeout->tv_usec : -1;
+	return __NetInetParkOp(nullptr, -1, [nfds, readfds, writefds, exceptfds, wanted, deadlineUs]() {
+		if (readfds)
+			*readfds = wanted[0];
+		if (writefds)
+			*writefds = wanted[1];
+		if (exceptfds)
+			*exceptfds = wanted[2];
+		const int ready = __NetInetSelectScan(nfds, readfds, writefds, exceptfds);
+		return ready < 0 ? ready : __NetInetReadyOrPending(ready, deadlineUs);
+	}, "sceNetInetSelect");
 }
 
 int sceNetInetPoll(u32 fdsPtr, u32 nfds, int timeout)
@@ -968,29 +928,12 @@ int sceNetInetPoll(u32 fdsPtr, u32 nfds, int timeout)
 		return hleLogDebug(Log::sceNet, count);
 	}
 
-	// Nothing ready: park the PSP thread. The recurring tick resumes it when an fd
-	// becomes ready, the timeout lapses (result 0, no errno), or a socket dies.
-	NetInetPollOp *op = nullptr;
-	for (auto &candidate : g_pollOps) {
-		if (!candidate.active) {
-			op = &candidate;
-			break;
-		}
-	}
-	if (!op) {
-		g_pollOps.emplace_back();
-		op = &g_pollOps.back();
-	}
-	op->threadID = __KernelGetCurThread();
-	op->fdsPtr = fdsPtr;
-	op->nfds = nfds;
-	op->deadlineUs = timeout < 0 ? -1 : (s64)CoreTiming::GetGlobalTimeUs() + (s64)timeout * 1000;
-	op->active = true;
-
-	__KernelWaitCurThread(WAITTYPE_NET, op->threadID, 0, 0, false, "sceNetInetPoll");
-	if (!CoreTiming::IsScheduled(netInetPollEvent))
-		CoreTiming::ScheduleEvent(usToCycles(NETINET_POLL_TICK_US), netInetPollEvent, 0);
-	return 0;
+	// Nothing ready: park the PSP thread until an fd becomes ready, the timeout lapses
+	// (result 0, no errno), or a socket dies. -1 (and, leniently, other negatives) = no deadline.
+	const s64 deadlineUs = timeout < 0 ? -1 : (s64)CoreTiming::GetGlobalTimeUs() + (s64)timeout * 1000;
+	return __NetInetParkOp(nullptr, -1, [fdarray, nfds, deadlineUs]() {
+		return __NetInetReadyOrPending(__NetInetPollScan(fdarray, nfds), deadlineUs);
+	}, "sceNetInetPoll");
 }
 
 static int sceNetInetRecv(int socket, u32 bufPtr, u32 bufLen, u32 flags)
