@@ -1417,8 +1417,23 @@ static int sceNpMatching2GetRoomDataInternal(int ctxId, u32 reqParamPtr, u32 opt
 
 // Placeholder until args are found
 // FIXME: Return RoomDataInternal from Cache
-static int sceNpMatching2GetRoomDataInternalLocal(int ctxId) {
-	ERROR_LOG(Log::sceNp2, "UNIMPLEMENTED %s(%d) at %08x", __FUNCTION__, ctxId, currentMIPS->pc);
+// Whether an attribute id is one of those asked for. None asked for selects none.
+static bool NpAttrIdWanted(u32 attrIdPtr, u32 attrIdNum, u16 id) {
+	for (u32 i = 0; i < attrIdNum; i++) {
+		if (Memory::IsValidRange(attrIdPtr + i * 2, 2) && Memory::ReadUnchecked_U16(attrIdPtr + i * 2) == id)
+			return true;
+	}
+	return false;
+}
+
+// The room as the library last heard of it, with no request to the server (np_matching2.prx
+// 0x4adc). The members are left out. Groups and the attributes asked for go in the caller's
+// buffer, and the return value is the number of bytes of it they need, written or not.
+// The ninth argument is on the stack.
+static int sceNpMatching2GetRoomDataInternalLocal(int ctxId, u32 unused, u32 room_id_lower, u32 room_id_upper, u32 attrIdPtr, u32 attrIdNum, u32 roomPtr, u32 bufPtr, u32 unusedReg) {
+	const SceNpMatching2RoomId room_id = (u64)room_id_lower | ((u64)room_id_upper << 32);
+	const u32 bufLen = Memory::ReadUnchecked_U32(currentMIPS->r[MIPS_REG_SP]);
+	INFO_LOG(Log::sceNp2, "%s(%d, %016llx, %08x, %d, %08x, %08x, %d) at %08x", __FUNCTION__, ctxId, (unsigned long long)room_id, attrIdPtr, attrIdNum, roomPtr, bufPtr, bufLen, currentMIPS->pc);
 
 	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfcf >= v)
@@ -1427,7 +1442,73 @@ static int sceNpMatching2GetRoomDataInternalLocal(int ctxId) {
 	if (!npMatching2Inited)
 		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_NOT_INITIALIZED);
 
-	return -1;
+	auto _context = ctx.find(ctxId);
+	if (_context == ctx.end())
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND);
+
+	if (!_context->second->started.load() || !npServer)
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND, "context not started");
+
+	NpRoomDataInternal room;
+	if (!npServer->cache.GetRoom(room_id, &room))
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND);
+
+	const u32 pad = (4 - (bufPtr & 3)) & 3;
+	const u32 groupBytes = (u32)room.roomGroup.size() * sizeof(SceNpMatching2RoomGroup);
+	u32 attrNum = 0, dataBytes = 0;
+	for (const auto &attr : room.roomBinAttrInternal) {
+		if (NpAttrIdWanted(attrIdPtr, attrIdNum, attr.data.id)) {
+			attrNum++;
+			dataBytes += (u32)attr.data.data.size();
+		}
+	}
+	const u32 need = pad + groupBytes + attrNum * sizeof(SceNpMatching2RoomBinAttrInternal) + dataBytes;
+	if (roomPtr == 0 || need > bufLen)
+		return hleLogInfo(Log::sceNp2, (int)need, "size only");
+	if (!Memory::IsValidRange(roomPtr, sizeof(SceNpMatching2RoomDataInternal)) || !Memory::IsValidRange(bufPtr, need))
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_INVALID_ARGUMENT);
+
+	Memory::Memset(roomPtr, 0, sizeof(SceNpMatching2RoomDataInternal));
+	Memory::Memset(bufPtr, 0, need);
+	auto sce = PSPPointer<SceNpMatching2RoomDataInternal>::Create(roomPtr);
+	sce->serverId = room.serverId;
+	sce->worldId = room.worldId;
+	sce->lobbyId = room.lobbyId;
+	sce->roomId = room.roomId;
+	sce->passwordSlotMask = room.passwordSlotMask;
+	sce->maxSlot = room.maxSlot;
+	sce->memberList.membersNum = (u32)room.members.size();
+	sce->flagAttr = room.flagAttr;
+
+	u32 at = bufPtr + pad;
+	if (!room.roomGroup.empty()) {
+		sce->roomGroup = PSPPointer<SceNpMatching2RoomGroup>::Create(at);
+		sce->roomGroupNum = (u32)room.roomGroup.size();
+		for (u32 i = 0; i < sce->roomGroupNum; i++) {
+			NpMatching2Cache::CopyRoomGroup(room.roomGroup[i], sce->roomGroup + i);
+		}
+		at += groupBytes;
+	}
+	if (attrNum != 0) {
+		sce->roomBinAttrInternal = PSPPointer<SceNpMatching2RoomBinAttrInternal>::Create(at);
+		sce->roomBinAttrInternalNum = attrNum;
+		u32 dataAt = at + attrNum * sizeof(SceNpMatching2RoomBinAttrInternal);
+		u32 i = 0;
+		for (const auto &attr : room.roomBinAttrInternal) {
+			if (!NpAttrIdWanted(attrIdPtr, attrIdNum, attr.data.id))
+				continue;
+			auto out = sce->roomBinAttrInternal + i++;
+			out->updateDate.tick = attr.updateDate;
+			out->updateMemberId = attr.updateMemberId;
+			out->data.id = attr.data.id;
+			out->data.size = (u32)attr.data.data.size();
+			out->data.ptr = PSPPointer<u8>::Create(dataAt);
+			if (!attr.data.data.empty())
+				Memory::MemcpyUnchecked(dataAt, attr.data.data.data(), (u32)attr.data.data.size());
+			dataAt += (u32)attr.data.data.size();
+		}
+	}
+	return hleLogInfo(Log::sceNp2, (int)need);
 }
 
 /* Similar to sceNpMatching2SetRoomDataInternal, but stores the information externally
@@ -2634,13 +2715,96 @@ static int sceNpMatching2SetRoomMemberDataInternal(int ctxId, u32 reqParamPtr, u
  * @param bufLen ?
  * @return 0; or System Error
  */
-static int sceNpMatching2GetRoomMemberDataInternalLocal(int ctxId, u32 room_id_lower, u32 room_id_upper, u32 memberId, u32 attrId, u32 attrIdNum, u32 memberPtr, u32 bufPtr, u32 bufLen)
+static int sceNpMatching2GetRoomMemberDataInternalLocal(int ctxId, u32 unused, u32 room_id_lower, u32 room_id_upper, u32 memberId, u32 attrIdPtr, u32 attrIdNum, u32 memberPtr, u32 unusedReg)
 {
-	SceNpMatching2RoomId room_id = (u64)room_id_lower | (u64)room_id_upper >> 32;
-	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d, %08x, %08x, %08x, %08x, %08x, %08x, %08x, %08x) at %08x", __FUNCTION__, ctxId, room_id, memberId, attrId, attrIdNum, memberPtr, bufPtr, bufLen, currentMIPS->pc);
+	// np_matching2.prx 0x1ea0, 0x29d0, 0x4f58. The room id is in a2:a3 and the last two
+	// arguments are on the stack.
+	const SceNpMatching2RoomId room_id = (u64)room_id_lower | ((u64)room_id_upper << 32);
+	const u32 bufPtr = Memory::ReadUnchecked_U32(currentMIPS->r[MIPS_REG_SP]);
+	const u32 bufLen = Memory::ReadUnchecked_U32(currentMIPS->r[MIPS_REG_SP] + 4);
+	memberId &= 0xFFFF;
+	INFO_LOG(Log::sceNp2, "%s(%d, %016llx, %d, %08x, %d, %08x, %08x, %d) at %08x", __FUNCTION__, ctxId, (unsigned long long)room_id, memberId, attrIdPtr, attrIdNum, memberPtr, bufPtr, bufLen, currentMIPS->pc);
 
-	_dbg_assert_msg_(false, "FoxLovesYou is looking for more information about this system call!");
-	return SCE_NP_MATCHING2_OKAY;
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
+	if (0xfcf >= v)
+		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
+
+	if (!npMatching2Inited)
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_NOT_INITIALIZED);
+
+	// The firmware also wants each part of a PSN room id to be non-zero. RPCN counts its rooms
+	// from 1, so only an empty id is turned away.
+	if (room_id == 0)
+		return hleLogError(Log::sceNp2, 0x80550cc2, "invalid room id");
+	if (memberId == 0)
+		return hleLogError(Log::sceNp2, 0x80550ca9, "invalid member id");
+	// A member has the one attribute.
+	if (attrIdPtr != 0) {
+		for (u32 i = 0; i < attrIdNum; i++) {
+			if (!Memory::IsValidRange(attrIdPtr + i * 2, 2) || Memory::ReadUnchecked_U16(attrIdPtr + i * 2) != SCE_NP_MATCHING2_ROOMMEMBER_BIN_ATTR_INTERNAL_1_ID)
+				return hleLogError(Log::sceNp2, 0x80550cc5, "invalid attribute id");
+		}
+	}
+
+	auto _context = ctx.find(ctxId);
+	if (_context == ctx.end())
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND);
+
+	if (!_context->second->started.load() || !npServer)
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND, "context not started");
+
+	if (!npServer->cache.Exists(room_id))
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND);
+
+	NpRoomMemberDataInternal member;
+	if (!npServer->cache.GetMember(room_id, (SceNpMatching2RoomMemberId)memberId, &member))
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_ROOM_MEMBER_NOT_FOUND);
+
+	const u32 pad = (4 - (bufPtr & 3)) & 3;
+	u32 attrNum = 0, dataBytes = 0;
+	for (const auto &attr : member.roomMemberBinAttrInternal) {
+		if (NpAttrIdWanted(attrIdPtr, attrIdNum, attr.data.id)) {
+			attrNum++;
+			dataBytes += (u32)attr.data.data.size();
+		}
+	}
+	const u32 need = pad + attrNum * sizeof(SceNpMatching2RoomMemberBinAttrInternal) + dataBytes;
+	if (memberPtr == 0 || need > bufLen)
+		return hleLogInfo(Log::sceNp2, (int)need, "size only");
+	if (!Memory::IsValidRange(memberPtr, sizeof(SceNpMatching2RoomMemberDataInternal)) || (need != 0 && !Memory::IsValidRange(bufPtr, need)))
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_INVALID_ARGUMENT);
+
+	// The firmware's copy keeps its own pointers to the online name, avatar and group. Ours
+	// has nowhere lasting to point them, so they are left null.
+	Memory::Memset(memberPtr, 0, sizeof(SceNpMatching2RoomMemberDataInternal));
+	auto sce = PSPPointer<SceNpMatching2RoomMemberDataInternal>::Create(memberPtr);
+	sce->userInfo.npId = member.userInfo.npId;
+	sce->joinDate.tick = member.joinDate;
+	sce->memberId = member.memberId;
+	sce->teamId = member.teamId;
+	sce->natType = member.natType;
+	sce->flagAttr = member.flagAttr;
+	if (attrNum != 0) {
+		Memory::Memset(bufPtr, 0, need);
+		const u32 at = bufPtr + pad;
+		sce->roomMemberBinAttrInternal = PSPPointer<SceNpMatching2RoomMemberBinAttrInternal>::Create(at);
+		sce->roomMemberBinAttrInternalNum = attrNum;
+		u32 dataAt = at + attrNum * sizeof(SceNpMatching2RoomMemberBinAttrInternal);
+		u32 i = 0;
+		for (const auto &attr : member.roomMemberBinAttrInternal) {
+			if (!NpAttrIdWanted(attrIdPtr, attrIdNum, attr.data.id))
+				continue;
+			auto out = sce->roomMemberBinAttrInternal + i++;
+			out->updateDate.tick = attr.updateDate;
+			out->data.id = attr.data.id;
+			out->data.size = (u32)attr.data.data.size();
+			out->data.ptr = PSPPointer<u8>::Create(dataAt);
+			if (!attr.data.data.empty())
+				Memory::MemcpyUnchecked(dataAt, attr.data.data.data(), (u32)attr.data.data.size());
+			dataAt += (u32)attr.data.data.size();
+		}
+	}
+	return hleLogInfo(Log::sceNp2, (int)need);
 }
 
 /* Gets a members data from an Internal source
@@ -2852,7 +3016,7 @@ const HLEFunction sceNpMatching2[] = {
 	{0xD13491AB, &WrapI_IU<sceNpMatching2SetDefaultRoomMessageOptParam>,	"sceNpMatching2SetDefaultRoomMessageOptParam",	'i', "ix"    },
 	{0xE6C93DBD, &WrapI_IUUU<sceNpMatching2SetRoomDataInternal>,			"sceNpMatching2SetRoomDataInternal",			'i', "ixxx"   },
 	{0xE313E586, &WrapI_IUUU<sceNpMatching2GetRoomDataInternal>,			"sceNpMatching2GetRoomDataInternal",			'i', "ixxx"   },
-	{0xEF683F4F, &WrapI_I<sceNpMatching2GetRoomDataInternalLocal>,			"sceNpMatching2GetRoomDataInternalLocal",		'i', ""       },
+	{0xEF683F4F, &WrapI_IUUUUUUUU<sceNpMatching2GetRoomDataInternalLocal>,	"sceNpMatching2GetRoomDataInternalLocal",		'i', "ixxxxxxx"   },
 	{0xD7D4AEB2, &WrapI_IUUU<sceNpMatching2SetRoomDataExternal>,			"sceNpMatching2SetRoomDataExternal",			'i', "ixxx"   },
 	{0x12C5A111, &WrapI_IUUU<sceNpMatching2GetRoomDataExternalList>,		"sceNpMatching2GetRoomDataExternalList",		'i', "ixxx"   },
 	{0xF739BE92, &WrapI_IUUU<sceNpMatching2GetRoomPasswordLocal>,			"sceNpMatching2GetRoomPasswordLocal",			'i', "ixxx"   },
