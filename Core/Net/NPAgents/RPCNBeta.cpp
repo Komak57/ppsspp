@@ -3367,6 +3367,18 @@ namespace net {
 		}
 		case NotificationType::UserLeftRoom:
 		{
+			// NOT HANDLED BY RPCN: when the member who left owned the room, the others are
+			// never told who owns it now. PSN sent a notification of its own for that
+			// (np_matching2.prx 0x12648: server message 0x3212, room event 0x1105
+			// RoomOwnerChanged, carrying the previous and the new owner), and a game with a
+			// room created OWNER_AUTO_GRANT waits for it: Fat Princess keeps sending to the
+			// old host for 20 seconds after it has gone and then leaves.
+			// RPCN does pass the room on (room_manager.rs leave_room: the succession list,
+			// else a random member, and that member's owner flag is set) and sends only this
+			// UserLeftRoom. It needs a RoomOwnerChanged notification to the remaining members
+			// with roomId, prevOwner, newOwner and the room password when there is one. A
+			// client can only make up for it by asking for the room again, and with three or
+			// more members every one of them has to ask to agree on the same owner.
 			WARN_LOG(Log::Signaling, "NOTI UserLeftRoom");
 			NpRoomMemberUpdateInfo info;
 			info.roomId = resp.stream->get<u64>();
