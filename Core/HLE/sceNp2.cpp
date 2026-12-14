@@ -175,12 +175,12 @@ int InvokeAsyncCallbacks() {
 			event.args[0], event.args[1], event.args[2], event.args[3], event.args[4], event.args[5]);
 		break;
 	case SCE_NP_MATCHING2_ROOM_EVENT:
-		NOTICE_LOG(Log::sceNp2, "SceNpMatching2RoomEventCallback - %s_%08x(ctxId: %d, roomId: %llu, memberId: %d, requestEvent: %08x, dataPtr: %08x, argPtr: %08x)", EventToString(event.event_type).c_str(), event.handler.cb.ptr,
-			event.args[0], ((u64)event.args[1] | (u64)event.args[2] >> 32), event.args[3], event.args[4], event.args[5], event.args[6]);
+		NOTICE_LOG(Log::sceNp2, "SceNpMatching2RoomEventCallback - %s_%08x(ctxId: %d, roomId: %llu, requestEvent: %08x, dataPtr: %08x, argPtr: %08x)", EventToString(event.event_type).c_str(), event.handler.cb.ptr,
+			event.args[0], ((u64)event.args[2] | ((u64)event.args[3] << 32)), event.args[4], event.args[5], event.args[6]);
 		break;
 	case SCE_NP_MATCHING2_ROOM_MSG_EVENT:
 		NOTICE_LOG(Log::sceNp2, "SceNpMatching2RoomMessageCallback - %s_%08x(ctxId: %d, roomId: %llu, param_4: %d, memberId: %d, event: %08x, dataPtr: %08x, argPtr: %08x)", EventToString(event.event_type).c_str(), event.handler.cb.ptr,
-			event.args[0], ((u64)event.args[1] | (u64)event.args[2] >> 32), event.args[3], event.args[4], event.args[5], event.args[6], event.args[7]);
+			event.args[0], ((u64)event.args[2] | ((u64)event.args[3] << 32)), event.args[1], event.args[4], event.args[5], event.args[6], event.args[7]);
 		break;
 	case SCE_NP_MATCHING2_LOBBY_EVENT:
 		ERROR_LOG(Log::sceNp2, "UNIMPLEMENTED SceNpMatching2LobbyEventCallback - %s_%08x(ctxId: %d)", EventToString(event.event_type).c_str(), event.handler.cb.ptr, event.args[0]);
@@ -454,9 +454,11 @@ int notifyRoomMessageHandler(SceNpMatching2RoomId room_id, SceNpMatching2RoomMem
 
 	u32 args[8];
 	args[0] = 0;		// ContextID
-	args[1] = (u32)(room_id & 0xFFFFFFFF);	// room_id.lower
-	args[2] = (u32)(room_id >> 32);			// room_id.upper
-	args[3] = 0;		// param_4? Ingored by PSP2i
+	// A 64-bit argument starts on an even register, so a1 is padding and the room id is a2:a3.
+	// Ace Combat: Joint Assault compares a2:a3 with its own room id and drops the event otherwise.
+	args[1] = 0;
+	args[2] = (u32)(room_id & 0xFFFFFFFF);	// room_id.lower
+	args[3] = (u32)(room_id >> 32);			// room_id.upper
 	args[4] = memberId;	// MemberID
 	args[5] = requestEvent;// Event [SCE_NP_MATCHING2_ROOM_MSG_EVENT_ChatMessage / SCE_NP_MATCHING2_ROOM_MSG_EVENT_Message]
 	args[6] = dataPtr;	// Message
@@ -465,7 +467,7 @@ int notifyRoomMessageHandler(SceNpMatching2RoomId room_id, SceNpMatching2RoomMem
 	// Consume if the event handler has no callback
 	if (handler == nullptr) {
 		NOTICE_LOG(Log::sceNp2, "notifyRoomMessageHandler - Destroying %s_EMPTY(ctxId: %d, roomId: %llu, param_4: %d, memberId: %d, requestEvent: %d, dataPtr: %08x, cbArgPtr: %08x)", EventToString(SCE_NP_MATCHING2_ROOM_MSG_EVENT).c_str(),
-			args[0], ((u64)args[1] | (u64)args[2] >> 32), args[3], args[4], args[5], args[6], args[7]);
+			args[0], ((u64)args[2] | ((u64)args[3] << 32)), args[1], args[4], args[5], args[6], args[7]);
 		return 0;
 	}
 	args[0] = handler->ctx_id;
@@ -474,7 +476,7 @@ int notifyRoomMessageHandler(SceNpMatching2RoomId room_id, SceNpMatching2RoomMem
 	npMatching2Events.push_back(NpMatching2Args(*handler, 8, args, SCE_NP_MATCHING2_ROOM_MSG_EVENT));
 
 	NOTICE_LOG(Log::sceNp2, "notifyRoomMessageHandler - %s_%08x(ctxId: %d, roomId: %llu, param_4: %d, memberId: %d, requestEvent: %d, dataPtr: %08x, cbArgPtr: %08x)", EventToString(SCE_NP_MATCHING2_ROOM_MSG_EVENT).c_str(), handler->cb.ptr,
-		args[0], ((u64)args[1] | (u64)args[2] >> 32), args[3], args[4], args[5], args[6], args[7]);
+		args[0], ((u64)args[2] | ((u64)args[3] << 32)), args[1], args[4], args[5], args[6], args[7]);
 	
 	// __NpMatching2WakeThread();
 	return 0;
@@ -499,9 +501,13 @@ int notifyRoomEventHandler(SceNpMatching2RoomId room_id, SceNpMatching2RoomMembe
 
 	u32 args[7];
 	args[0] = 0;	// ContextID
-	args[1] = (u32)(room_id & 0xFFFFFFFF);	// room_id.lower
-	args[2] = (u32)(room_id >> 32);			// room_id.upper
-	args[3] = memberId;	// MemberID?
+	// The callback is (ctxId, roomId, event, data, arg). A 64-bit argument starts on an even
+	// register, so a1 is padding and the room id is a2:a3; there is no member id. Ace Combat:
+	// Joint Assault (0897dc60) compares a2:a3 with its own room id and drops the event
+	// otherwise, and PSP2i (handleMemberJoined 08cb4028) builds a kick request's room id from them.
+	args[1] = 0;
+	args[2] = (u32)(room_id & 0xFFFFFFFF);	// room_id.lower
+	args[3] = (u32)(room_id >> 32);			// room_id.upper
 	args[4] = event;	// Event
 	args[5] = dataPtr;	// ErrorCode
 	args[6] = 0;		// Request Arguments
@@ -509,7 +515,7 @@ int notifyRoomEventHandler(SceNpMatching2RoomId room_id, SceNpMatching2RoomMembe
 	// Consume if the event handler has no callback
 	if (handler == nullptr) {
 		NOTICE_LOG(Log::sceNp2, "notifyRoomEventHandler - Destroying %s_EMPTY(ctxId: %d, roomId: %llu, memberId: %d, event: %d, dataPtr: %08x, cbArgPtr: %08x)", EventToString(SCE_NP_MATCHING2_ROOM_EVENT).c_str(),
-			args[0], ((u64)args[1] | (u64)args[2] >> 32), args[3], args[4], args[5], 0);
+			args[0], ((u64)args[2] | ((u64)args[3] << 32)), memberId, args[4], args[5], 0);
 		return 0;
 	}
 
@@ -519,7 +525,7 @@ int notifyRoomEventHandler(SceNpMatching2RoomId room_id, SceNpMatching2RoomMembe
 	npMatching2Events.push_back(NpMatching2Args(*handler, 7, args, SCE_NP_MATCHING2_ROOM_EVENT));
 
 	NOTICE_LOG(Log::sceNp2, "notifyRoomEventHandler - %s_%08x(ctxId: %d, roomId: %llu, memberId: %d, event: %d, dataPtr: %08x, cbArgPtr: %08x)", EventToString(SCE_NP_MATCHING2_ROOM_EVENT).c_str(), handler->cb.ptr,
-		args[0], ((u64)args[1] | (u64)args[2] >> 32), args[3], args[4], args[5], args[6]);
+		args[0], ((u64)args[2] | ((u64)args[3] << 32)), memberId, args[4], args[5], args[6]);
 
 	// __NpMatching2WakeThread();
 	return 0;
