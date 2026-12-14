@@ -407,11 +407,11 @@ u32 NpMatching2Cache::CopyRoomDataInternalUpdateInfo(const NpRoomDataInternalUpd
 	}
 	if (!h.newRoomBinAttrInternal.empty()) {
 		sce->newRoomBinAttrInternalNum = (u32)h.newRoomBinAttrInternal.size();
-		sce->newRoomBinAttrInternal = NpAlloc<SceNpMatching2RoomBinAttrInternal>(sce->newRoomBinAttrInternalNum);
+		sce->newRoomBinAttrInternal = NpAlloc<PSPPointer<SceNpMatching2RoomBinAttrInternal>>(sce->newRoomBinAttrInternalNum);
 		for (u32 i = 0; i < sce->newRoomBinAttrInternalNum; i++) {
 			for (u32 j = 0; j < room->roomBinAttrInternalNum; j++) {
 				if (room->roomBinAttrInternal[j].data.id == h.newRoomBinAttrInternal[i]) {
-					sce->newRoomBinAttrInternal[i] = room->roomBinAttrInternal[j];
+					sce->newRoomBinAttrInternal[i] = room->roomBinAttrInternal + j;
 					break;
 				}
 			}
@@ -437,11 +437,11 @@ u32 NpMatching2Cache::CopyRoomMemberDataInternalUpdateInfo(const NpRoomMemberDat
 	}
 	if (!h.newRoomMemberBinAttrInternal.empty()) {
 		sce->newRoomMemberBinAttrInternalNum = (u32)h.newRoomMemberBinAttrInternal.size();
-		sce->newRoomMemberBinAttrInternal = NpAlloc<SceNpMatching2RoomMemberBinAttrInternal>(sce->newRoomMemberBinAttrInternalNum);
+		sce->newRoomMemberBinAttrInternal = NpAlloc<PSPPointer<SceNpMatching2RoomMemberBinAttrInternal>>(sce->newRoomMemberBinAttrInternalNum);
 		for (u32 i = 0; i < sce->newRoomMemberBinAttrInternalNum; i++) {
 			for (u32 j = 0; j < member->roomMemberBinAttrInternalNum; j++) {
 				if (member->roomMemberBinAttrInternal[j].data.id == h.newRoomMemberBinAttrInternal[i]) {
-					sce->newRoomMemberBinAttrInternal[i] = member->roomMemberBinAttrInternal[j];
+					sce->newRoomMemberBinAttrInternal[i] = member->roomMemberBinAttrInternal + j;
 					break;
 				}
 			}

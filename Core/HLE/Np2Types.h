@@ -1543,7 +1543,9 @@ struct SceNpMatching2RoomDataInternalUpdateInfo
 	PSPPointer<SceNpMatching2RoomPasswordSlotMask> prevRoomPasswordSlotMask;
 	PSPPointer<SceNpMatching2RoomGroup> newRoomGroup;
 	u32 newRoomGroupNum;
-	PSPPointer<SceNpMatching2RoomBinAttrInternal> newRoomBinAttrInternal;
+	// A list of pointers into newRoomDataInternal's attributes, one per attribute that changed
+	// (Ace Combat: Joint Assault 0897d2a0 reads each entry as a pointer).
+	PSPPointer<PSPPointer<SceNpMatching2RoomBinAttrInternal>> newRoomBinAttrInternal;
 	u32 newRoomBinAttrInternalNum;
 };
 
@@ -1554,7 +1556,8 @@ struct SceNpMatching2RoomMemberDataInternalUpdateInfo
 	PSPPointer<SceNpMatching2FlagAttr> newFlagAttr;
 	PSPPointer<SceNpMatching2FlagAttr> prevFlagAttr;
 	PSPPointer<SceNpMatching2TeamId> newTeamId;
-	PSPPointer<SceNpMatching2RoomMemberBinAttrInternal> newRoomMemberBinAttrInternal;
+	// A list of pointers into newRoomMemberDataInternal's attributes, as above (0897afe8).
+	PSPPointer<PSPPointer<SceNpMatching2RoomMemberBinAttrInternal>> newRoomMemberBinAttrInternal;
 	u32 newRoomMemberBinAttrInternalNum;
 };
 
