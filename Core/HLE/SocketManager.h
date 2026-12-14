@@ -132,6 +132,11 @@ union VirtualSockAddr {
 // [VPORT_HEADER][payload] - the receiver matches vport 0 on the 3-byte header
 // alone before ever looking for this extension.
 const int VPKT_HEADER_SIZE = 11;
+// The most one P2P datagram may be on the wire, headers included, and so the most a receiver
+// has to have room for. A longer stream send goes out as several packets; a longer datagram
+// send is refused, since a datagram can't arrive in pieces.
+const int P2P_MAX_DATAGRAM = 0x3000;
+const int P2P_MAX_PAYLOAD = P2P_MAX_DATAGRAM - VPORT_HEADER_SIZE - VPKT_HEADER_SIZE;
 
 // Packet structure for virtual socket queuing
 struct VirtualPacket {
