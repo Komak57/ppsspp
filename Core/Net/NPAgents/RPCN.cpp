@@ -237,8 +237,8 @@ namespace net {
 					case CommandType::SetRoomDataInternal: SetRoomDataInternal_Reply(ctxId, reqId, buf); break;
 					case CommandType::SetRoomDataExternal: SetRoomDataExternal_Reply(ctxId, reqId, buf); break;
 					case CommandType::GetRoomDataExternalList: GetRoomDataExternalList_Reply(ctxId, reqId, buf); break;
-					case CommandType::SetRoomMemberDataInternal: SetRoomDataInternal_Reply(ctxId, reqId, buf); break;
-					case CommandType::GetRoomMemberDataInternal: GetRoomDataInternal_Reply(ctxId, reqId, buf); break;
+					case CommandType::SetRoomMemberDataInternal: SetRoomMemberDataInternal_Reply(ctxId, reqId, buf); break;
+					case CommandType::GetRoomMemberDataInternal: GetRoomMemberDataInternal_Reply(ctxId, reqId, buf); break;
 					case CommandType::SendRoomMessage: SendRoomMessage_Reply(ctxId, reqId, buf); break;
 					case CommandType::SetUserInfo: SetUserInfo_Reply(ctxId, reqId, buf); break;
 					case CommandType::RequestSignalingInfos: RequestSignalingInfo_Reply(ctxId, reqId, buf); break;
@@ -1888,12 +1888,12 @@ namespace net {
 
 		auto _context = ctx.find(ctxId);
 		if (_context == ctx.end())
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND, 0); // "Context not Found"
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND, 0); // "Context not Found"
 
 		const auto* resp_data = resp.stream->get_flatbuffer<RoomMemberDataInternal>();
 
 		if (resp.stream->is_error())
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0);
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0);
 
 		u32 alloc = sizeof(SceNpMatching2GetRoomMemberDataInternalResponse);
 		auto mdata_resp = PSPPointer<SceNpMatching2GetRoomMemberDataInternalResponse>::Create(np_memory.Alloc(alloc));
