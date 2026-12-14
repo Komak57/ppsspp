@@ -1365,8 +1365,14 @@ namespace net {
         // that this player's connection is dead and nothing more. PSP2i takes an error code
         // here as its own Infra error (matching2_room_signaling_cbfunc 08cb35fc) and leaves
         // the room it was in.
-        if (si->state != SIG_STATE_ESTABLISHED)
+        if (si->state != SIG_STATE_ESTABLISHED) {
+            // The player is told what the game is not. Leaving in the middle of it is no failure.
+            if (error_code != SCE_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_MYSELF && error_code != SCE_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_PEER) {
+                auto n = GetI18NCategory(I18NCat::NETWORKING);
+                g_OSD.Show(OSDType::MESSAGE_WARNING, std::string(n->T("SH: Player Failed to Connect")) + std::string(" [") + si->npid.ToString() + std::string("]"), 0.0f, "userjoinroom");
+            }
             error_code = SCE_NP_MATCHING2_OKAY;
+        }
 
         si->state = SIG_STATE_DEAD;
         si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_INACTIVE;
