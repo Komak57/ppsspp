@@ -225,6 +225,7 @@ namespace net {
 						else
 							ERROR_LOG(Log::sceNet, "RPCN Read Error 0x0%01X: %s", buf.error, PacketTypeNames[buf.error]);
 					}
+					INFO_LOG(Log::Matching, "REPLY to command %d (ctx %d, req %08x): error %d, %d bytes", (int)header.command, ctxId, reqId, buf.error, (int)buf.data.size());
 					switch ((CommandType)header.command) {
 					case CommandType::GetServerList: GetServers_Reply(ctxId, reqId, buf); break;
 					case CommandType::GetWorldList: GetWorldInfo_Reply(ctxId, reqId, buf); break;
@@ -913,6 +914,7 @@ namespace net {
 		u32 addr = RPCNHelpers::RegisterIp(sigAddr->ip());
 		u16 port = sigAddr->port();
 
+		INFO_LOG(Log::Matching, "RequestSignalingInfo reply: connection %u is at %s:%d", conn_id, ip2str(addr).c_str(), port);
 		sigServer->connect(conn_id, addr, port);
 
 		// ctxId here is the isNetInfo gate packed into the high uid slot by
@@ -1477,6 +1479,7 @@ namespace net {
 
 		//memcpy(resp, &_resp.data, sizeof(u64));
 		SceNpMatching2RoomId roomId = resp.stream->get<SceNpMatching2RoomId>();
+		INFO_LOG(Log::Matching, "LeaveRoom reply: roomId %llu", (unsigned long long)roomId);
 		if (resp.stream->is_error()) {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_LeaveRoom, SCE_NP_MATCHING2_SIGNALING_ERROR_PARSER_FAILED, 0);
 		}
@@ -3290,6 +3293,7 @@ namespace net {
 			}
 			// Cache new Room Member
 			cache.SetMember(info.roomId, member);
+			NpPrint(info);
 
 			// We initiate signaling if necessary
 			if (const auto* peer = notification->signaling()) {
@@ -3329,6 +3333,7 @@ namespace net {
 			const NpRoomMemberDataInternal& member = info.roomMemberDataInternal;
 
 			NOTICE_LOG(Log::Signaling, "NOTI UserLeftRoom User %s(%d) left room(%d)", member.userInfo.npId.ToString().c_str(), member.memberId, info.roomId);
+			NpPrint(info);
 
 			// Ensures we do not call the callback if the room is not in the cache(ie we left the room already)
 			if (!cache.Exists(info.roomId)) {
@@ -3365,6 +3370,7 @@ namespace net {
 
 			NOTICE_LOG(Log::Signaling, "NOTI RoomDestroyed Received notification that room(%d) was destroyed", info.roomId);
 			sigServer->DisconnectUsers(info.roomId);
+			NpPrint(info);
 			return __NpMatching2ReceiveNotification(NpNotificationType::RoomDestroyed, &info);
 		}
 		case NotificationType::UpdatedRoomDataInternal:
@@ -3387,6 +3393,7 @@ namespace net {
 			cache.UpdateRoom(info.newRoomDataInternal);
 
 			NOTICE_LOG(Log::Signaling, "NOTI Received notification that room(%d)'s data was updated", info.roomId);
+			NpPrint(info);
 			return __NpMatching2ReceiveNotification(NpNotificationType::UpdatedRoomDataInternal, &info);
 		}
 		case NotificationType::UpdatedRoomMemberDataInternal:
@@ -3413,6 +3420,7 @@ namespace net {
 			cache.SetMember(info.roomId, member);
 
 			NOTICE_LOG(Log::Signaling, "NOTI User %s(%d) data was updated for room (%d)", member.userInfo.npId.ToString().c_str(), member.memberId, info.roomId);
+			NpPrint(info);
 			return __NpMatching2ReceiveNotification(NpNotificationType::UpdatedRoomMemberDataInternal, &info);
 		}
 		case NotificationType::RoomMessageReceived:
@@ -3449,6 +3457,7 @@ namespace net {
 					info.dst.pop_back();
 				}
 			}
+			NpPrint(info);
 			if (info.kind == NpRoomMessageKind::Signaling)
 				return sceNpSignalingReceiveRelay(info);
 			return __NpMatching2ReceiveNotification(info.kind == NpRoomMessageKind::Chat ? NpNotificationType::RoomChatMessageReceived : NpNotificationType::RoomMessageReceived, &info);

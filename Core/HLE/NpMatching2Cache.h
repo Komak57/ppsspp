@@ -18,6 +18,7 @@
 #pragma once
 
 #include <mutex>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -164,6 +165,20 @@ struct NpRoomMessageInfo {
 	NpUserInfo srcMember;
 	std::vector<u8> msg;
 };
+
+// Every field of a host structure, to the log at Info level. A backend calls these with what a
+// server sent, before any of it is turned into what the game sees.
+void NpPrint(const NpBinAttr &attr);
+void NpPrint(const NpUserInfo &user);
+void NpPrint(const NpRoomGroup &group);
+void NpPrint(const NpRoomMemberDataInternal &member);
+void NpPrint(const NpRoomDataInternal &room);
+void NpPrint(const NpRoomMemberUpdateInfo &info);
+void NpPrint(const NpRoomUpdateInfo &info);
+void NpPrint(const NpRoomDataInternalUpdateInfo &info);
+void NpPrint(const NpRoomMemberDataInternalUpdateInfo &info);
+void NpPrint(const NpRoomMessageInfo &info);
+void NpPrint(const NpRoomMessageSend &send);
 
 // Zeroed PSP memory for `count` of T.
 template <typename T>

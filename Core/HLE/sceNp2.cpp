@@ -1072,6 +1072,8 @@ static int sceNpMatching2GetServerInfo(int ctxId, u32 serverIdPtr, u32 optParamP
 	// Server ID is a 16-bit variable according to JPCSP
 	// PSP2i says this is a 16-bit request struct where only the 16-bit server id is allocated
 	auto serverReq = PSPPointer<SceNpMatching2GetServerInfoRequest>::Create(serverIdPtr);
+	if (serverReq.IsValid())
+		print_SceNpMatching2GetServerInfoRequest(serverReq);
 	//SceNpMatching2ServerId serverId = Memory::Read_U16(serverIdPtr);
 
 	// Check server status
@@ -1335,6 +1337,8 @@ static int sceNpMatching2LeaveRoom(int ctxId, u32 reqParamPtr, u32 optParamPtr, 
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_LeaveRoom, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
 
 	auto req = PSPPointer<SceNpMatching2LeaveRoomRequest>::Create(reqParamPtr);
+	if (req.IsValid())
+		print_SceNpMatching2LeaveRoomRequest(req);
 	int ret = npServer->LeaveRoom(ctxId, request_id, req);
 
 	// hleEatCycles(30000);
@@ -1379,6 +1383,8 @@ static int sceNpMatching2GetRoomDataInternal(int ctxId, u32 reqParamPtr, u32 opt
 
 
 	auto req = PSPPointer<SceNpMatching2GetRoomDataInternalRequest>::Create(reqParamPtr);
+	if (req.IsValid())
+		print_SceNpMatching2GetRoomDataInternalRequest(req);
 	//Memory::Memcpy(&req, reqParamPtr, sizeof(req));
 
 	INFO_LOG(Log::sceNp2, "SceNpMatching2GetRoomDataInternalRequest(%08X)", req.ptr);
@@ -1512,6 +1518,7 @@ int __NpMatching2SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2Re
 		std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
 		npRoomMessageKinds[reqId] = send.kind;
 	}
+	NpPrint(send);
 	npServer->SendRoomMessage(ctxId, reqId, send);
 	return SCE_NP_MATCHING2_OKAY;
 }
@@ -1790,6 +1797,8 @@ static int sceNpMatching2SetUserInfo(int ctxId, u32 reqParamPtr, u32 optParamPtr
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_SetUserInfo, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
 
 	auto req = PSPPointer<SceNpMatching2SetUserInfoRequest>::Create(reqParamPtr);
+	if (req.IsValid())
+		print_SceNpMatching2SetUserInfoRequest(req);
 
 	int ret = npServer->SetUserInfo(ctxId, request_id, req);
 
@@ -1831,6 +1840,8 @@ static int sceNpMatching2GetUserInfoList(int ctxId, u32 reqParamPtr, u32 optPara
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
 
 	auto req = PSPPointer<SceNpMatching2GetUserInfoListRequest>::Create(reqParamPtr);
+	if (req.IsValid())
+		print_SceNpMatching2GetUserInfoListRequest(req);
 
 	// FIXME: GetUserInfoList does not yet exist in RPCN, or is otherwise unimplemented
 	//int ret = npServer->GetUserInfo(ctxId, request_id, req);
@@ -2486,6 +2497,8 @@ static int sceNpMatching2GrantRoomOwner(int ctxId, u32 reqParamPtr, u32 optParam
 {
 	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d, %08x, %08x, %08x[%08x]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
+	if (Memory::IsValidRange(reqParamPtr, sizeof(SceNpMatching2GrantRoomOwnerRequest)))
+		print_SceNpMatching2GrantRoomOwnerRequest(PSPPointer<SceNpMatching2GrantRoomOwnerRequest>::Create(reqParamPtr));
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
 	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
@@ -2688,6 +2701,8 @@ static int sceNpMatching2GetRoomMemberDataInternalList(int ctxId, u32 reqParamPt
 
 	
 	auto req = PSPPointer<SceNpMatching2GetRoomMemberDataInternalListRequest>::Create(reqParamPtr);
+	if (req.IsValid())
+		print_SceNpMatching2GetRoomMemberDataInternalListRequest(req);
 	const SceNpMatching2RoomId roomId = req->roomId;
 
 	if (!npServer->cache.Exists(roomId))
@@ -2758,6 +2773,8 @@ static int sceNpMatching2KickoutRoomMember(int ctxId, u32 reqParamPtr, u32 optPa
 {
 	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d, %08x, %08x, %08x[%08x]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
+	if (Memory::IsValidRange(reqParamPtr, sizeof(SceNpMatching2KickoutRoomMemberRequest)))
+		print_SceNpMatching2KickoutRoomMemberRequest(PSPPointer<SceNpMatching2KickoutRoomMemberRequest>::Create(reqParamPtr));
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
 	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
