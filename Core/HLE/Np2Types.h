@@ -689,6 +689,16 @@ enum
 	SCE_NP_MATCHING2_ROOM_FLAG_ATTR_PROHIBITIVE_MODE = 0x02000000,
 };
 
+// A room's flags as PSN reported them in its internal data. The NAT restriction a room is
+// created with was the server's to enforce and did not come back: np_matching2.prx never
+// looks at the flags and hands the game the room's whole word as "new flags" (0x161bc), and
+// White Knight Chronicles, which creates with the restriction, takes a room as locked only
+// when that word is exactly CLOSED | HIDDEN (08966038). A server that echoes the bit has it
+// taken off here.
+inline u32 NpReportedRoomFlagAttr(u32 flagAttr) {
+	return flagAttr & ~(u32)SCE_NP_MATCHING2_ROOM_FLAG_ATTR_NAT_TYPE_RESTRICTION;
+}
+
 // Flah-type room member attribute
 enum
 {
@@ -1543,7 +1553,9 @@ struct SceNpMatching2RoomDataInternalUpdateInfo
 	PSPPointer<SceNpMatching2RoomPasswordSlotMask> prevRoomPasswordSlotMask;
 	PSPPointer<SceNpMatching2RoomGroup> newRoomGroup;
 	u32 newRoomGroupNum;
-	PSPPointer<SceNpMatching2RoomBinAttrInternal> newRoomBinAttrInternal;
+	// A list of pointers into newRoomDataInternal's attributes, one per attribute that changed
+	// (Ace Combat: Joint Assault 0897d2a0 reads each entry as a pointer).
+	PSPPointer<PSPPointer<SceNpMatching2RoomBinAttrInternal>> newRoomBinAttrInternal;
 	u32 newRoomBinAttrInternalNum;
 };
 
@@ -1554,7 +1566,8 @@ struct SceNpMatching2RoomMemberDataInternalUpdateInfo
 	PSPPointer<SceNpMatching2FlagAttr> newFlagAttr;
 	PSPPointer<SceNpMatching2FlagAttr> prevFlagAttr;
 	PSPPointer<SceNpMatching2TeamId> newTeamId;
-	PSPPointer<SceNpMatching2RoomMemberBinAttrInternal> newRoomMemberBinAttrInternal;
+	// A list of pointers into newRoomMemberDataInternal's attributes, as above (0897afe8).
+	PSPPointer<PSPPointer<SceNpMatching2RoomMemberBinAttrInternal>> newRoomMemberBinAttrInternal;
 	u32 newRoomMemberBinAttrInternalNum;
 };
 

@@ -493,6 +493,10 @@ namespace net {
 		WARN_LOG(Log::Matching, "UNIMPLEMENTED");
 		return 0;
 	}
+	int NPAgent::GetUserInfoList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpUserInfoListRequest& req) {
+		WARN_LOG(Log::Matching, "UNIMPLEMENTED");
+		return 0;
+	}
 	int NPAgent::PingRoomOwner(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2RoomId room_id) {
 		WARN_LOG(Log::Matching, "UNIMPLEMENTED");
 		return 0;

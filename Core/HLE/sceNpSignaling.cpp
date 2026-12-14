@@ -369,6 +369,7 @@ namespace net {
     // np_matching2.prx: FUN_00022920 / FUN_000230ac (budget), FUN_00022f14 (probe window),
     // FUN_0002b690 (probe and ping intervals), FUN_0002bcd4 (grace, liveness).
     static constexpr u64 SETUP_BUDGET_US = 30'000'000;
+    static constexpr u64 NAT_WAIT_INTERVAL_US = 100'000;  // FUN_00023ef4
     static constexpr u64 PROBE_WINDOW_US = 10'000'000;
     static constexpr u64 PROBE_INTERVAL_US = 500'000;
     static constexpr u64 BETTER_CANDIDATE_GRACE_US = 1'000'000;
@@ -390,6 +391,7 @@ namespace net {
     enum : u32 {
         SIG_STATE_DEAD = 0,
         SIG_STATE_NEW = 1,
+        SIG_STATE_NAT_WAIT = 2,       // nothing is offered before our own NAT type is known
         SIG_STATE_OFFER_SENT = 5,     // waiting for the peer to acknowledge it
         SIG_STATE_OFFER_ACKED = 6,    // waiting for the peer's offer
         SIG_STATE_PROBING = 7,
@@ -1267,9 +1269,21 @@ namespace net {
 
     // State 1 -> 5 (FUN_00023ef4, FUN_00023ac4).
     void SIGAgent::Begin(std::shared_ptr<SceSignalingPeer>& si) {
-        if (si->state != SIG_STATE_NEW)
+        if (si->state != SIG_STATE_NEW && si->state != SIG_STATE_NAT_WAIT)
             return;
-        si->budget_deadline = NowUs() + SETUP_BUDGET_US;
+        if (si->state == SIG_STATE_NEW)
+            si->budget_deadline = NowUs() + SETUP_BUDGET_US;
+        // FUN_00023ef4: with no NAT status yet the connection sits in state 2 and looks again
+        // every 100 ms, out of the same budget. A peer's offer is kept meanwhile (FUN_000230ac)
+        // and ours follows when the status is in. A player the server never answers offers
+        // nothing to anyone, and each of their connections times out on its own.
+        if (npAuthServer && npAuthServer->NeedsServer() && netInfo.natType.load() == SCE_NP_SIGNALING_NETINFO_NAT_STATUS_UNKNOWN) {
+            if (si->state == SIG_STATE_NEW)
+                INFO_LOG(Log::Signaling, "No NAT type yet");
+            si->state = SIG_STATE_NAT_WAIT;
+            si->next_tick = NowUs() + NAT_WAIT_INTERVAL_US;
+            return;
+        }
         // A new id for every attempt, as the firmware's new record would have, so a peer can
         // tell we started over. Never 0: that means "not known yet".
         next_wire_id_ = next_wire_id_ == 0xFFFF ? 1 : next_wire_id_ + 1;
@@ -1365,8 +1379,18 @@ namespace net {
         // that this player's connection is dead and nothing more. PSP2i takes an error code
         // here as its own Infra error (matching2_room_signaling_cbfunc 08cb35fc) and leaves
         // the room it was in.
-        if (si->state != SIG_STATE_ESTABLISHED)
+        if (si->state != SIG_STATE_ESTABLISHED) {
+            // The player is told what the game is not. Leaving in the middle of it is no failure.
+            if (error_code != SCE_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_MYSELF && error_code != SCE_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_PEER) {
+                auto n = GetI18NCategory(I18NCat::NETWORKING);
+                if (si->state == SIG_STATE_NAT_WAIT) {
+                    g_OSD.Show(OSDType::MESSAGE_ERROR, std::string(n->T("SH: No NAT type yet. A firewall may be blocking UDP.")), 0.0f, "signat");
+                } else {
+                    g_OSD.Show(OSDType::MESSAGE_WARNING, std::string(n->T("SH: Player Failed to Connect")) + std::string(" [") + si->npid.ToString() + std::string("]"), 0.0f, "userjoinroom");
+                }
+            }
             error_code = SCE_NP_MATCHING2_OKAY;
+        }
 
         si->state = SIG_STATE_DEAD;
         si->conn_status = SCE_NP_SIGNALING_CONN_STATUS_INACTIVE;
@@ -1622,6 +1646,10 @@ namespace net {
             if (si->state < SIG_STATE_ESTABLISHED && si->budget_deadline != 0 && now >= si->budget_deadline) {
                 ERROR_LOG(Log::Signaling, "No connection to %s within the setup budget (state %d)", si->npid.ToString().c_str(), si->state);
                 Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_TIMEOUT);
+                continue;
+            }
+            if (si->state == SIG_STATE_NAT_WAIT && now >= si->next_tick) {
+                Begin(si);
                 continue;
             }
             if (si->state < SIG_STATE_PROBING || now < si->next_tick)

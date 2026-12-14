@@ -219,6 +219,81 @@ void print_SceNpMatching2JoinRoomRequest(const SceNpMatching2JoinRoomRequest* re
 		print_SceNpMatching2BinAttr(req->roomMemberBinAttrInternal + i);
 }
 
+static void print_attr_ids(const char* name, PSPPointer<SceNpMatching2AttributeId> ids, u32 num)
+{
+	INFO_LOG(Log::sceNet, "%s: *0x%x", name, ids.ptr);
+	INFO_LOG(Log::sceNet, "%sNum: %d", name, num);
+	for (u32 i = 0; i < num && Memory::IsValidRange(ids.ptr, num * sizeof(SceNpMatching2AttributeId)); i++)
+		INFO_LOG(Log::sceNet, " - %s[%d]: %d", name, i, (int)ids[i]);
+}
+
+void print_SceNpMatching2GetServerInfoRequest(const SceNpMatching2GetServerInfoRequest* req)
+{
+	INFO_LOG(Log::sceNet, "SceNpMatching2GetServerInfoRequest:");
+	INFO_LOG(Log::sceNet, "serverId: %d", (int)req->serverId);
+}
+
+void print_SceNpMatching2LeaveRoomRequest(const SceNpMatching2LeaveRoomRequest* req)
+{
+	INFO_LOG(Log::sceNet, "SceNpMatching2LeaveRoomRequest:");
+	INFO_LOG(Log::sceNet, "roomId: %lld", (long long)req->roomId);
+	print_SceNpMatching2PresenceOptionData(&req->optData);
+}
+
+void print_SceNpMatching2GetRoomDataInternalRequest(const SceNpMatching2GetRoomDataInternalRequest* req)
+{
+	INFO_LOG(Log::sceNet, "SceNpMatching2GetRoomDataInternalRequest:");
+	INFO_LOG(Log::sceNet, "roomId: %lld", (long long)req->roomId);
+	print_attr_ids("attrId", req->attrId, req->attrIdNum);
+}
+
+void print_SceNpMatching2SetUserInfoRequest(const SceNpMatching2SetUserInfoRequest* req)
+{
+	INFO_LOG(Log::sceNet, "SceNpMatching2SetUserInfoRequest:");
+	INFO_LOG(Log::sceNet, "serverId: %d", (int)req->serverId);
+	INFO_LOG(Log::sceNet, "userBinAttr: *0x%x", req->userBinAttr.ptr);
+	INFO_LOG(Log::sceNet, "userBinAttrNum: %d", (int)req->userBinAttrNum);
+	for (u32 i = 0; i < req->userBinAttrNum && req->userBinAttr.IsValid(); i++)
+		print_SceNpMatching2BinAttr(req->userBinAttr + i);
+}
+
+void print_SceNpMatching2GetUserInfoListRequest(const SceNpMatching2GetUserInfoListRequest* req)
+{
+	INFO_LOG(Log::sceNet, "SceNpMatching2GetUserInfoListRequest:");
+	INFO_LOG(Log::sceNet, "serverId: %d", (int)req->serverId);
+	INFO_LOG(Log::sceNet, "npId: *0x%x", req->npId.ptr);
+	INFO_LOG(Log::sceNet, "npIdNum: %d", (int)req->npIdNum);
+	for (u32 i = 0; i < req->npIdNum && Memory::IsValidRange(req->npId.ptr, req->npIdNum * sizeof(SceNpId)); i++)
+		INFO_LOG(Log::sceNet, " - npId[%d]: %s", i, req->npId[i].ToString().c_str());
+	print_attr_ids("attrId", req->attrId, req->attrIdNum);
+	INFO_LOG(Log::sceNet, "option: 0x%x", (int)req->option);
+}
+
+void print_SceNpMatching2GrantRoomOwnerRequest(const SceNpMatching2GrantRoomOwnerRequest* req)
+{
+	INFO_LOG(Log::sceNet, "SceNpMatching2GrantRoomOwnerRequest:");
+	INFO_LOG(Log::sceNet, "roomId: %lld", (long long)req->roomId);
+	INFO_LOG(Log::sceNet, "newOwner: %d", (int)req->newOwner);
+	print_SceNpMatching2PresenceOptionData(&req->optData);
+}
+
+void print_SceNpMatching2KickoutRoomMemberRequest(const SceNpMatching2KickoutRoomMemberRequest* req)
+{
+	INFO_LOG(Log::sceNet, "SceNpMatching2KickoutRoomMemberRequest:");
+	INFO_LOG(Log::sceNet, "roomId: %lld", (long long)req->roomId);
+	INFO_LOG(Log::sceNet, "target: %d", (int)req->target);
+	INFO_LOG(Log::sceNet, "blockKickFlag: %d", (int)req->blockKickFlag);
+	print_SceNpMatching2PresenceOptionData(&req->optData);
+}
+
+void print_SceNpMatching2GetRoomMemberDataInternalListRequest(const SceNpMatching2GetRoomMemberDataInternalListRequest* req)
+{
+	INFO_LOG(Log::sceNet, "SceNpMatching2GetRoomMemberDataInternalListRequest:");
+	INFO_LOG(Log::sceNet, "roomId: %lld", (long long)req->roomId);
+	print_attr_ids("attrId", req->attrId, req->attrIdNum);
+	INFO_LOG(Log::sceNet, "flagAttr: 0x%x", (u32)req->flagAttr);
+}
+
 void print_SceNpMatching2SearchRoomRequest(const SceNpMatching2SearchRoomRequest* req)
 {
 	INFO_LOG(Log::sceNet, "SceNpMatching2SearchRoomRequest:");

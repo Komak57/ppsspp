@@ -162,6 +162,11 @@ bool ProcessStepping() {
 	_dbg_assert_(gpu);
 
 	std::unique_lock<std::mutex> guard(pauseLock);
+	if (coreState == CORE_STEPPING_CPU && pauseAction != PAUSE_CONTINUE && pauseAction != PAUSE_BREAK) {
+		// GetBuffer() and GPU_SetCmdValue() also take requests during a CPU pause.
+		RunPauseAction();
+		return true;
+	}
 	if (coreState != CORE_STEPPING_GE) {
 		// Not stepping any more, don't try.
 		actionComplete = true;

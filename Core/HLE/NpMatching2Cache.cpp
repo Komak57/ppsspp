@@ -21,6 +21,152 @@
 #include "Core/HLE/sceNet.h"
 #include "Core/HLE/sceNpSignaling.h"
 #include "Core/Debugger/Np2Printer.h"
+#include "Common/StringUtils.h"
+
+static void NpPrintOptData(const SceNpMatching2PresenceOptionData &opt) {
+	const u32 length = std::min<u32>(opt.length, sizeof(opt.data));
+	INFO_LOG(Log::Matching, "optData: %d bytes", (int)opt.length);
+	if (length > 0)
+		INFO_HEXLOG(Log::Matching, "Data:", reinterpret_cast<const u8 *>(opt.data), length, 386);
+}
+
+static std::string NpIdList(const std::vector<u16> &ids) {
+	std::string list;
+	for (u16 id : ids)
+		list += StringFromFormat(" %d", id);
+	return list;
+}
+
+void NpPrint(const NpBinAttr &attr) {
+	INFO_LOG(Log::Matching, "Id: %d, Size: %d", attr.id, (int)attr.data.size());
+	if (!attr.data.empty())
+		INFO_HEXLOG(Log::Matching, "Data:", attr.data.data(), (int)attr.data.size(), 386);
+}
+
+void NpPrint(const NpUserInfo &user) {
+	INFO_LOG(Log::Matching, "npId: %s", user.npId.ToString().c_str());
+	INFO_LOG(Log::Matching, "onlineName: %s", user.hasOnlineName ? user.onlineName.data : "(none)");
+	INFO_LOG(Log::Matching, "avatarUrl: %s", user.hasAvatarUrl ? user.avatarUrl.data : "(none)");
+}
+
+void NpPrint(const NpRoomGroup &group) {
+	INFO_LOG(Log::Matching, "groupId: %d, withPassword: %d, withLabel: %d, slotNum: %u, curGroupMemberNum: %u", group.groupId, group.withPassword, group.withLabel, group.slotNum, group.curGroupMemberNum);
+	if (group.withLabel)
+		INFO_HEXLOG(Log::Matching, "label:", reinterpret_cast<const u8 *>(group.label.data), (int)sizeof(group.label.data), 386);
+}
+
+void NpPrint(const NpRoomMemberDataInternal &member) {
+	INFO_LOG(Log::Matching, "NpRoomMemberDataInternal:");
+	NpPrint(member.userInfo);
+	INFO_LOG(Log::Matching, "joinDate: %llu", (unsigned long long)member.joinDate);
+	INFO_LOG(Log::Matching, "memberId: %d", member.memberId);
+	INFO_LOG(Log::Matching, "teamId: %d", member.teamId);
+	INFO_LOG(Log::Matching, "natType: %d", member.natType);
+	INFO_LOG(Log::Matching, "flagAttr: 0x%08x", member.flagAttr);
+	INFO_LOG(Log::Matching, "roomGroup: %s", member.hasRoomGroup ? "" : "(none)");
+	if (member.hasRoomGroup)
+		NpPrint(member.roomGroup);
+	INFO_LOG(Log::Matching, "roomMemberBinAttrInternalNum: %d", (int)member.roomMemberBinAttrInternal.size());
+	for (const NpRoomMemberBinAttrInternal &attr : member.roomMemberBinAttrInternal) {
+		INFO_LOG(Log::Matching, "updateDate: %llu", (unsigned long long)attr.updateDate);
+		NpPrint(attr.data);
+	}
+}
+
+void NpPrint(const NpRoomDataInternal &room) {
+	INFO_LOG(Log::Matching, "NpRoomDataInternal:");
+	INFO_LOG(Log::Matching, "serverId: %d", room.serverId);
+	INFO_LOG(Log::Matching, "worldId: %u", room.worldId);
+	INFO_LOG(Log::Matching, "lobbyId: %llu", (unsigned long long)room.lobbyId);
+	INFO_LOG(Log::Matching, "roomId: %llu", (unsigned long long)room.roomId);
+	INFO_LOG(Log::Matching, "passwordSlotMask: 0x%llx", (unsigned long long)room.passwordSlotMask);
+	INFO_LOG(Log::Matching, "maxSlot: %u", room.maxSlot);
+	INFO_LOG(Log::Matching, "flagAttr: 0x%08x", room.flagAttr);
+	INFO_LOG(Log::Matching, "ownerId: %d", room.ownerId);
+	INFO_LOG(Log::Matching, "roomGroupNum: %d", (int)room.roomGroup.size());
+	for (const NpRoomGroup &group : room.roomGroup)
+		NpPrint(group);
+	INFO_LOG(Log::Matching, "membersNum: %d", (int)room.members.size());
+	for (const NpRoomMemberDataInternal &member : room.members)
+		NpPrint(member);
+	INFO_LOG(Log::Matching, "roomBinAttrInternalNum: %d", (int)room.roomBinAttrInternal.size());
+	for (const NpRoomBinAttrInternal &attr : room.roomBinAttrInternal) {
+		INFO_LOG(Log::Matching, "updateDate: %llu, updateMemberId: %d", (unsigned long long)attr.updateDate, attr.updateMemberId);
+		NpPrint(attr.data);
+	}
+}
+
+void NpPrint(const NpRoomMemberUpdateInfo &info) {
+	INFO_LOG(Log::Matching, "NpRoomMemberUpdateInfo:");
+	INFO_LOG(Log::Matching, "roomId: %llu", (unsigned long long)info.roomId);
+	INFO_LOG(Log::Matching, "eventCause: %d", info.eventCause);
+	NpPrintOptData(info.optData);
+	NpPrint(info.roomMemberDataInternal);
+}
+
+void NpPrint(const NpRoomUpdateInfo &info) {
+	INFO_LOG(Log::Matching, "NpRoomUpdateInfo:");
+	INFO_LOG(Log::Matching, "roomId: %llu", (unsigned long long)info.roomId);
+	INFO_LOG(Log::Matching, "eventCause: %d", info.eventCause);
+	INFO_LOG(Log::Matching, "errorCode: 0x%08x", (u32)info.errorCode);
+	NpPrintOptData(info.optData);
+}
+
+void NpPrint(const NpRoomDataInternalUpdateInfo &info) {
+	INFO_LOG(Log::Matching, "NpRoomDataInternalUpdateInfo:");
+	INFO_LOG(Log::Matching, "roomId: %llu", (unsigned long long)info.roomId);
+	INFO_LOG(Log::Matching, "prevFlagAttr: 0x%08x", info.prevFlagAttr);
+	INFO_LOG(Log::Matching, "prevRoomPasswordSlotMask: 0x%llx", (unsigned long long)info.prevRoomPasswordSlotMask);
+	INFO_LOG(Log::Matching, "newRoomBinAttrInternal: %d ids:%s", (int)info.newRoomBinAttrInternal.size(), NpIdList(info.newRoomBinAttrInternal).c_str());
+	NpPrint(info.newRoomDataInternal);
+}
+
+void NpPrint(const NpRoomMemberDataInternalUpdateInfo &info) {
+	INFO_LOG(Log::Matching, "NpRoomMemberDataInternalUpdateInfo:");
+	INFO_LOG(Log::Matching, "roomId: %llu", (unsigned long long)info.roomId);
+	INFO_LOG(Log::Matching, "prevFlagAttr: 0x%08x", info.prevFlagAttr);
+	INFO_LOG(Log::Matching, "prevTeamId: %d", info.prevTeamId);
+	INFO_LOG(Log::Matching, "newRoomMemberBinAttrInternal: %d ids:%s", (int)info.newRoomMemberBinAttrInternal.size(), NpIdList(info.newRoomMemberBinAttrInternal).c_str());
+	NpPrint(info.newRoomMemberDataInternal);
+}
+
+void NpPrint(const NpRoomMessageInfo &info) {
+	INFO_LOG(Log::Matching, "NpRoomMessageInfo:");
+	INFO_LOG(Log::Matching, "kind: %d", (int)info.kind);
+	INFO_LOG(Log::Matching, "roomId: %llu", (unsigned long long)info.roomId);
+	INFO_LOG(Log::Matching, "memberId: %d", info.memberId);
+	INFO_LOG(Log::Matching, "filtered: %d", info.filtered);
+	INFO_LOG(Log::Matching, "castType: %d", info.castType);
+	INFO_LOG(Log::Matching, "dst: %d entries:%s", (int)info.dst.size(), NpIdList(info.dst).c_str());
+	INFO_LOG(Log::Matching, "srcMember: %s", info.hasSrcMember ? "" : "(none)");
+	if (info.hasSrcMember)
+		NpPrint(info.srcMember);
+	INFO_LOG(Log::Matching, "msgLen: %d", (int)info.msg.size());
+	if (!info.msg.empty())
+		INFO_HEXLOG(Log::Matching, "msg:", info.msg.data(), (int)info.msg.size(), 386);
+}
+
+void NpPrint(const NpUserInfoList &list) {
+	INFO_LOG(Log::Matching, "NpUserInfoList: %d users", (int)list.users.size());
+	for (const NpUserInfoEntry &user : list.users) {
+		INFO_LOG(Log::Matching, " - npId: %s, attributes: %d, rooms: %d", user.userInfo.npId.ToString().c_str(), (int)user.userBinAttr.size(), (int)user.joinedSessions.size());
+		for (const NpJoinedSession &session : user.joinedSessions) {
+			INFO_LOG(Log::Matching, "   - type %d, server %d, world %u, room %llu, joined %llu", session.sessionType, session.serverId, session.worldId, (unsigned long long)session.roomId, (unsigned long long)session.joinDate);
+		}
+	}
+}
+
+void NpPrint(const NpRoomMessageSend &send) {
+	INFO_LOG(Log::Matching, "NpRoomMessageSend:");
+	INFO_LOG(Log::Matching, "kind: %d", (int)send.kind);
+	INFO_LOG(Log::Matching, "roomId: %llu", (unsigned long long)send.roomId);
+	INFO_LOG(Log::Matching, "castType: %d", send.castType);
+	INFO_LOG(Log::Matching, "dst: %d entries:%s", (int)send.dst.size(), NpIdList(send.dst).c_str());
+	INFO_LOG(Log::Matching, "option: %d", send.option);
+	INFO_LOG(Log::Matching, "msgLen: %d", (int)send.msg.size());
+	if (!send.msg.empty())
+		INFO_HEXLOG(Log::Matching, "msg:", send.msg.data(), (int)send.msg.size(), 386);
+}
 
 void NpMatching2Cache::clear() {
 	std::lock_guard<std::mutex> lock(mtx_);
@@ -283,6 +429,46 @@ void NpMatching2Cache::CopyUserInfo(const NpUserInfo &h, SceNpUserInfo2 *sce, bo
 	}
 }
 
+// The list is always a valid structure, an empty one included: a game reads its count without
+// looking at the pointer first (PixelJunk Monsters). The layout of an entry follows Np2Types.h
+// and has not been checked against the firmware's parser (np_matching2.prx 0x1432c), and only
+// the first room a user is in fits in it.
+u32 NpMatching2Cache::CopyUserInfoList(const NpUserInfoList &h, bool includeOnlineName, bool includeAvatarUrl) {
+	auto sce = NpAlloc<SceNpMatching2GetUserInfoListResponse>();
+	if (!sce.IsValid())
+		return 0;
+	sce->userInfoNum = (u32)h.users.size();
+	if (h.users.empty())
+		return sce.ptr;
+
+	sce->userInfo = NpAlloc<PSPList<SceNpMatching2UserInfo>>(sce->userInfoNum);
+	for (u32 i = 0; i < sce->userInfoNum; i++) {
+		const NpUserInfoEntry &user = h.users[i];
+		auto entry = sce->userInfo + i;
+		if (i + 1 < sce->userInfoNum)
+			entry->next = sce->userInfo + (i + 1);
+		CopyUserInfo(user.userInfo, &entry->data.userInfo, includeOnlineName, includeAvatarUrl);
+		if (!user.userBinAttr.empty()) {
+			entry->data.userBinAttrNum = (u32)user.userBinAttr.size();
+			entry->data.userBinAttr = NpAlloc<SceNpMatching2BinAttr>(entry->data.userBinAttrNum);
+			for (u32 a = 0; a < entry->data.userBinAttrNum; a++) {
+				CopyBinAttr(user.userBinAttr[a], entry->data.userBinAttr + a);
+			}
+		}
+		entry->data.joinedSessionInfoNum = (u32)user.joinedSessions.size();
+		if (!user.joinedSessions.empty()) {
+			const NpJoinedSession &session = user.joinedSessions[0];
+			entry->data.joinedSessionInfo.sessionType = session.sessionType;
+			entry->data.joinedSessionInfo.serverId = session.serverId;
+			entry->data.joinedSessionInfo.worldId = session.worldId;
+			entry->data.joinedSessionInfo.lobbyId = session.lobbyId;
+			entry->data.joinedSessionInfo.roomId = session.roomId;
+			entry->data.joinedSessionInfo.joinDate.tick = session.joinDate;
+		}
+	}
+	return sce.ptr;
+}
+
 void NpMatching2Cache::CopyRoomMember(const NpRoomMemberDataInternal &h, PSPPointer<SceNpMatching2RoomDataInternal> room, PSPPointer<SceNpMatching2RoomMemberDataInternal> sce, bool includeOnlineName, bool includeAvatarUrl) {
 	CopyUserInfo(h.userInfo, &sce->userInfo, includeOnlineName, includeAvatarUrl);
 	sce->joinDate.tick = h.joinDate;
@@ -407,11 +593,11 @@ u32 NpMatching2Cache::CopyRoomDataInternalUpdateInfo(const NpRoomDataInternalUpd
 	}
 	if (!h.newRoomBinAttrInternal.empty()) {
 		sce->newRoomBinAttrInternalNum = (u32)h.newRoomBinAttrInternal.size();
-		sce->newRoomBinAttrInternal = NpAlloc<SceNpMatching2RoomBinAttrInternal>(sce->newRoomBinAttrInternalNum);
+		sce->newRoomBinAttrInternal = NpAlloc<PSPPointer<SceNpMatching2RoomBinAttrInternal>>(sce->newRoomBinAttrInternalNum);
 		for (u32 i = 0; i < sce->newRoomBinAttrInternalNum; i++) {
 			for (u32 j = 0; j < room->roomBinAttrInternalNum; j++) {
 				if (room->roomBinAttrInternal[j].data.id == h.newRoomBinAttrInternal[i]) {
-					sce->newRoomBinAttrInternal[i] = room->roomBinAttrInternal[j];
+					sce->newRoomBinAttrInternal[i] = room->roomBinAttrInternal + j;
 					break;
 				}
 			}
@@ -437,11 +623,11 @@ u32 NpMatching2Cache::CopyRoomMemberDataInternalUpdateInfo(const NpRoomMemberDat
 	}
 	if (!h.newRoomMemberBinAttrInternal.empty()) {
 		sce->newRoomMemberBinAttrInternalNum = (u32)h.newRoomMemberBinAttrInternal.size();
-		sce->newRoomMemberBinAttrInternal = NpAlloc<SceNpMatching2RoomMemberBinAttrInternal>(sce->newRoomMemberBinAttrInternalNum);
+		sce->newRoomMemberBinAttrInternal = NpAlloc<PSPPointer<SceNpMatching2RoomMemberBinAttrInternal>>(sce->newRoomMemberBinAttrInternalNum);
 		for (u32 i = 0; i < sce->newRoomMemberBinAttrInternalNum; i++) {
 			for (u32 j = 0; j < member->roomMemberBinAttrInternalNum; j++) {
 				if (member->roomMemberBinAttrInternal[j].data.id == h.newRoomMemberBinAttrInternal[i]) {
-					sce->newRoomMemberBinAttrInternal[i] = member->roomMemberBinAttrInternal[j];
+					sce->newRoomMemberBinAttrInternal[i] = member->roomMemberBinAttrInternal + j;
 					break;
 				}
 			}

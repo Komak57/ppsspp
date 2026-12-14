@@ -88,8 +88,7 @@ void __NetInetShutdown();
 // threads must never resume PSP threads directly - scheduler isn't thread-safe)
 void __NetInetRegisterEvents();
 void __NetInetRestoreEvents();
-void __NetInetWakeCheck(bool checkDeadlines);
-// One completion pass over blocking recv/send/connect ops; true if any still
+// One completion pass over blocking recv/send/connect ops and poll/select waits; true if any still
 // pending. Lets sceHttp deliver ready command-stream recvs before HTTP responses.
 bool __NetInetDrainOps();
 

@@ -224,6 +224,7 @@ namespace net {
 						else
 							ERROR_LOG(Log::sceNet, "RPCN Read Error 0x0%01X: %s", buf.error, PacketTypeNames[buf.error]);
 					}
+					INFO_LOG(Log::Matching, "REPLY to command %d (ctx %d, req %08x): error %d, %d bytes", (int)header.command, ctxId, reqId, buf.error, (int)buf.data.size());
 					switch ((CommandType)header.command) {
 					case CommandType::GetServerList: GetServers_Reply(ctxId, reqId, buf); break;
 					case CommandType::GetWorldList: GetWorldInfo_Reply(ctxId, reqId, buf); break;
@@ -235,8 +236,8 @@ namespace net {
 					case CommandType::SetRoomDataInternal: SetRoomDataInternal_Reply(ctxId, reqId, buf); break;
 					case CommandType::SetRoomDataExternal: SetRoomDataExternal_Reply(ctxId, reqId, buf); break;
 					case CommandType::GetRoomDataExternalList: GetRoomDataExternalList_Reply(ctxId, reqId, buf); break;
-					case CommandType::SetRoomMemberDataInternal: SetRoomDataInternal_Reply(ctxId, reqId, buf); break;
-					case CommandType::GetRoomMemberDataInternal: GetRoomDataInternal_Reply(ctxId, reqId, buf); break;
+					case CommandType::SetRoomMemberDataInternal: SetRoomMemberDataInternal_Reply(ctxId, reqId, buf); break;
+					case CommandType::GetRoomMemberDataInternal: GetRoomMemberDataInternal_Reply(ctxId, reqId, buf); break;
 					case CommandType::SendRoomMessage: SendRoomMessage_Reply(ctxId, reqId, buf); break;
 					case CommandType::SetUserInfo: SetUserInfo_Reply(ctxId, reqId, buf); break;
 					case CommandType::RequestSignalingInfos: RequestSignalingInfo_Reply(ctxId, reqId, buf); break;
@@ -912,6 +913,7 @@ namespace net {
 		u32 addr = RPCNBetaHelpers::RegisterIp(sigAddr->ip());
 		u16 port = sigAddr->port();
 
+		INFO_LOG(Log::Matching, "RequestSignalingInfo reply: connection %u is at %s:%d", conn_id, ip2str(addr).c_str(), port);
 		sigServer->connect(conn_id, addr, port);
 
 		// ctxId here is the isNetInfo gate packed into the high uid slot by
@@ -1122,13 +1124,15 @@ namespace net {
 			final_binattrexternal_vec = builder.CreateVector(davec_binattrexternal);
 
 		np2::BytesRef final_roompassword;
-		if (req->passwordSlotMask.IsValid()) {
-			if (req->roomPassword.IsValid())
-				final_roompassword = builder.CreateVector(req->roomPassword->data, 8);
-			else {
-				auto default_pwd = new u8[SCE_NP_MATCHING2_SESSION_PASSWORD_SIZE]{ 0x50, 0x77, 0x4E, 0x61, 0x4E, 0x00, 0x00, 0x00 };
-				final_roompassword = builder.CreateVector(default_pwd, 8);
-			}
+		// The room keeps whatever password the game gives, private slots or not. A joiner that
+		// sends a password is turned away unless it matches the room's, and a room with none
+		// matches nothing: White Knight Chronicles sends eight zero bytes both to create and to
+		// join, with no slot mask. (RPCN room_manager.rs get_a_slot.)
+		if (req->roomPassword.IsValid()) {
+			final_roompassword = builder.CreateVector(req->roomPassword->data, 8);
+		} else if (req->passwordSlotMask.IsValid()) {
+			auto default_pwd = new u8[SCE_NP_MATCHING2_SESSION_PASSWORD_SIZE]{ 0x50, 0x77, 0x4E, 0x61, 0x4E, 0x00, 0x00, 0x00 };
+			final_roompassword = builder.CreateVector(default_pwd, 8);
 		}
 		np2::Vec<np2_structs_GroupConfig> final_groupconfigs_vec;
 		if (req->groupConfigNum && req->groupConfig.IsValid())
@@ -1487,6 +1491,7 @@ namespace net {
 
 		//memcpy(resp, &_resp.data, sizeof(u64));
 		SceNpMatching2RoomId roomId = resp.stream->get<SceNpMatching2RoomId>();
+		INFO_LOG(Log::Matching, "LeaveRoom reply: roomId %llu", (unsigned long long)roomId);
 		if (resp.stream->is_error()) {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_LeaveRoom, SCE_NP_MATCHING2_SIGNALING_ERROR_PARSER_FAILED, 0);
 		}
@@ -1893,12 +1898,12 @@ namespace net {
 
 		auto _context = ctx.find(ctxId);
 		if (_context == ctx.end())
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND, 0); // "Context not Found"
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND, 0); // "Context not Found"
 
 		const auto resp_data = PB_DECODE(RoomMemberDataInternal, resp.stream->get_rawdata());
 
 		if (resp.stream->is_error() || !resp_data)
-			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0);
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0);
 
 		u32 alloc = sizeof(SceNpMatching2GetRoomMemberDataInternalResponse);
 		auto mdata_resp = PSPPointer<SceNpMatching2GetRoomMemberDataInternalResponse>::Create(np_memory.Alloc(alloc));
@@ -1966,6 +1971,41 @@ namespace net {
 		resp.stream = new vec_stream(resp.data, 1);
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SetUserInfo, SCE_NP_MATCHING2_OKAY, 0);
+	}
+	// NOT SUPPORTED BY RPCN. The firmware sends this to the matching server (np_matching2.prx
+	// 0x59cc, wire command 0x1007) and hands the game what comes back: for each NP ID asked
+	// about, the user, the user attribute SetUserInfo stored (0x5f) if asked for, and the rooms
+	// they are in. RPCN has SetUserInfo and nothing to read it back with, and no request that
+	// says which room a user is in (RequestSignalingInfos gives an address and no more).
+	//
+	// This is the shape the request takes when a server can answer it. Until then the reply
+	// below is made up here: every user asked about, in no room.
+	int RPCNBeta::Matching::GetUserInfoList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpUserInfoListRequest& req) {
+		INFO_LOG(Log::Matching, "Getting UserInfo of %d users on Server #%d (no such request on this server, answering for it)", (int)req.npIds.size(), req.serverId);
+
+		// With a command to send, this is where the request is built and sent:
+		//   serverId, the NP IDs, the attribute ids, option
+		//   packet.Pack(CommandType::GetUserInfoList, generate_uid(ctxId, reqId));
+		// and the reply dispatch calls GetUserInfoList_Reply with what the server said.
+		NpUserInfoList list;
+		for (const SceNpId& npId : req.npIds) {
+			NpUserInfoEntry user;
+			user.userInfo.npId = npId;
+			list.users.push_back(user);
+		}
+		return GetUserInfoList_Reply(ctxId, reqId, list, SCE_NP_MATCHING2_OKAY);
+	}
+	// A server's answer, already in host form, goes to the game from here.
+	int RPCNBeta::Matching::GetUserInfoList_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpUserInfoList& list, int errorCode) {
+		if (errorCode != SCE_NP_MATCHING2_OKAY) {
+			ERROR_LOG(Log::Matching, "GetUserInfoList reply: error %08x", errorCode);
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, errorCode, 0);
+		}
+		NpPrint(list);
+		const auto context = ctx.find(ctxId);
+		const bool name = context != ctx.end() && context->second->include_onlinename;
+		const bool avatar = context != ctx.end() && context->second->include_avatarurl;
+		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, SCE_NP_MATCHING2_OKAY, NpMatching2Cache::CopyUserInfoList(list, name, avatar));
 	}
 	int RPCNBeta::Matching::GetRoomDataExternalList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomDataExternalListRequest* req) {
 
@@ -3261,7 +3301,7 @@ namespace net {
 				h.roomGroup.push_back(ToHost(groups->Get(i)));
 			}
 		}
-		h.flagAttr = w->flagAttr();
+		h.flagAttr = NpReportedRoomFlagAttr(w->flagAttr());
 		if (const auto attrs = w->roomBinAttrInternal()) {
 			for (u32 i = 0; i < attrs->size(); i++) {
 				NpRoomBinAttrInternal attr;
@@ -3300,6 +3340,7 @@ namespace net {
 			}
 			// Cache new Room Member
 			cache.SetMember(info.roomId, member);
+			NpPrint(info);
 
 			// We initiate signaling if necessary
 			if (const auto peer = notification->signaling()) {
@@ -3326,6 +3367,18 @@ namespace net {
 		}
 		case NotificationType::UserLeftRoom:
 		{
+			// NOT HANDLED BY RPCN: when the member who left owned the room, the others are
+			// never told who owns it now. PSN sent a notification of its own for that
+			// (np_matching2.prx 0x12648: server message 0x3212, room event 0x1105
+			// RoomOwnerChanged, carrying the previous and the new owner), and a game with a
+			// room created OWNER_AUTO_GRANT waits for it: Fat Princess keeps sending to the
+			// old host for 20 seconds after it has gone and then leaves.
+			// RPCN does pass the room on (room_manager.rs leave_room: the succession list,
+			// else a random member, and that member's owner flag is set) and sends only this
+			// UserLeftRoom. It needs a RoomOwnerChanged notification to the remaining members
+			// with roomId, prevOwner, newOwner and the room password when there is one. A
+			// client can only make up for it by asking for the room again, and with three or
+			// more members every one of them has to ask to agree on the same owner.
 			WARN_LOG(Log::Signaling, "NOTI UserLeftRoom");
 			NpRoomMemberUpdateInfo info;
 			info.roomId = resp.stream->get<u64>();
@@ -3339,6 +3392,7 @@ namespace net {
 			const NpRoomMemberDataInternal& member = info.roomMemberDataInternal;
 
 			NOTICE_LOG(Log::Signaling, "NOTI UserLeftRoom User %s(%d) left room(%d)", member.userInfo.npId.ToString().c_str(), member.memberId, info.roomId);
+			NpPrint(info);
 
 			// Ensures we do not call the callback if the room is not in the cache(ie we left the room already)
 			if (!cache.Exists(info.roomId)) {
@@ -3375,6 +3429,7 @@ namespace net {
 
 			NOTICE_LOG(Log::Signaling, "NOTI RoomDestroyed Received notification that room(%d) was destroyed", info.roomId);
 			sigServer->DisconnectUsers(info.roomId);
+			NpPrint(info);
 			return __NpMatching2ReceiveNotification(NpNotificationType::RoomDestroyed, &info);
 		}
 		case NotificationType::UpdatedRoomDataInternal:
@@ -3388,7 +3443,7 @@ namespace net {
 				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
 			}
 			info.newRoomDataInternal = ToHost(update_info->newRoomDataInternal());
-			info.prevFlagAttr = update_info->prevFlagAttr();
+			info.prevFlagAttr = NpReportedRoomFlagAttr(update_info->prevFlagAttr());
 			info.prevRoomPasswordSlotMask = update_info->prevRoomPasswordSlotMask();
 			if (const auto ids = update_info->newRoomBinAttrInternal()) {
 				for (u32 i = 0; i < ids->size(); i++) {
@@ -3399,6 +3454,7 @@ namespace net {
 			cache.UpdateRoom(info.newRoomDataInternal);
 
 			NOTICE_LOG(Log::Signaling, "NOTI Received notification that room(%d)'s data was updated", info.roomId);
+			NpPrint(info);
 			return __NpMatching2ReceiveNotification(NpNotificationType::UpdatedRoomDataInternal, &info);
 		}
 		case NotificationType::UpdatedRoomMemberDataInternal:
@@ -3427,6 +3483,7 @@ namespace net {
 			cache.SetMember(info.roomId, member);
 
 			NOTICE_LOG(Log::Signaling, "NOTI User %s(%d) data was updated for room (%d)", member.userInfo.npId.ToString().c_str(), member.memberId, info.roomId);
+			NpPrint(info);
 			return __NpMatching2ReceiveNotification(NpNotificationType::UpdatedRoomMemberDataInternal, &info);
 		}
 		case NotificationType::RoomMessageReceived:
@@ -3465,6 +3522,7 @@ namespace net {
 					info.dst.pop_back();
 				}
 			}
+			NpPrint(info);
 			if (info.kind == NpRoomMessageKind::Signaling)
 				return sceNpSignalingReceiveRelay(info);
 			return __NpMatching2ReceiveNotification(info.kind == NpRoomMessageKind::Chat ? NpNotificationType::RoomChatMessageReceived : NpNotificationType::RoomMessageReceived, &info);

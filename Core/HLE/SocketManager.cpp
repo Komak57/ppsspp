@@ -415,7 +415,7 @@ bool SocketManager::P2PRecv() {
 	socket_errno = 0;
 #endif
 
-	char data[0x3000]; // Supplied by many psp buffers
+	char data[P2P_MAX_DATAGRAM]; // Supplied by many psp buffers
 	sockaddr_in _from{};
 	socklen_t _fromlen = sizeof(_from);
 	int ret = ::recvfrom(p2p_sock, data, sizeof(data), 0 | MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&_from), &_fromlen);
@@ -883,6 +883,11 @@ int InetSocket::dequeue_packet(char* buf, int len, sockaddr_in* out_addr, bool s
 		if (have_src && (next_src.sin_addr.s_addr != first_src.sin_addr.s_addr || next_src.sin_port != first_src.sin_port)) {
 			break;
 		}
+		// A datagram goes to the caller whole. One that won't fit in what is left of the buffer
+		// waits for the next call.
+		if (!seq && total_copied > 0 && (int)rx_buffer.find(seq_id)->second.len > len - total_copied) {
+			break;
+		}
 		first_src = next_src;
 		have_src = true;
 		rx_seq++;
@@ -904,6 +909,10 @@ int InetSocket::dequeue_packet(char* buf, int len, sockaddr_in* out_addr, bool s
 		}
         // If we didn't consume the whole packet, push the remainder back to the FRONT
         if (bytes_to_copy < pkt_len) {
+			// Only a stream's. A datagram longer than the caller's whole buffer loses the rest,
+			// as it does on a real socket.
+			if (!seq)
+				break;
             VirtualPacket remainder;
             int remaining_len = pkt_len - bytes_to_copy;
             
@@ -1112,6 +1121,17 @@ int InetSocket::Send_Unreliable(const char* buf, int len, int flags, const SceNe
 		return -1;
 	}
 
+	// A datagram is delivered whole or not at all.
+	if (len > P2P_MAX_PAYLOAD) {
+#if PPSSPP_PLATFORM(WINDOWS)
+		SetLastError(WSAEMSGSIZE);
+#else
+		socket_errno = EMSGSIZE;
+#endif
+		ERROR_LOG(Log::sceNet, "send::UNRELIABLE: %d bytes is more than one datagram holds (%d)", len, P2P_MAX_PAYLOAD);
+		return -1;
+	}
+
 	int flgs = flags & ~PSP_NET_INET_MSG_DONTWAIT; // removing non-POSIX flag, which is an alternative way to use non-blocking mode
 	flgs = convertMSGFlagsPSP2Host(flgs);
 	// Create the transmission vpacket
@@ -1271,6 +1291,22 @@ bool InetSocket::Process_Unreliable(VirtualPacket&& vpkt, VirtualSockAddr dest) 
 }
 
 int InetSocket::Send_Reliable(const char* buf, int len, int flags, const SceNetInetSockaddr* to, int tolen) {
+	// A stream has no message boundaries, so a send too long for one datagram goes out as
+	// whole packets in sequence and the receiver's recv calls pick them up in turn. Sent as
+	// one, it would not fit the receiver's buffer: Windows fails that read and discards the
+	// datagram, and elsewhere it arrives cut short (Patapon 3 sends 16384 bytes at a time).
+	if (len > P2P_MAX_PAYLOAD) {
+		int sent = 0;
+		while (sent < len) {
+			const int chunk = std::min(len - sent, P2P_MAX_PAYLOAD);
+			const int ret = Send_Reliable(buf + sent, chunk, flags, to, tolen);
+			if (ret < 0)
+				return sent > 0 ? sent : ret;
+			sent += chunk;
+		}
+		return sent;
+	}
+
 	// A connected reliable socket sends to this->dst. A connectionless-reliable socket
 	// (e.g. UDP, which never handshakes - set Established up front) supplies its
 	// destination per-call through sendto's to/tolen; adopt it as an override, decoded exactly

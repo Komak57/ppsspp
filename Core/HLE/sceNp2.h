@@ -54,6 +54,12 @@ struct NpMatching2Handler {
 	PSPPointer<SceNpMatching2RequestCallback> cb;
 	PSPPointer<u8> cb_arg;
 	SceNpMatching2EventType event_type;
+	u16 app_req_id = 0;
+	// The request's own event, which an abort or a stopped context answers with.
+	SceNpMatching2Event event = 0;
+	// Microseconds a request may wait: the options' own (0 for none), and when it runs out.
+	u32 timeout_us = 0;
+	u64 deadline_us = 0;
 };
 
 // Arg1 and Arg2 seems to be a pair and predefined: 0x0001 with 0x1001, 0x0002 with 0x1008, 0x0003 with 0x1006, 0x0004 with 0x1007, 
@@ -136,10 +142,10 @@ static int sceNpMatching2SetDefaultRoomEventOptParam(int ctxId, u32 optParamPtr)
 static int sceNpMatching2SetDefaultRoomMessageOptParam(int ctxId, u32 optParamPtr);
 static int sceNpMatching2SetSignalingOptParam(int ctxId, u32 optParamPtr);
 
-SceNpMatching2RequestId GenerateRequestId(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId app_req);
+SceNpMatching2RequestId GenerateRequestId(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId app_req, u16 appReqId = 0);
 std::optional<std::map<SceNpMatching2ContextId, std::unique_ptr<NpMatching2Context>>::iterator> GetDefaultContext(SceNpMatching2EventType event_type);
-SceNpMatching2RequestId RegisterNpMatching2Handler(SceNpMatching2ContextId ctxId, SceNpMatching2RequestOptParam optParam, u32 assignedReqId, SceNpMatching2EventType event_type);
-SceNpMatching2RequestId RegisterNpMatching2DefaultHandler(SceNpMatching2ContextId& ctxId, SceNpMatching2RequestId assignedReqId, SceNpMatching2EventType event_type);
+SceNpMatching2RequestId RegisterNpMatching2Handler(SceNpMatching2ContextId ctxId, PSPPointer<SceNpMatching2RequestOptParam> optParamPtr, u32 assignedReqId, SceNpMatching2EventType event_type, SceNpMatching2Event event = 0);
+SceNpMatching2RequestId RegisterNpMatching2DefaultHandler(SceNpMatching2ContextId& ctxId, SceNpMatching2RequestId assignedReqId, SceNpMatching2EventType event_type, int appReqId = -1, SceNpMatching2Event event = 0, u32 ownTimeoutUs = 0);
 int notifyRequestHandler(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2Event event, s32 errorCode, u32 dataPtr);
 int notifyRoomMessageHandler(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId, RPCNMatching2RequestEvent requestEvent, u32 dataPtr);
 

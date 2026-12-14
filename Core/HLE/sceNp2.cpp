@@ -175,12 +175,12 @@ int InvokeAsyncCallbacks() {
 			event.args[0], event.args[1], event.args[2], event.args[3], event.args[4], event.args[5]);
 		break;
 	case SCE_NP_MATCHING2_ROOM_EVENT:
-		NOTICE_LOG(Log::sceNp2, "SceNpMatching2RoomEventCallback - %s_%08x(ctxId: %d, roomId: %llu, memberId: %d, requestEvent: %08x, dataPtr: %08x, argPtr: %08x)", EventToString(event.event_type).c_str(), event.handler.cb.ptr,
-			event.args[0], ((u64)event.args[1] | (u64)event.args[2] >> 32), event.args[3], event.args[4], event.args[5], event.args[6]);
+		NOTICE_LOG(Log::sceNp2, "SceNpMatching2RoomEventCallback - %s_%08x(ctxId: %d, roomId: %llu, requestEvent: %08x, dataPtr: %08x, argPtr: %08x)", EventToString(event.event_type).c_str(), event.handler.cb.ptr,
+			event.args[0], ((u64)event.args[2] | ((u64)event.args[3] << 32)), event.args[4], event.args[5], event.args[6]);
 		break;
 	case SCE_NP_MATCHING2_ROOM_MSG_EVENT:
 		NOTICE_LOG(Log::sceNp2, "SceNpMatching2RoomMessageCallback - %s_%08x(ctxId: %d, roomId: %llu, param_4: %d, memberId: %d, event: %08x, dataPtr: %08x, argPtr: %08x)", EventToString(event.event_type).c_str(), event.handler.cb.ptr,
-			event.args[0], ((u64)event.args[1] | (u64)event.args[2] >> 32), event.args[3], event.args[4], event.args[5], event.args[6], event.args[7]);
+			event.args[0], ((u64)event.args[2] | ((u64)event.args[3] << 32)), event.args[1], event.args[4], event.args[5], event.args[6], event.args[7]);
 		break;
 	case SCE_NP_MATCHING2_LOBBY_EVENT:
 		ERROR_LOG(Log::sceNp2, "UNIMPLEMENTED SceNpMatching2LobbyEventCallback - %s_%08x(ctxId: %d)", EventToString(event.event_type).c_str(), event.handler.cb.ptr, event.args[0]);
@@ -205,6 +205,8 @@ int InvokeAsyncCallbacks() {
 	return SCE_NP_MATCHING2_ERROR_INVALID_REQUEST_PARAMETER;
 }
 
+static void NpMatching2SweepTimeouts();
+
 void __NpMatching2WakeThread() {
     if (npMatching2EventID > 0)
         __KernelSetEventFlag(npMatching2EventID, 1); 
@@ -218,6 +220,8 @@ void SceNpMatching2Thread()
 	hleSkipDeadbeef();
 	if (!npMatching2Inited)
 		return;
+
+	NpMatching2SweepTimeouts();
 
 	// Deliver before waiting. A wait that blocks only puts the thread to sleep once this
 	// function returns, so a callback queued after it would sit on a sleeping thread until
@@ -282,11 +286,18 @@ void SceNpMatching2Thread()
  * @note Request ID of 0 is handled as an aborted request
  * @note app_req should be overwritten whenever supplied
  */
-SceNpMatching2RequestId GenerateRequestId(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId app_req) {
+SceNpMatching2RequestId GenerateRequestId(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId app_req, u16 appReqId) {
 	auto context = ctx.find(ctxId);
 	// Matching context
-	if (context != ctx.end())
-		return context->second->match2_request_cnt.fetch_add(1);
+	if (context != ctx.end()) {
+		// The upper half of a request id is the game's own tag (np_matching2.prx 0x19aec: the
+		// request's appReqId, or the default one). PixelJunk Monsters works out which request
+		// a reply is for from it and nothing else.
+		u32 seq = context->second->match2_request_cnt.fetch_add(1) & 0xFFFF;
+		if (seq == 0)
+			seq = context->second->match2_request_cnt.fetch_add(1) & 0xFFFF;
+		return ((u32)appReqId << 16) | seq;
+	}
 	// No matching context
 	SceNpMatching2RequestId request_id = app_req + 1;
 	while (request_id == 0 || npMatching2Handlers.find(request_id) != npMatching2Handlers.end())
@@ -311,6 +322,39 @@ std::optional<std::map<SceNpMatching2ContextId, std::unique_ptr<NpMatching2Conte
 	return _context;
 }
 
+// How long a request waits for its answer (np_matching2.prx 0x19aec): what its own options
+// say, else what the default options say, else 30 seconds.
+static const u32 NP_MATCHING2_REQUEST_TIMEOUT_US = 30000000;
+static u64 NpMatching2RequestDeadline(u32 ownTimeoutUs) {
+	u32 timeoutUs = ownTimeoutUs;
+	if (timeoutUs == 0) {
+		if (auto def = defaultOptParams.find(SCE_NP_MATCHING2_REQUEST_EVENT); def != defaultOptParams.end())
+			timeoutUs = def->second.timeout_us;
+	}
+	if (timeoutUs == 0)
+		timeoutUs = NP_MATCHING2_REQUEST_TIMEOUT_US;
+	return CoreTiming::GetGlobalTimeUs() + timeoutUs;
+}
+
+// The worker's pass over what is waiting (0x1e444): a request past its time is answered with
+// its own event, 0x80550c14 and no data, and is gone.
+static void NpMatching2SweepTimeouts() {
+	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
+	const u64 now = CoreTiming::GetGlobalTimeUs();
+	std::vector<SceNpMatching2RequestId> late;
+	for (const auto &[reqId, handler] : npMatching2Handlers) {
+		if (handler.event_type == SCE_NP_MATCHING2_REQUEST_EVENT && handler.deadline_us != 0 && now >= handler.deadline_us)
+			late.push_back(reqId);
+	}
+	for (SceNpMatching2RequestId reqId : late) {
+		auto it = npMatching2Handlers.find(reqId);
+		if (it == npMatching2Handlers.end())
+			continue;
+		WARN_LOG(Log::sceNp2, "Request %08x (event 0x%04x) was not answered in time", reqId, it->second.event);
+		notifyRequestHandler(it->second.ctx_id, reqId, it->second.event, 0x80550c14, 0);
+	}
+}
+
 /* Generate a request_id based callback handler for async processing returns
  * @param optParam Contains Callback / Args to be supplied to matching notifications
  * @param assignedReqIdPtr Default Request_Id used when registration errors
@@ -318,16 +362,24 @@ std::optional<std::map<SceNpMatching2ContextId, std::unique_ptr<NpMatching2Conte
  * @return u32 System Generated RequestID
  * @note This WILL advance the request_id if it doesn't fail
  */
-SceNpMatching2RequestId RegisterNpMatching2Handler(SceNpMatching2ContextId ctxId, SceNpMatching2RequestOptParam optParam, u32 assignedReqId, SceNpMatching2EventType event_type) {
-	NOTICE_LOG(Log::sceNp2, "%s(ctx: %d, cb: %08x, cb_args: %08x, event_type: %d) at %08x", __FUNCTION__, ctxId, optParam.cbFunc.ptr, optParam.cbFuncArg.ptr, event_type, currentMIPS->pc);
+SceNpMatching2RequestId RegisterNpMatching2Handler(SceNpMatching2ContextId ctxId, PSPPointer<SceNpMatching2RequestOptParam> optParamPtr, u32 assignedReqId, SceNpMatching2EventType event_type, SceNpMatching2Event event) {
+	// np_matching2.prx 0x19aec and 0x1f370: a request with options of its own takes its tag from
+	// them, whatever it is, and its callback too unless that is null. One without takes both
+	// from the context default. Nothing checks the tag.
+	if (!optParamPtr.IsValid()) {
+		NOTICE_LOG(Log::sceNp2, "%s(ctx: %d, no options, event_type: %d) at %08x", __FUNCTION__, ctxId, event_type, currentMIPS->pc);
+		return RegisterNpMatching2DefaultHandler(ctxId, assignedReqId, event_type, -1, event);
+	}
+	const SceNpMatching2RequestOptParam optParam = *optParamPtr;
+	NOTICE_LOG(Log::sceNp2, "%s(ctx: %d, cb: %08x, cb_args: %08x, appReqId: %04x, event_type: %d) at %08x", __FUNCTION__, ctxId, optParam.cbFunc.ptr, optParam.cbFuncArg.ptr, optParam.appReqId, event_type, currentMIPS->pc);
 
 	// If empty callback, check for a default callback of the same type
 	if (!Memory::IsValidAddress(optParam.cbFunc.ptr)) {
-		return RegisterNpMatching2DefaultHandler(ctxId, assignedReqId, event_type);
+		return RegisterNpMatching2DefaultHandler(ctxId, assignedReqId, event_type, optParam.appReqId, event, optParam.timeout);
 	}
 
 	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
-	SceNpMatching2RequestId req_id = GenerateRequestId(ctxId, assignedReqId);
+	SceNpMatching2RequestId req_id = GenerateRequestId(ctxId, assignedReqId, optParam.appReqId);
 
 	//if (!Memory::IsValidAddress(optParam.cbFunc.ptr)) {
 	//	req_id = 0; // PSP2i crashes if this isn't set to abort
@@ -338,7 +390,8 @@ SceNpMatching2RequestId RegisterNpMatching2Handler(SceNpMatching2ContextId ctxId
 	handler.cb.ptr = optParam.cbFunc.ptr;
 	handler.cb_arg.ptr = optParam.cbFuncArg.ptr;
 	handler.event_type = event_type;
-
+	handler.event = event;
+	handler.deadline_us = NpMatching2RequestDeadline(optParam.timeout);
 
 	// 0 defines an Aborted Request
 	npMatching2Handlers[req_id] = handler;
@@ -354,7 +407,7 @@ SceNpMatching2RequestId RegisterNpMatching2Handler(SceNpMatching2ContextId ctxId
  * @return u32 System RequestID
  * @note This WILL advance the request_id if it doesn't fail
  */
-SceNpMatching2RequestId RegisterNpMatching2DefaultHandler(SceNpMatching2ContextId& ctxId, SceNpMatching2RequestId assignedReqId, SceNpMatching2EventType event_type) {
+SceNpMatching2RequestId RegisterNpMatching2DefaultHandler(SceNpMatching2ContextId& ctxId, SceNpMatching2RequestId assignedReqId, SceNpMatching2EventType event_type, int appReqId, SceNpMatching2Event event, u32 ownTimeoutUs) {
 	// Check if defaultOptParams contains this eventType
 	auto it = defaultOptParams.find(event_type);
 	if (it == defaultOptParams.end()) {
@@ -373,15 +426,37 @@ SceNpMatching2RequestId RegisterNpMatching2DefaultHandler(SceNpMatching2ContextI
 	//	req_id = 0; // PSP2i crashes if this isn't set to abort
 	//}
 	NpMatching2Handler handler = it->second;
+	handler.event = event;
+	handler.deadline_us = NpMatching2RequestDeadline(ownTimeoutUs);
 	ctxId = it->second.ctx_id;
-	// Match ctxId to the default handler's context
-	SceNpMatching2RequestId req_id = GenerateRequestId(ctxId, assignedReqId);
+	// Match ctxId to the default handler's context. A request with no options of its own
+	// (appReqId < 0) gets the default tag.
+	SceNpMatching2RequestId req_id = GenerateRequestId(ctxId, assignedReqId, appReqId >= 0 ? (u16)appReqId : handler.app_req_id);
 
 	// 0 defines an Aborted Request
 	npMatching2Handlers[req_id] = handler;
 	NOTICE_LOG(Log::sceNp2, "%s(count: %d) - Added Callback FUN_%08x(%d, %d, %08x) for %s", __FUNCTION__, npMatching2Handlers.size(), handler.cb, ctxId, req_id, handler.cb_arg, EventToString(event_type).c_str());
 
 	return req_id;
+}
+
+// What GetContext (np_matching2.prx 0x31fc) says of a context id that is not in use.
+static int NpMatching2ContextError(int ctxId) {
+	return (ctxId < 1 || ctxId > CONTEXT_MAX_ID) ? 0x80550c05 : 0x80550c07;
+}
+
+// Every request of a context that is still waiting is answered with an error: its own event,
+// no data. The callbacks still run afterwards.
+static void NpMatching2FailPending(int ctxId, s32 errorCode) {
+	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
+	std::vector<std::pair<SceNpMatching2RequestId, SceNpMatching2Event>> waiting;
+	for (const auto &[reqId, handler] : npMatching2Handlers) {
+		if (handler.ctx_id == ctxId && handler.event_type == SCE_NP_MATCHING2_REQUEST_EVENT)
+			waiting.emplace_back(reqId, handler.event);
+	}
+	for (const auto &[reqId, event] : waiting) {
+		notifyRequestHandler(ctxId, reqId, event, errorCode, 0);
+	}
 }
 
 /* Thread-safe Event Processor for System Requests. Relevant arguments will be replaced.
@@ -396,21 +471,17 @@ SceNpMatching2RequestId RegisterNpMatching2DefaultHandler(SceNpMatching2ContextI
 int notifyRequestHandler(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2Event event, s32 errorCode, u32 dataPtr) {
 	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
 
-	NpMatching2Handler* handler = nullptr;
-	// Check for registered handler
-	if (auto it = npMatching2Handlers.find(reqId); it != npMatching2Handlers.end()) {
-		//handler = &it->second;
-		handler = new NpMatching2Handler(std::move(it->second));
-		npMatching2Handlers.erase(it);
+	// A reply for a request that is no longer there (answered, aborted, or its context stopped)
+	// reaches no callback, the default one included (np_matching2.prx FUN_0001211c).
+	auto pending = npMatching2Handlers.find(reqId);
+	if (pending == npMatching2Handlers.end()) {
+		NOTICE_LOG(Log::sceNp2, "notifyRequestHandler - no request %08x (ctxId: %d, event: 0x%04x, error: 0x%08x)", reqId, ctxId, event, errorCode);
+		return 0;
 	}
-	else
-	{
-		// Check for default handler
-		if (auto def = defaultOptParams.find(SCE_NP_MATCHING2_REQUEST_EVENT); def != defaultOptParams.end())
-			handler = &def->second;
-	}
+	const NpMatching2Handler taken = pending->second;
+	npMatching2Handlers.erase(pending);
+	const NpMatching2Handler *handler = &taken;
 
-	
 	u32 args[6];
 	args[0] = ctxId;	// ContextID
 	args[1] = reqId;	// RequestId || 0 indicates aborted request
@@ -419,12 +490,6 @@ int notifyRequestHandler(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId 
 	args[4] = dataPtr;	// Response struct
 	args[5] = 0;		// Request Arguments
 
-	// Consume if the event handler has no callback
-	if (handler == nullptr) {
-		NOTICE_LOG(Log::sceNp2, "notifyRequestHandler - Destroying %s_EMPTY(ctxId: %d, reqId: %d, event: 0x%08x, error: 0x%08x, dataPtr: 0x%08x, cbArgPtr: 0x%08x)", EventToString(SCE_NP_MATCHING2_REQUEST_EVENT).c_str(),
-			ctxId, args[1], args[2], args[3], args[4], args[5]);
-		return 0;
-	}
 	args[0] = handler->ctx_id;
 	args[5] = handler->cb_arg.ptr;
 	npMatching2Events.push_back(NpMatching2Args(*handler, reqId, 6, args, SCE_NP_MATCHING2_REQUEST_EVENT));
@@ -454,9 +519,11 @@ int notifyRoomMessageHandler(SceNpMatching2RoomId room_id, SceNpMatching2RoomMem
 
 	u32 args[8];
 	args[0] = 0;		// ContextID
-	args[1] = (u32)(room_id & 0xFFFFFFFF);	// room_id.lower
-	args[2] = (u32)(room_id >> 32);			// room_id.upper
-	args[3] = 0;		// param_4? Ingored by PSP2i
+	// A 64-bit argument starts on an even register, so a1 is padding and the room id is a2:a3.
+	// Ace Combat: Joint Assault compares a2:a3 with its own room id and drops the event otherwise.
+	args[1] = 0;
+	args[2] = (u32)(room_id & 0xFFFFFFFF);	// room_id.lower
+	args[3] = (u32)(room_id >> 32);			// room_id.upper
 	args[4] = memberId;	// MemberID
 	args[5] = requestEvent;// Event [SCE_NP_MATCHING2_ROOM_MSG_EVENT_ChatMessage / SCE_NP_MATCHING2_ROOM_MSG_EVENT_Message]
 	args[6] = dataPtr;	// Message
@@ -465,7 +532,7 @@ int notifyRoomMessageHandler(SceNpMatching2RoomId room_id, SceNpMatching2RoomMem
 	// Consume if the event handler has no callback
 	if (handler == nullptr) {
 		NOTICE_LOG(Log::sceNp2, "notifyRoomMessageHandler - Destroying %s_EMPTY(ctxId: %d, roomId: %llu, param_4: %d, memberId: %d, requestEvent: %d, dataPtr: %08x, cbArgPtr: %08x)", EventToString(SCE_NP_MATCHING2_ROOM_MSG_EVENT).c_str(),
-			args[0], ((u64)args[1] | (u64)args[2] >> 32), args[3], args[4], args[5], args[6], args[7]);
+			args[0], ((u64)args[2] | ((u64)args[3] << 32)), args[1], args[4], args[5], args[6], args[7]);
 		return 0;
 	}
 	args[0] = handler->ctx_id;
@@ -474,7 +541,7 @@ int notifyRoomMessageHandler(SceNpMatching2RoomId room_id, SceNpMatching2RoomMem
 	npMatching2Events.push_back(NpMatching2Args(*handler, 8, args, SCE_NP_MATCHING2_ROOM_MSG_EVENT));
 
 	NOTICE_LOG(Log::sceNp2, "notifyRoomMessageHandler - %s_%08x(ctxId: %d, roomId: %llu, param_4: %d, memberId: %d, requestEvent: %d, dataPtr: %08x, cbArgPtr: %08x)", EventToString(SCE_NP_MATCHING2_ROOM_MSG_EVENT).c_str(), handler->cb.ptr,
-		args[0], ((u64)args[1] | (u64)args[2] >> 32), args[3], args[4], args[5], args[6], args[7]);
+		args[0], ((u64)args[2] | ((u64)args[3] << 32)), args[1], args[4], args[5], args[6], args[7]);
 	
 	// __NpMatching2WakeThread();
 	return 0;
@@ -499,9 +566,13 @@ int notifyRoomEventHandler(SceNpMatching2RoomId room_id, SceNpMatching2RoomMembe
 
 	u32 args[7];
 	args[0] = 0;	// ContextID
-	args[1] = (u32)(room_id & 0xFFFFFFFF);	// room_id.lower
-	args[2] = (u32)(room_id >> 32);			// room_id.upper
-	args[3] = memberId;	// MemberID?
+	// The callback is (ctxId, roomId, event, data, arg). A 64-bit argument starts on an even
+	// register, so a1 is padding and the room id is a2:a3; there is no member id. Ace Combat:
+	// Joint Assault (0897dc60) compares a2:a3 with its own room id and drops the event
+	// otherwise, and PSP2i (handleMemberJoined 08cb4028) builds a kick request's room id from them.
+	args[1] = 0;
+	args[2] = (u32)(room_id & 0xFFFFFFFF);	// room_id.lower
+	args[3] = (u32)(room_id >> 32);			// room_id.upper
 	args[4] = event;	// Event
 	args[5] = dataPtr;	// ErrorCode
 	args[6] = 0;		// Request Arguments
@@ -509,7 +580,7 @@ int notifyRoomEventHandler(SceNpMatching2RoomId room_id, SceNpMatching2RoomMembe
 	// Consume if the event handler has no callback
 	if (handler == nullptr) {
 		NOTICE_LOG(Log::sceNp2, "notifyRoomEventHandler - Destroying %s_EMPTY(ctxId: %d, roomId: %llu, memberId: %d, event: %d, dataPtr: %08x, cbArgPtr: %08x)", EventToString(SCE_NP_MATCHING2_ROOM_EVENT).c_str(),
-			args[0], ((u64)args[1] | (u64)args[2] >> 32), args[3], args[4], args[5], 0);
+			args[0], ((u64)args[2] | ((u64)args[3] << 32)), memberId, args[4], args[5], 0);
 		return 0;
 	}
 
@@ -519,7 +590,7 @@ int notifyRoomEventHandler(SceNpMatching2RoomId room_id, SceNpMatching2RoomMembe
 	npMatching2Events.push_back(NpMatching2Args(*handler, 7, args, SCE_NP_MATCHING2_ROOM_EVENT));
 
 	NOTICE_LOG(Log::sceNp2, "notifyRoomEventHandler - %s_%08x(ctxId: %d, roomId: %llu, memberId: %d, event: %d, dataPtr: %08x, cbArgPtr: %08x)", EventToString(SCE_NP_MATCHING2_ROOM_EVENT).c_str(), handler->cb.ptr,
-		args[0], ((u64)args[1] | (u64)args[2] >> 32), args[3], args[4], args[5], args[6]);
+		args[0], ((u64)args[2] | ((u64)args[3] << 32)), memberId, args[4], args[5], args[6]);
 
 	// __NpMatching2WakeThread();
 	return 0;
@@ -726,6 +797,9 @@ static int sceNpMatching2Term()
 {
 	WARN_LOG(Log::sceNp2, "UNTESTED %s() at %08x", __FUNCTION__, currentMIPS->pc);
 
+	if (!npMatching2Inited)
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_NOT_INITIALIZED);
+
 	// Not only while connected: the agent disconnects itself on an error.
 	if (npServer) {
 		// sigServer->stop("NpMatching2 Terminating");
@@ -744,6 +818,9 @@ static int sceNpMatching2Term()
 		npMatching2ThreadID = 0;
 	}
 	npMatching2Inited = false;
+	// Every context goes with the library (NpMatching2Term destroys each).
+	ctx.clear();
+	defaultOptParams.clear();
 	npMatching2Handlers.clear();
 	npMatching2Events.clear();
 
@@ -771,10 +848,16 @@ static int sceNpMatching2CreateContext(u32 communicationIdPtr, u32 passPhrasePtr
 		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_NOT_INITIALIZED);
 
 	if (!Memory::IsValidAddress(communicationIdPtr) || !Memory::IsValidAddress(passPhrasePtr) || !Memory::IsValidRange(ctxIdPtr, 2))
-		return hleLogError(Log::sceNet, SCE_NP_MATCHING2_ERROR_CONTEXT_MAX);
+		return hleLogError(Log::sceNp2, 0x80550c04, "null argument");
 
-	// FIXME: It seems Context are mapped to TitleID? may return 0x80550C05 or 0x80550C06 when finding an existing context
+	// np_matching2.prx 0x3020: seven contexts at most, and one per communication id.
 	SceNpCommunicationId* titleid = (SceNpCommunicationId*)Memory::GetCharPointer(communicationIdPtr);
+	if (ctx.size() >= CONTEXT_MAX_ID)
+		return hleLogError(Log::sceNp2, 0x80550c05, "too many contexts");
+	for (const auto &[id, existing] : ctx) {
+		if (memcmp(&existing->communicationId, titleid, sizeof(SceNpCommunicationId)) == 0)
+			return hleLogError(Log::sceNp2, 0x80550c06, "context %d has this communication id", id);
+	}
 	memcpy(&npTitleId, titleid, sizeof(SceNpCommunicationId));
 
 	SceNpCommunicationPassphrase* passph = (SceNpCommunicationPassphrase*)Memory::GetCharPointer(passPhrasePtr);
@@ -831,20 +914,13 @@ static int sceNpMatching2ContextStart(int ctxId)
 
 	auto ctx_it = ctx.find(ctxId);
 	if (ctx_it == ctx.end())
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND); //SCE_NP_MATCHING2_ERROR_INVALID_CONTEXT_ID
+		return hleLogError(Log::sceNp2, NpMatching2ContextError(ctxId), "no such context");
 
 	if (ctx_it->second->started.load())
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_CONTEXT_ALREADY_STARTED);
+		return hleLogError(Log::sceNp2, 0x80550c08, "already started");
 
-	// Matching is where peers start connecting to each other, and nobody can join a member
-	// who has no NAT type. It comes with the server's answer to the signaling keep-alive, so
-	// without one (a firewall dropping UDP) this is as far as the player gets.
-	if (npAuthServer && npAuthServer->NeedsServer() && netInfo.natType.load() == SCE_NP_SIGNALING_NETINFO_NAT_STATUS_UNKNOWN) {
-		auto n = GetI18NCategory(I18NCat::NETWORKING);
-		g_OSD.Show(OSDType::MESSAGE_ERROR, std::string(n->T("SH: No NAT type. A firewall may be blocking UDP.")), 0.0f, "signat");
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, "No NAT type: the server has not answered the signaling keep-alive");
-	}
-
+	// No NAT type is needed here (np_matching2.prx 0xca8 looks at none). A connection waits for
+	// it in signaling, where the firmware does.
 		// TODO: use sceNpGetUserProfile and check server availability using sceNpService_76867C01
 	ctx_it->second->started.store(1, std::memory_order_release);
 
@@ -869,7 +945,7 @@ static int sceNpMatching2ContextStart(int ctxId)
  */
 static int sceNpMatching2ContextStop(int ctxId)
 {
-	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d) at %08x", __FUNCTION__, ctxId, currentMIPS->pc);
+	WARN_LOG(Log::sceNp2, "%s(%d) at %08x", __FUNCTION__, ctxId, currentMIPS->pc);
 
 	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfef >= v)
@@ -878,25 +954,22 @@ static int sceNpMatching2ContextStop(int ctxId)
 	if (!npMatching2Inited)
 		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_NOT_INITIALIZED);
 
+	// np_matching2.prx 0xd1c. The signaling side looks the context up first (0x25ee0).
 	auto _context = ctx.find(ctxId);
 	if (_context == ctx.end())
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND);
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SIGNALING_ERROR_CTX_NOT_FOUND, "no such context");
 
-	if (!ctx[ctxId]->started.load())
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_STARTED);
+	if (!_context->second->started.load())
+		return hleLogError(Log::sceNp2, 0x80550c09, "not started");
 
 	//TODO: Stop any in-progress HTTPClient communication used on sceNpMatching2ContextStart
-	ctx[ctxId]->started.store(false);
+	_context->second->started.store(false);
 
-	// Delete all tasks
-	{
-		std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
-		npMatching2Handlers.clear();
-		defaultOptParams.clear();
-		npMatching2Events.clear();
-	}
+	// What was still waiting is answered as cancelled (0x1f230, 0x1e444: 0x80550c18 for a
+	// request already on its way to the server). The default callbacks stay as they were.
+	NpMatching2FailPending(ctxId, 0x80550c18);
 
-	return SCE_NP_MATCHING2_OKAY;
+	return hleLogDebug(Log::sceNp2, SCE_NP_MATCHING2_OKAY);
 }
 
 /* Destroy Context
@@ -905,7 +978,7 @@ static int sceNpMatching2ContextStop(int ctxId)
  */
 static int sceNpMatching2DestroyContext(int ctxId)
 {
-	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d) at %08x", __FUNCTION__, ctxId, currentMIPS->pc);
+	WARN_LOG(Log::sceNp2, "%s(%d) at %08x", __FUNCTION__, ctxId, currentMIPS->pc);
 
 	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfef >= v)
@@ -914,19 +987,27 @@ static int sceNpMatching2DestroyContext(int ctxId)
 	if (!npMatching2Inited)
 		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_NOT_INITIALIZED);
 
-	npMatching2Inited = false;
+	// np_matching2.prx 0xa5c, 0x4230. A context that is still started is stopped on the way.
 	auto it = ctx.find(ctxId);
 	if (it == ctx.end())
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND, "Context Not Found"); //SCE_NP_MATCHING2_ERROR_INVALID_CONTEXT_ID
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_SIGNALING_ERROR_CTX_NOT_FOUND, "no such context");
 
-	if (it->second->started.load())
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_INVALID_CONTEXT_ID, "Invalid Context ID");
+	if (it->second->started.exchange(0)) {
+		NpMatching2FailPending(ctxId, 0x80550c18);
+	}
 
+	{
+		std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
+		for (auto def = defaultOptParams.begin(); def != defaultOptParams.end(); ) {
+			if (def->second.ctx_id == ctxId)
+				def = defaultOptParams.erase(def);
+			else
+				++def;
+		}
+	}
 	ctx.erase(it);
 
-	NOTICE_LOG(Log::sceNp2, "%s: Context Destroyed", __FUNCTION__, ctxId);
-
-	return SCE_NP_MATCHING2_OKAY;
+	return hleLogInfo(Log::sceNp2, SCE_NP_MATCHING2_OKAY, "context destroyed");
 }
 
 static int sceNpMatching2GetMemoryStat(u32 memStatPtr)
@@ -967,9 +1048,11 @@ static int sceNpMatching2RegisterSignalingCallback(int ctxId, u32 cbFuncPtr, u32
 	if (!npMatching2Inited)
 		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_NOT_INITIALIZED);
 
+	// np_matching2.prx 0x6854: nothing is registered without the context, and 0 comes back all
+	// the same. PixelJunk Monsters calls this with context 0.
 	auto _context = ctx.find(ctxId);
 	if (_context == ctx.end())
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND);
+		return hleLogWarning(Log::sceNp2, SCE_NP_MATCHING2_OKAY, "no such context, nothing registered");
 
 	if (cbFuncPtr == 0 || !Memory::IsValidAddress(cbFuncPtr))
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_ARGUMENT, "%s - Invalid Callback %08x", __FUNCTION__, cbFuncPtr);
@@ -1055,7 +1138,7 @@ static int sceNpMatching2GetServerInfo(int ctxId, u32 serverIdPtr, u32 optParamP
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_GetServerInfo);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -1066,6 +1149,8 @@ static int sceNpMatching2GetServerInfo(int ctxId, u32 serverIdPtr, u32 optParamP
 	// Server ID is a 16-bit variable according to JPCSP
 	// PSP2i says this is a 16-bit request struct where only the 16-bit server id is allocated
 	auto serverReq = PSPPointer<SceNpMatching2GetServerInfoRequest>::Create(serverIdPtr);
+	if (serverReq.IsValid())
+		print_SceNpMatching2GetServerInfoRequest(serverReq);
 	//SceNpMatching2ServerId serverId = Memory::Read_U16(serverIdPtr);
 
 	// Check server status
@@ -1114,7 +1199,7 @@ static int sceNpMatching2GetWorldInfoList(int ctxId, u32 serverIdPtr, u32 optPar
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -1154,7 +1239,7 @@ static int sceNpMatching2SearchRoom(int ctxId, u32 reqParamPtr, u32 optParamPtr,
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_SearchRoom);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -1203,7 +1288,7 @@ static int sceNpMatching2CreateJoinRoom(int ctxId, u32 reqParamPtr, u32 optParam
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_CreateJoinRoom);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!Memory::IsValidAddress(reqParamPtr) || !Memory::IsValidAddress(assignedReqIdPtr))
@@ -1212,11 +1297,15 @@ static int sceNpMatching2CreateJoinRoom(int ctxId, u32 reqParamPtr, u32 optParam
 	if (!npServer)
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_CreateJoinRoom, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
 
-	if (Memory::IsValidAddress(roomEventCbPtr))
+	// The room's own callbacks. One left null falls back to the context default
+	// (np_matching2.prx 0x20f34: room +0x498, else context +0xcc), so it must not replace it.
+	if (Memory::IsValidAddress(roomEventCbPtr) && Memory::ReadUnchecked_U32(roomEventCbPtr) != 0) {
 		hleCall(sceNpMatching2, int, sceNpMatching2SetDefaultRoomEventOptParam, ctxId, roomEventCbPtr);
+	}
 
-	if (Memory::IsValidAddress(roomMessageCbPtr))
+	if (Memory::IsValidAddress(roomMessageCbPtr) && Memory::ReadUnchecked_U32(roomMessageCbPtr) != 0) {
 		hleCall(sceNpMatching2, int, sceNpMatching2SetDefaultRoomMessageOptParam, ctxId, roomMessageCbPtr);
+	}
 
 	auto req = PSPPointer<SceNpMatching2CreateJoinRoomRequest>::Create(reqParamPtr);
 	print_SceNpMatching2CreateJoinRoomRequest(req);
@@ -1261,7 +1350,7 @@ static int sceNpMatching2JoinRoom(int ctxId, u32 reqParamPtr, u32 optParamPtr, u
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_JoinRoom);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -1277,11 +1366,15 @@ static int sceNpMatching2JoinRoom(int ctxId, u32 reqParamPtr, u32 optParamPtr, u
 	if (!npServer)
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_JoinRoom, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
 
-	if (Memory::IsValidAddress(roomEventCbPtr))
+	// The room's own callbacks. One left null falls back to the context default
+	// (np_matching2.prx 0x20f34: room +0x498, else context +0xcc), so it must not replace it.
+	if (Memory::IsValidAddress(roomEventCbPtr) && Memory::ReadUnchecked_U32(roomEventCbPtr) != 0) {
 		hleCall(sceNpMatching2, int, sceNpMatching2SetDefaultRoomEventOptParam, ctxId, roomEventCbPtr);
+	}
 
-	if (Memory::IsValidAddress(roomMessageCbPtr))
+	if (Memory::IsValidAddress(roomMessageCbPtr) && Memory::ReadUnchecked_U32(roomMessageCbPtr) != 0) {
 		hleCall(sceNpMatching2, int, sceNpMatching2SetDefaultRoomMessageOptParam, ctxId, roomMessageCbPtr);
+	}
 
 	auto req = PSPPointer<SceNpMatching2JoinRoomRequest>::Create(reqParamPtr);
 	print_SceNpMatching2JoinRoomRequest(req);
@@ -1312,7 +1405,7 @@ static int sceNpMatching2LeaveRoom(int ctxId, u32 reqParamPtr, u32 optParamPtr, 
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_LeaveRoom);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -1329,6 +1422,8 @@ static int sceNpMatching2LeaveRoom(int ctxId, u32 reqParamPtr, u32 optParamPtr, 
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_LeaveRoom, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
 
 	auto req = PSPPointer<SceNpMatching2LeaveRoomRequest>::Create(reqParamPtr);
+	if (req.IsValid())
+		print_SceNpMatching2LeaveRoomRequest(req);
 	int ret = npServer->LeaveRoom(ctxId, request_id, req);
 
 	// hleEatCycles(30000);
@@ -1355,7 +1450,7 @@ static int sceNpMatching2GetRoomDataInternal(int ctxId, u32 reqParamPtr, u32 opt
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -1373,6 +1468,8 @@ static int sceNpMatching2GetRoomDataInternal(int ctxId, u32 reqParamPtr, u32 opt
 
 
 	auto req = PSPPointer<SceNpMatching2GetRoomDataInternalRequest>::Create(reqParamPtr);
+	if (req.IsValid())
+		print_SceNpMatching2GetRoomDataInternalRequest(req);
 	//Memory::Memcpy(&req, reqParamPtr, sizeof(req));
 
 	INFO_LOG(Log::sceNp2, "SceNpMatching2GetRoomDataInternalRequest(%08X)", req.ptr);
@@ -1388,8 +1485,23 @@ static int sceNpMatching2GetRoomDataInternal(int ctxId, u32 reqParamPtr, u32 opt
 
 // Placeholder until args are found
 // FIXME: Return RoomDataInternal from Cache
-static int sceNpMatching2GetRoomDataInternalLocal(int ctxId) {
-	ERROR_LOG(Log::sceNp2, "UNIMPLEMENTED %s(%d) at %08x", __FUNCTION__, ctxId, currentMIPS->pc);
+// Whether an attribute id is one of those asked for. None asked for selects none.
+static bool NpAttrIdWanted(u32 attrIdPtr, u32 attrIdNum, u16 id) {
+	for (u32 i = 0; i < attrIdNum; i++) {
+		if (Memory::IsValidRange(attrIdPtr + i * 2, 2) && Memory::ReadUnchecked_U16(attrIdPtr + i * 2) == id)
+			return true;
+	}
+	return false;
+}
+
+// The room as the library last heard of it, with no request to the server (np_matching2.prx
+// 0x4adc). The members are left out. Groups and the attributes asked for go in the caller's
+// buffer, and the return value is the number of bytes of it they need, written or not.
+// The ninth argument is on the stack.
+static int sceNpMatching2GetRoomDataInternalLocal(int ctxId, u32 unused, u32 room_id_lower, u32 room_id_upper, u32 attrIdPtr, u32 attrIdNum, u32 roomPtr, u32 bufPtr, u32 unusedReg) {
+	const SceNpMatching2RoomId room_id = (u64)room_id_lower | ((u64)room_id_upper << 32);
+	const u32 bufLen = Memory::ReadUnchecked_U32(currentMIPS->r[MIPS_REG_SP]);
+	INFO_LOG(Log::sceNp2, "%s(%d, %016llx, %08x, %d, %08x, %08x, %d) at %08x", __FUNCTION__, ctxId, (unsigned long long)room_id, attrIdPtr, attrIdNum, roomPtr, bufPtr, bufLen, currentMIPS->pc);
 
 	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfcf >= v)
@@ -1398,7 +1510,73 @@ static int sceNpMatching2GetRoomDataInternalLocal(int ctxId) {
 	if (!npMatching2Inited)
 		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_NOT_INITIALIZED);
 
-	return -1;
+	auto _context = ctx.find(ctxId);
+	if (_context == ctx.end())
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND);
+
+	if (!_context->second->started.load() || !npServer)
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND, "context not started");
+
+	NpRoomDataInternal room;
+	if (!npServer->cache.GetRoom(room_id, &room))
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND);
+
+	const u32 pad = (4 - (bufPtr & 3)) & 3;
+	const u32 groupBytes = (u32)room.roomGroup.size() * sizeof(SceNpMatching2RoomGroup);
+	u32 attrNum = 0, dataBytes = 0;
+	for (const auto &attr : room.roomBinAttrInternal) {
+		if (NpAttrIdWanted(attrIdPtr, attrIdNum, attr.data.id)) {
+			attrNum++;
+			dataBytes += (u32)attr.data.data.size();
+		}
+	}
+	const u32 need = pad + groupBytes + attrNum * sizeof(SceNpMatching2RoomBinAttrInternal) + dataBytes;
+	if (roomPtr == 0 || need > bufLen)
+		return hleLogInfo(Log::sceNp2, (int)need, "size only");
+	if (!Memory::IsValidRange(roomPtr, sizeof(SceNpMatching2RoomDataInternal)) || !Memory::IsValidRange(bufPtr, need))
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_INVALID_ARGUMENT);
+
+	Memory::Memset(roomPtr, 0, sizeof(SceNpMatching2RoomDataInternal));
+	Memory::Memset(bufPtr, 0, need);
+	auto sce = PSPPointer<SceNpMatching2RoomDataInternal>::Create(roomPtr);
+	sce->serverId = room.serverId;
+	sce->worldId = room.worldId;
+	sce->lobbyId = room.lobbyId;
+	sce->roomId = room.roomId;
+	sce->passwordSlotMask = room.passwordSlotMask;
+	sce->maxSlot = room.maxSlot;
+	sce->memberList.membersNum = (u32)room.members.size();
+	sce->flagAttr = room.flagAttr;
+
+	u32 at = bufPtr + pad;
+	if (!room.roomGroup.empty()) {
+		sce->roomGroup = PSPPointer<SceNpMatching2RoomGroup>::Create(at);
+		sce->roomGroupNum = (u32)room.roomGroup.size();
+		for (u32 i = 0; i < sce->roomGroupNum; i++) {
+			NpMatching2Cache::CopyRoomGroup(room.roomGroup[i], sce->roomGroup + i);
+		}
+		at += groupBytes;
+	}
+	if (attrNum != 0) {
+		sce->roomBinAttrInternal = PSPPointer<SceNpMatching2RoomBinAttrInternal>::Create(at);
+		sce->roomBinAttrInternalNum = attrNum;
+		u32 dataAt = at + attrNum * sizeof(SceNpMatching2RoomBinAttrInternal);
+		u32 i = 0;
+		for (const auto &attr : room.roomBinAttrInternal) {
+			if (!NpAttrIdWanted(attrIdPtr, attrIdNum, attr.data.id))
+				continue;
+			auto out = sce->roomBinAttrInternal + i++;
+			out->updateDate.tick = attr.updateDate;
+			out->updateMemberId = attr.updateMemberId;
+			out->data.id = attr.data.id;
+			out->data.size = (u32)attr.data.data.size();
+			out->data.ptr = PSPPointer<u8>::Create(dataAt);
+			if (!attr.data.data.empty())
+				Memory::MemcpyUnchecked(dataAt, attr.data.data.data(), (u32)attr.data.data.size());
+			dataAt += (u32)attr.data.data.size();
+		}
+	}
+	return hleLogInfo(Log::sceNp2, (int)need);
 }
 
 /* Similar to sceNpMatching2SetRoomDataInternal, but stores the information externally
@@ -1417,7 +1595,7 @@ static int sceNpMatching2SetRoomDataExternal(int ctxId, u32 reqParamPtr, u32 opt
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_SetRoomDataExternal);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -1458,7 +1636,7 @@ static int sceNpMatching2SetRoomDataInternal(int ctxId, u32 reqParamPtr, u32 opt
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_SetRoomDataInternal);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -1506,6 +1684,7 @@ int __NpMatching2SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2Re
 		std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
 		npRoomMessageKinds[reqId] = send.kind;
 	}
+	NpPrint(send);
 	npServer->SendRoomMessage(ctxId, reqId, send);
 	return SCE_NP_MATCHING2_OKAY;
 }
@@ -1688,7 +1867,7 @@ static int sceNpMatching2SendRoomChatMessage(int ctxId, u32 reqParamPtr, u32 opt
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomChatMessage);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -1746,6 +1925,8 @@ static int sceNpMatching2SetDefaultRequestOptParam(int ctxId, u32 optParamPtr)
 	optParam.cb = requestOptParams->cbFunc.ptr;
 	optParam.cb_arg = requestOptParams->cbFuncArg.ptr;
 	optParam.event_type = SCE_NP_MATCHING2_REQUEST_EVENT;
+	optParam.app_req_id = requestOptParams->appReqId;
+	optParam.timeout_us = requestOptParams->timeout;
 	defaultOptParams[SCE_NP_MATCHING2_REQUEST_EVENT] = optParam;
 
 	return SCE_NP_MATCHING2_OKAY;
@@ -1767,7 +1948,7 @@ static int sceNpMatching2SetUserInfo(int ctxId, u32 reqParamPtr, u32 optParamPtr
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_SetUserInfo);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -1784,6 +1965,8 @@ static int sceNpMatching2SetUserInfo(int ctxId, u32 reqParamPtr, u32 optParamPtr
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_SetUserInfo, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
 
 	auto req = PSPPointer<SceNpMatching2SetUserInfoRequest>::Create(reqParamPtr);
+	if (req.IsValid())
+		print_SceNpMatching2SetUserInfoRequest(req);
 
 	int ret = npServer->SetUserInfo(ctxId, request_id, req);
 
@@ -1800,7 +1983,7 @@ static int sceNpMatching2SetUserInfo(int ctxId, u32 reqParamPtr, u32 optParamPtr
  */
 static int sceNpMatching2GetUserInfoList(int ctxId, u32 reqParamPtr, u32 optParamPtr, u32 assignedReqIdPtr)
 {
-	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d, %08x, %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
+	WARN_LOG(Log::sceNp2, "%s(%d, %08x, %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
 	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
@@ -1808,7 +1991,7 @@ static int sceNpMatching2GetUserInfoList(int ctxId, u32 reqParamPtr, u32 optPara
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -1825,23 +2008,43 @@ static int sceNpMatching2GetUserInfoList(int ctxId, u32 reqParamPtr, u32 optPara
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
 
 	auto req = PSPPointer<SceNpMatching2GetUserInfoListRequest>::Create(reqParamPtr);
+	print_SceNpMatching2GetUserInfoListRequest(req);
 
-	// FIXME: GetUserInfoList does not yet exist in RPCN, or is otherwise unimplemented
-	//int ret = npServer->GetUserInfo(ctxId, request_id, req);
-	//SceUID thread = __KernelGetCurThread();
-	// hleCall(ThreadManForUser, int, sceKernelFreeVpl, vplUid, reqParamPtr);
-	return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_OKAY, "UNIMPLEMENTED"), 0);
+	// np_matching2.prx 0x232c.
+	if (req->serverId == 0)
+		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, hleLogError(Log::sceNp2, 0x80550cbf, "invalid server id"), 0);
+	if (!req->npId.IsValid() || req->npIdNum == 0)
+		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, hleLogError(Log::sceNp2, 0x80550c04, "no NP ids"), 0);
+
+	NpUserInfoListRequest host;
+	host.serverId = req->serverId;
+	host.option = req->option;
+	for (u32 i = 0; i < req->npIdNum; i++) {
+		host.npIds.push_back(req->npId[i]);
+	}
+	if (req->attrId.IsValid()) {
+		for (u32 i = 0; i < req->attrIdNum; i++) {
+			// A user has the one attribute.
+			if (req->attrId[i] != 0x5f)
+				return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, hleLogError(Log::sceNp2, 0x80550cc5, "invalid attribute id"), 0);
+			host.attrIds.push_back(req->attrId[i]);
+		}
+	}
+
+	int ret = npServer->GetUserInfoList(ctxId, request_id, host);
+	return hleLogDebug(Log::sceNp2, ret);
 }
 
-/* Incomplete - When a request is aborted, it should use request_id 0
- * @param assignedReqIdPtr Pointer to the index of a unique callback
- * @return 0; or System Error
- * @note Not used under normal circumstances.
- * @note These return codes are pulled directly from np_matching2.prx
+/* Cancels a request that has not been answered yet
+ * @param reqId The request, in the first argument. The firmware reads nothing else
+ *   (np_matching2.prx 0xd8c, 0x435c); PSP2i happens to pass the same value twice.
+ * @return 0, or 0x80550c17 when no such request is waiting
+ * @note The request's callback runs once more, with its own event, 0x80550c18 and no data
+ *   (0x1e444), and whatever the server answers afterwards reaches nobody.
  */
-static int sceNpMatching2AbortRequest(int ctxId, u32 reqId)
+static int sceNpMatching2AbortRequest(u32 reqId, u32 unused)
 {
-	ERROR_LOG(Log::sceNp2, "UNTESTED %s(%d, %d) at %08x", __FUNCTION__, ctxId, reqId, currentMIPS->pc);
+	WARN_LOG(Log::sceNp2, "%s(%08x) at %08x", __FUNCTION__, reqId, currentMIPS->pc);
 
 	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfef >= v)
@@ -1851,20 +2054,14 @@ static int sceNpMatching2AbortRequest(int ctxId, u32 reqId)
 		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_NOT_INITIALIZED, "NpMatching2 Not Initialized");
 
 	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
-	
-	// Find the handler matching the request_id
-	// OFW keeps the handler, and reports SCE_NP_MATCHING2_ERROR_INVALID_REQUEST_ID if it doesn't exist
-	// PSP2i frequently calls this when closing some menus, which can throw errors elsewhere
+
 	auto it = npMatching2Handlers.find(reqId);
-	if (it == npMatching2Handlers.end())
-		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_OKAY, "Request already completed");
-		// return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_INVALID_REQUEST_ID, "Request already completed");
+	if (it == npMatching2Handlers.end() || it->second.event_type != SCE_NP_MATCHING2_REQUEST_EVENT)
+		return hleLogWarning(Log::sceNp2, SCE_NP_MATCHING2_ERROR_INVALID_REQUEST_ID, "no such request waiting");
 
-	// Assign an event with reqId 0 to matching handler
-	notifyRequestHandler(it->second.ctx_id, it->first, it->second.event_type, SCE_NP_MATCHING2_ERROR_ABORTED, 0);
-	npMatching2Handlers.erase(it);
+	notifyRequestHandler(it->second.ctx_id, reqId, it->second.event, 0x80550c18, 0);
 
-	return SCE_NP_MATCHING2_OKAY;
+	return hleLogDebug(Log::sceNp2, SCE_NP_MATCHING2_OKAY);
 }
 
 /* Sets or Changes the registered Signaling Callback information
@@ -2350,7 +2547,7 @@ static int sceNpMatching2GetRoomDataExternalList(int ctxId, u32 reqParamPtr, u32
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataExternalList);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -2438,7 +2635,7 @@ static int sceNpMatching2SendRoomMessage(int ctxId, u32 reqParamPtr, u32 optPara
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage);
 	if (!Memory::IsValidAddress(optParam->cbFunc.ptr))
 		request_id = 0;
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
@@ -2480,9 +2677,11 @@ static int sceNpMatching2GrantRoomOwner(int ctxId, u32 reqParamPtr, u32 optParam
 {
 	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d, %08x, %08x, %08x[%08x]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
+	if (Memory::IsValidRange(reqParamPtr, sizeof(SceNpMatching2GrantRoomOwnerRequest)))
+		print_SceNpMatching2GrantRoomOwnerRequest(PSPPointer<SceNpMatching2GrantRoomOwnerRequest>::Create(reqParamPtr));
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_GrantRoomOwner);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -2561,7 +2760,7 @@ static int sceNpMatching2SetRoomMemberDataInternal(int ctxId, u32 reqParamPtr, u
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_SetRoomMemberDataInternal);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -2597,13 +2796,96 @@ static int sceNpMatching2SetRoomMemberDataInternal(int ctxId, u32 reqParamPtr, u
  * @param bufLen ?
  * @return 0; or System Error
  */
-static int sceNpMatching2GetRoomMemberDataInternalLocal(int ctxId, u32 room_id_lower, u32 room_id_upper, u32 memberId, u32 attrId, u32 attrIdNum, u32 memberPtr, u32 bufPtr, u32 bufLen)
+static int sceNpMatching2GetRoomMemberDataInternalLocal(int ctxId, u32 unused, u32 room_id_lower, u32 room_id_upper, u32 memberId, u32 attrIdPtr, u32 attrIdNum, u32 memberPtr, u32 unusedReg)
 {
-	SceNpMatching2RoomId room_id = (u64)room_id_lower | (u64)room_id_upper >> 32;
-	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d, %08x, %08x, %08x, %08x, %08x, %08x, %08x, %08x) at %08x", __FUNCTION__, ctxId, room_id, memberId, attrId, attrIdNum, memberPtr, bufPtr, bufLen, currentMIPS->pc);
+	// np_matching2.prx 0x1ea0, 0x29d0, 0x4f58. The room id is in a2:a3 and the last two
+	// arguments are on the stack.
+	const SceNpMatching2RoomId room_id = (u64)room_id_lower | ((u64)room_id_upper << 32);
+	const u32 bufPtr = Memory::ReadUnchecked_U32(currentMIPS->r[MIPS_REG_SP]);
+	const u32 bufLen = Memory::ReadUnchecked_U32(currentMIPS->r[MIPS_REG_SP] + 4);
+	memberId &= 0xFFFF;
+	INFO_LOG(Log::sceNp2, "%s(%d, %016llx, %d, %08x, %d, %08x, %08x, %d) at %08x", __FUNCTION__, ctxId, (unsigned long long)room_id, memberId, attrIdPtr, attrIdNum, memberPtr, bufPtr, bufLen, currentMIPS->pc);
 
-	_dbg_assert_msg_(false, "FoxLovesYou is looking for more information about this system call!");
-	return SCE_NP_MATCHING2_OKAY;
+	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
+	if (0xfcf >= v)
+		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");
+
+	if (!npMatching2Inited)
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_NOT_INITIALIZED);
+
+	// The firmware also wants each part of a PSN room id to be non-zero. RPCN counts its rooms
+	// from 1, so only an empty id is turned away.
+	if (room_id == 0)
+		return hleLogError(Log::sceNp2, 0x80550cc2, "invalid room id");
+	if (memberId == 0)
+		return hleLogError(Log::sceNp2, 0x80550ca9, "invalid member id");
+	// A member has the one attribute.
+	if (attrIdPtr != 0) {
+		for (u32 i = 0; i < attrIdNum; i++) {
+			if (!Memory::IsValidRange(attrIdPtr + i * 2, 2) || Memory::ReadUnchecked_U16(attrIdPtr + i * 2) != SCE_NP_MATCHING2_ROOMMEMBER_BIN_ATTR_INTERNAL_1_ID)
+				return hleLogError(Log::sceNp2, 0x80550cc5, "invalid attribute id");
+		}
+	}
+
+	auto _context = ctx.find(ctxId);
+	if (_context == ctx.end())
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND);
+
+	if (!_context->second->started.load() || !npServer)
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND, "context not started");
+
+	if (!npServer->cache.Exists(room_id))
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_ROOM_NOT_FOUND);
+
+	NpRoomMemberDataInternal member;
+	if (!npServer->cache.GetMember(room_id, (SceNpMatching2RoomMemberId)memberId, &member))
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_ROOM_MEMBER_NOT_FOUND);
+
+	const u32 pad = (4 - (bufPtr & 3)) & 3;
+	u32 attrNum = 0, dataBytes = 0;
+	for (const auto &attr : member.roomMemberBinAttrInternal) {
+		if (NpAttrIdWanted(attrIdPtr, attrIdNum, attr.data.id)) {
+			attrNum++;
+			dataBytes += (u32)attr.data.data.size();
+		}
+	}
+	const u32 need = pad + attrNum * sizeof(SceNpMatching2RoomMemberBinAttrInternal) + dataBytes;
+	if (memberPtr == 0 || need > bufLen)
+		return hleLogInfo(Log::sceNp2, (int)need, "size only");
+	if (!Memory::IsValidRange(memberPtr, sizeof(SceNpMatching2RoomMemberDataInternal)) || (need != 0 && !Memory::IsValidRange(bufPtr, need)))
+		return hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_INVALID_ARGUMENT);
+
+	// The firmware's copy keeps its own pointers to the online name, avatar and group. Ours
+	// has nowhere lasting to point them, so they are left null.
+	Memory::Memset(memberPtr, 0, sizeof(SceNpMatching2RoomMemberDataInternal));
+	auto sce = PSPPointer<SceNpMatching2RoomMemberDataInternal>::Create(memberPtr);
+	sce->userInfo.npId = member.userInfo.npId;
+	sce->joinDate.tick = member.joinDate;
+	sce->memberId = member.memberId;
+	sce->teamId = member.teamId;
+	sce->natType = member.natType;
+	sce->flagAttr = member.flagAttr;
+	if (attrNum != 0) {
+		Memory::Memset(bufPtr, 0, need);
+		const u32 at = bufPtr + pad;
+		sce->roomMemberBinAttrInternal = PSPPointer<SceNpMatching2RoomMemberBinAttrInternal>::Create(at);
+		sce->roomMemberBinAttrInternalNum = attrNum;
+		u32 dataAt = at + attrNum * sizeof(SceNpMatching2RoomMemberBinAttrInternal);
+		u32 i = 0;
+		for (const auto &attr : member.roomMemberBinAttrInternal) {
+			if (!NpAttrIdWanted(attrIdPtr, attrIdNum, attr.data.id))
+				continue;
+			auto out = sce->roomMemberBinAttrInternal + i++;
+			out->updateDate.tick = attr.updateDate;
+			out->data.id = attr.data.id;
+			out->data.size = (u32)attr.data.data.size();
+			out->data.ptr = PSPPointer<u8>::Create(dataAt);
+			if (!attr.data.data.empty())
+				Memory::MemcpyUnchecked(dataAt, attr.data.data.data(), (u32)attr.data.data.size());
+			dataAt += (u32)attr.data.data.size();
+		}
+	}
+	return hleLogInfo(Log::sceNp2, (int)need);
 }
 
 /* Gets a members data from an Internal source
@@ -2618,7 +2900,7 @@ static int sceNpMatching2GetRoomMemberDataInternal(int ctxId, u32 reqParamPtr, u
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -2664,7 +2946,7 @@ static int sceNpMatching2GetRoomMemberDataInternalList(int ctxId, u32 reqParamPt
 	
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternalList);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -2682,6 +2964,8 @@ static int sceNpMatching2GetRoomMemberDataInternalList(int ctxId, u32 reqParamPt
 
 	
 	auto req = PSPPointer<SceNpMatching2GetRoomMemberDataInternalListRequest>::Create(reqParamPtr);
+	if (req.IsValid())
+		print_SceNpMatching2GetRoomMemberDataInternalListRequest(req);
 	const SceNpMatching2RoomId roomId = req->roomId;
 
 	if (!npServer->cache.Exists(roomId))
@@ -2721,7 +3005,7 @@ static int sceNpMatching2GetRoomMemberDataExternalList(int ctxId, u32 reqParamPt
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataExternalList);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -2752,9 +3036,11 @@ static int sceNpMatching2KickoutRoomMember(int ctxId, u32 reqParamPtr, u32 optPa
 {
 	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d, %08x, %08x, %08x[%08x]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
+	if (Memory::IsValidRange(reqParamPtr, sizeof(SceNpMatching2KickoutRoomMemberRequest)))
+		print_SceNpMatching2KickoutRoomMemberRequest(PSPPointer<SceNpMatching2KickoutRoomMemberRequest>::Create(reqParamPtr));
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
-	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, *optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT);
+	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_KickoutRoomMember);
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
@@ -2788,7 +3074,7 @@ const HLEFunction sceNpMatching2[] = {
 	{0x22F38DAF, &WrapI_U<sceNpMatching2GetMemoryStat>,						"sceNpMatching2GetMemoryStat",					'i', "x"      },
 	{0x7D1D5F5E, &WrapI_IUUU<sceNpMatching2SetUserInfo>,					"sceNpMatching2SetUserInfo",					'i', "ixxx"   },
 	{0xC8FC5D41, &WrapI_IUUU<sceNpMatching2GetUserInfoList>,				"sceNpMatching2GetUserInfoList",				'i', "ixxx"   },
-	{0xFADBA9DB, &WrapI_IU<sceNpMatching2AbortRequest>,						"sceNpMatching2AbortRequest",					'i', "ix"     },
+	{0xFADBA9DB, &WrapI_UU<sceNpMatching2AbortRequest>,						"sceNpMatching2AbortRequest",					'i', "ix"     },
 
 	{0xA3C298D1, &WrapI_IUU<sceNpMatching2RegisterSignalingCallback>,		"sceNpMatching2RegisterSignalingCallback",		'i', "ixx"    },
 	{0x9A67F5D0, &WrapI_IUUU<sceNpMatching2SetSignalingOptParam>,				"sceNpMatching2SetSignalingOptParam",		'i', "ixxx"   },
@@ -2811,7 +3097,7 @@ const HLEFunction sceNpMatching2[] = {
 	{0xD13491AB, &WrapI_IU<sceNpMatching2SetDefaultRoomMessageOptParam>,	"sceNpMatching2SetDefaultRoomMessageOptParam",	'i', "ix"    },
 	{0xE6C93DBD, &WrapI_IUUU<sceNpMatching2SetRoomDataInternal>,			"sceNpMatching2SetRoomDataInternal",			'i', "ixxx"   },
 	{0xE313E586, &WrapI_IUUU<sceNpMatching2GetRoomDataInternal>,			"sceNpMatching2GetRoomDataInternal",			'i', "ixxx"   },
-	{0xEF683F4F, &WrapI_I<sceNpMatching2GetRoomDataInternalLocal>,			"sceNpMatching2GetRoomDataInternalLocal",		'i', ""       },
+	{0xEF683F4F, &WrapI_IUUUUUUUU<sceNpMatching2GetRoomDataInternalLocal>,	"sceNpMatching2GetRoomDataInternalLocal",		'i', "ixxxxxxx"   },
 	{0xD7D4AEB2, &WrapI_IUUU<sceNpMatching2SetRoomDataExternal>,			"sceNpMatching2SetRoomDataExternal",			'i', "ixxx"   },
 	{0x12C5A111, &WrapI_IUUU<sceNpMatching2GetRoomDataExternalList>,		"sceNpMatching2GetRoomDataExternalList",		'i', "ixxx"   },
 	{0xF739BE92, &WrapI_IUUU<sceNpMatching2GetRoomPasswordLocal>,			"sceNpMatching2GetRoomPasswordLocal",			'i', "ixxx"   },
