@@ -3264,7 +3264,7 @@ namespace net {
 				h.roomGroup.push_back(ToHost(groups->Get(i)));
 			}
 		}
-		h.flagAttr = w->flagAttr();
+		h.flagAttr = NpReportedRoomFlagAttr(w->flagAttr());
 		if (const auto attrs = w->roomBinAttrInternal()) {
 			for (u32 i = 0; i < attrs->size(); i++) {
 				NpRoomBinAttrInternal attr;
@@ -3394,7 +3394,7 @@ namespace net {
 				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
 			}
 			info.newRoomDataInternal = ToHost(update_info->newRoomDataInternal());
-			info.prevFlagAttr = update_info->prevFlagAttr();
+			info.prevFlagAttr = NpReportedRoomFlagAttr(update_info->prevFlagAttr());
 			info.prevRoomPasswordSlotMask = update_info->prevRoomPasswordSlotMask();
 			if (const auto ids = update_info->newRoomBinAttrInternal()) {
 				for (u32 i = 0; i < ids->size(); i++) {

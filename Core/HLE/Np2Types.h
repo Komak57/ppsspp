@@ -689,6 +689,16 @@ enum
 	SCE_NP_MATCHING2_ROOM_FLAG_ATTR_PROHIBITIVE_MODE = 0x02000000,
 };
 
+// A room's flags as PSN reported them in its internal data. The NAT restriction a room is
+// created with was the server's to enforce and did not come back: np_matching2.prx never
+// looks at the flags and hands the game the room's whole word as "new flags" (0x161bc), and
+// White Knight Chronicles, which creates with the restriction, takes a room as locked only
+// when that word is exactly CLOSED | HIDDEN (08966038). A server that echoes the bit has it
+// taken off here.
+inline u32 NpReportedRoomFlagAttr(u32 flagAttr) {
+	return flagAttr & ~(u32)SCE_NP_MATCHING2_ROOM_FLAG_ATTR_NAT_TYPE_RESTRICTION;
+}
+
 // Flah-type room member attribute
 enum
 {

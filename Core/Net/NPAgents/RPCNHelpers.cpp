@@ -447,7 +447,7 @@ u16 RPCNHelpers::RoomDataInternal_to_SceNpMatching2RoomDataInternal(BlockAllocat
 		}
 	}
 
-	room_info->flagAttr = resp->flagAttr();
+	room_info->flagAttr = NpReportedRoomFlagAttr(resp->flagAttr());
 
 	if (resp->roomBinAttrInternal() && resp->roomBinAttrInternal()->size() != 0)
 	{
@@ -589,7 +589,7 @@ void RPCNHelpers::RoomDataInternalUpdateInfo_to_SceNpMatching2RoomDataInternalUp
 	sce_update_info->newRoomDataInternal = sce_room_data;
 	RoomDataInternal_to_SceNpMatching2RoomDataInternal(edata, update_info->newRoomDataInternal(), sce_room_data, npid, include_onlinename, include_avatarurl);
 
-	if (sce_room_data->flagAttr != update_info->prevFlagAttr())
+	if (sce_room_data->flagAttr != NpReportedRoomFlagAttr(update_info->prevFlagAttr()))
 	{
 		/*sce_update_info->newFlagAttr = sce_update_info->newRoomDataInternal.ptr(&SceNpMatching2RoomDataInternal::flagAttr);
 		edata.add_relocation<u32>(sce_update_info->newFlagAttr);
@@ -601,7 +601,7 @@ void RPCNHelpers::RoomDataInternalUpdateInfo_to_SceNpMatching2RoomDataInternalUp
 		u32 alloc = sizeof(SceNpMatching2FlagAttr);
 		auto ptr_sce_prevflag = PSPPointer<SceNpMatching2FlagAttr>::Create(edata.Alloc(alloc));
 		sce_update_info->prevFlagAttr = ptr_sce_prevflag;
-		*ptr_sce_prevflag = update_info->prevFlagAttr();
+		*ptr_sce_prevflag = NpReportedRoomFlagAttr(update_info->prevFlagAttr());
 	}
 
 	if (sce_room_data->passwordSlotMask != update_info->prevRoomPasswordSlotMask())
