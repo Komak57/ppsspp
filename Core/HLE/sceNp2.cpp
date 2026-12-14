@@ -1943,7 +1943,7 @@ static int sceNpMatching2SetUserInfo(int ctxId, u32 reqParamPtr, u32 optParamPtr
  */
 static int sceNpMatching2GetUserInfoList(int ctxId, u32 reqParamPtr, u32 optParamPtr, u32 assignedReqIdPtr)
 {
-	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%d, %08x, %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
+	WARN_LOG(Log::sceNp2, "%s(%d, %08x, %08x, %08x[%d]) at %08x", __FUNCTION__, ctxId, reqParamPtr, optParamPtr, assignedReqIdPtr, Memory::ReadUnchecked_U32(assignedReqIdPtr), currentMIPS->pc);
 
 	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfdf >= v)
@@ -1968,14 +1968,31 @@ static int sceNpMatching2GetUserInfoList(int ctxId, u32 reqParamPtr, u32 optPara
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
 
 	auto req = PSPPointer<SceNpMatching2GetUserInfoListRequest>::Create(reqParamPtr);
-	if (req.IsValid())
-		print_SceNpMatching2GetUserInfoListRequest(req);
+	print_SceNpMatching2GetUserInfoListRequest(req);
 
-	// FIXME: GetUserInfoList does not yet exist in RPCN, or is otherwise unimplemented
-	//int ret = npServer->GetUserInfo(ctxId, request_id, req);
-	//SceUID thread = __KernelGetCurThread();
-	// hleCall(ThreadManForUser, int, sceKernelFreeVpl, vplUid, reqParamPtr);
-	return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_OKAY, "UNIMPLEMENTED"), 0);
+	// np_matching2.prx 0x232c.
+	if (req->serverId == 0)
+		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, hleLogError(Log::sceNp2, 0x80550cbf, "invalid server id"), 0);
+	if (!req->npId.IsValid() || req->npIdNum == 0)
+		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, hleLogError(Log::sceNp2, 0x80550c04, "no NP ids"), 0);
+
+	NpUserInfoListRequest host;
+	host.serverId = req->serverId;
+	host.option = req->option;
+	for (u32 i = 0; i < req->npIdNum; i++) {
+		host.npIds.push_back(req->npId[i]);
+	}
+	if (req->attrId.IsValid()) {
+		for (u32 i = 0; i < req->attrIdNum; i++) {
+			// A user has the one attribute.
+			if (req->attrId[i] != 0x5f)
+				return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, hleLogError(Log::sceNp2, 0x80550cc5, "invalid attribute id"), 0);
+			host.attrIds.push_back(req->attrId[i]);
+		}
+	}
+
+	int ret = npServer->GetUserInfoList(ctxId, request_id, host);
+	return hleLogDebug(Log::sceNp2, ret);
 }
 
 /* Cancels a request that has not been answered yet

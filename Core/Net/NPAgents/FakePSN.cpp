@@ -298,6 +298,11 @@ namespace net {
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SetUserInfo, SCE_NP_MATCHING2_OKAY, 0);
 	}
 
+	// Nobody else is here: a valid, empty list.
+	int FakePSN::Matching::GetUserInfoList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpUserInfoListRequest& req) {
+		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, SCE_NP_MATCHING2_OKAY, NpMatching2Cache::CopyUserInfoList(NpUserInfoList{}, false, false));
+	}
+
 	int FakePSN::Matching::RequestSignalingInfo(std::string npid, u32 conn_id, bool isNetInfo) {
 		return 0;
 	}

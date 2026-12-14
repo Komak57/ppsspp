@@ -91,6 +91,37 @@ struct NpRoomDataInternal {
 	std::vector<NpRoomBinAttrInternal> roomBinAttrInternal;
 };
 
+// GetUserInfoList: what the game asks about other users, and what a server says of each.
+// On a PSP this is a request to the matching server like any other (np_matching2.prx 0x59cc,
+// wire command 0x1007); the library answers none of it from what it knows itself.
+struct NpUserInfoListRequest {
+	u16 serverId = 0;
+	std::vector<SceNpId> npIds;
+	// The one user attribute (0x5f) or nothing.
+	std::vector<u16> attrIds;
+	s32 option = 0;
+};
+
+// A room a user is in.
+struct NpJoinedSession {
+	u8 sessionType = 0;
+	u16 serverId = 0;
+	u32 worldId = 0;
+	u64 lobbyId = 0;
+	u64 roomId = 0;
+	u64 joinDate = 0;
+};
+
+struct NpUserInfoEntry {
+	NpUserInfo userInfo;
+	std::vector<NpBinAttr> userBinAttr;
+	std::vector<NpJoinedSession> joinedSessions;
+};
+
+struct NpUserInfoList {
+	std::vector<NpUserInfoEntry> users;
+};
+
 // What each notification carries. The comment names the NpNotificationType (sceNp2.h)
 // it goes with.
 
@@ -179,6 +210,7 @@ void NpPrint(const NpRoomDataInternalUpdateInfo &info);
 void NpPrint(const NpRoomMemberDataInternalUpdateInfo &info);
 void NpPrint(const NpRoomMessageInfo &info);
 void NpPrint(const NpRoomMessageSend &send);
+void NpPrint(const NpUserInfoList &list);
 
 // Zeroed PSP memory for `count` of T.
 template <typename T>
@@ -239,6 +271,8 @@ public:
 	static void CopyBinAttr(const NpBinAttr &h, SceNpMatching2BinAttr *sce);
 	static void CopyRoomGroup(const NpRoomGroup &h, SceNpMatching2RoomGroup *sce);
 	static void CopyUserInfo(const NpUserInfo &h, SceNpUserInfo2 *sce, bool includeOnlineName, bool includeAvatarUrl);
+	// The response to GetUserInfoList, as an address in the game's memory.
+	static u32 CopyUserInfoList(const NpUserInfoList &h, bool includeOnlineName, bool includeAvatarUrl);
 	// `room` is the room this member is listed in, or invalid for a member on its own. In a room
 	// the member's group points into the room's group array.
 	static void CopyRoomMember(const NpRoomMemberDataInternal &h, PSPPointer<SceNpMatching2RoomDataInternal> room, PSPPointer<SceNpMatching2RoomMemberDataInternal> sce, bool includeOnlineName, bool includeAvatarUrl);

@@ -1962,6 +1962,41 @@ namespace net {
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SetUserInfo, SCE_NP_MATCHING2_OKAY, 0);
 	}
+	// NOT SUPPORTED BY RPCN. The firmware sends this to the matching server (np_matching2.prx
+	// 0x59cc, wire command 0x1007) and hands the game what comes back: for each NP ID asked
+	// about, the user, the user attribute SetUserInfo stored (0x5f) if asked for, and the rooms
+	// they are in. RPCN has SetUserInfo and nothing to read it back with, and no request that
+	// says which room a user is in (RequestSignalingInfos gives an address and no more).
+	//
+	// This is the shape the request takes when a server can answer it. Until then the reply
+	// below is made up here: every user asked about, in no room.
+	int RPCN::Matching::GetUserInfoList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpUserInfoListRequest& req) {
+		INFO_LOG(Log::Matching, "Getting UserInfo of %d users on Server #%d (no such request on this server, answering for it)", (int)req.npIds.size(), req.serverId);
+
+		// With a command to send, this is where the request is built and sent:
+		//   serverId, the NP IDs, the attribute ids, option
+		//   packet.Pack(CommandType::GetUserInfoList, generate_uid(ctxId, reqId));
+		// and the reply dispatch calls GetUserInfoList_Reply with what the server said.
+		NpUserInfoList list;
+		for (const SceNpId& npId : req.npIds) {
+			NpUserInfoEntry user;
+			user.userInfo.npId = npId;
+			list.users.push_back(user);
+		}
+		return GetUserInfoList_Reply(ctxId, reqId, list, SCE_NP_MATCHING2_OKAY);
+	}
+	// A server's answer, already in host form, goes to the game from here.
+	int RPCN::Matching::GetUserInfoList_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpUserInfoList& list, int errorCode) {
+		if (errorCode != SCE_NP_MATCHING2_OKAY) {
+			ERROR_LOG(Log::Matching, "GetUserInfoList reply: error %08x", errorCode);
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, errorCode, 0);
+		}
+		NpPrint(list);
+		const auto context = ctx.find(ctxId);
+		const bool name = context != ctx.end() && context->second->include_onlinename;
+		const bool avatar = context != ctx.end() && context->second->include_avatarurl;
+		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, SCE_NP_MATCHING2_OKAY, NpMatching2Cache::CopyUserInfoList(list, name, avatar));
+	}
 	int RPCN::Matching::GetRoomDataExternalList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomDataExternalListRequest* req) {
 
 		flatbuffers::FlatBufferBuilder builder(1024);

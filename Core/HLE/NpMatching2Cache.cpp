@@ -146,6 +146,16 @@ void NpPrint(const NpRoomMessageInfo &info) {
 		INFO_HEXLOG(Log::Matching, "msg:", info.msg.data(), (int)info.msg.size(), 386);
 }
 
+void NpPrint(const NpUserInfoList &list) {
+	INFO_LOG(Log::Matching, "NpUserInfoList: %d users", (int)list.users.size());
+	for (const NpUserInfoEntry &user : list.users) {
+		INFO_LOG(Log::Matching, " - npId: %s, attributes: %d, rooms: %d", user.userInfo.npId.ToString().c_str(), (int)user.userBinAttr.size(), (int)user.joinedSessions.size());
+		for (const NpJoinedSession &session : user.joinedSessions) {
+			INFO_LOG(Log::Matching, "   - type %d, server %d, world %u, room %llu, joined %llu", session.sessionType, session.serverId, session.worldId, (unsigned long long)session.roomId, (unsigned long long)session.joinDate);
+		}
+	}
+}
+
 void NpPrint(const NpRoomMessageSend &send) {
 	INFO_LOG(Log::Matching, "NpRoomMessageSend:");
 	INFO_LOG(Log::Matching, "kind: %d", (int)send.kind);
@@ -417,6 +427,46 @@ void NpMatching2Cache::CopyUserInfo(const NpUserInfo &h, SceNpUserInfo2 *sce, bo
 		sce->avatarUrl = NpAlloc<SceNpAvatarUrl>();
 		*sce->avatarUrl = h.avatarUrl;
 	}
+}
+
+// The list is always a valid structure, an empty one included: a game reads its count without
+// looking at the pointer first (PixelJunk Monsters). The layout of an entry follows Np2Types.h
+// and has not been checked against the firmware's parser (np_matching2.prx 0x1432c), and only
+// the first room a user is in fits in it.
+u32 NpMatching2Cache::CopyUserInfoList(const NpUserInfoList &h, bool includeOnlineName, bool includeAvatarUrl) {
+	auto sce = NpAlloc<SceNpMatching2GetUserInfoListResponse>();
+	if (!sce.IsValid())
+		return 0;
+	sce->userInfoNum = (u32)h.users.size();
+	if (h.users.empty())
+		return sce.ptr;
+
+	sce->userInfo = NpAlloc<PSPList<SceNpMatching2UserInfo>>(sce->userInfoNum);
+	for (u32 i = 0; i < sce->userInfoNum; i++) {
+		const NpUserInfoEntry &user = h.users[i];
+		auto entry = sce->userInfo + i;
+		if (i + 1 < sce->userInfoNum)
+			entry->next = sce->userInfo + (i + 1);
+		CopyUserInfo(user.userInfo, &entry->data.userInfo, includeOnlineName, includeAvatarUrl);
+		if (!user.userBinAttr.empty()) {
+			entry->data.userBinAttrNum = (u32)user.userBinAttr.size();
+			entry->data.userBinAttr = NpAlloc<SceNpMatching2BinAttr>(entry->data.userBinAttrNum);
+			for (u32 a = 0; a < entry->data.userBinAttrNum; a++) {
+				CopyBinAttr(user.userBinAttr[a], entry->data.userBinAttr + a);
+			}
+		}
+		entry->data.joinedSessionInfoNum = (u32)user.joinedSessions.size();
+		if (!user.joinedSessions.empty()) {
+			const NpJoinedSession &session = user.joinedSessions[0];
+			entry->data.joinedSessionInfo.sessionType = session.sessionType;
+			entry->data.joinedSessionInfo.serverId = session.serverId;
+			entry->data.joinedSessionInfo.worldId = session.worldId;
+			entry->data.joinedSessionInfo.lobbyId = session.lobbyId;
+			entry->data.joinedSessionInfo.roomId = session.roomId;
+			entry->data.joinedSessionInfo.joinDate.tick = session.joinDate;
+		}
+	}
+	return sce.ptr;
 }
 
 void NpMatching2Cache::CopyRoomMember(const NpRoomMemberDataInternal &h, PSPPointer<SceNpMatching2RoomDataInternal> room, PSPPointer<SceNpMatching2RoomMemberDataInternal> sce, bool includeOnlineName, bool includeAvatarUrl) {
