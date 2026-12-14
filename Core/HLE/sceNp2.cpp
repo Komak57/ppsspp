@@ -1220,11 +1220,15 @@ static int sceNpMatching2CreateJoinRoom(int ctxId, u32 reqParamPtr, u32 optParam
 	if (!npServer)
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_CreateJoinRoom, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
 
-	if (Memory::IsValidAddress(roomEventCbPtr))
+	// The room's own callbacks. One left null falls back to the context default
+	// (np_matching2.prx 0x20f34: room +0x498, else context +0xcc), so it must not replace it.
+	if (Memory::IsValidAddress(roomEventCbPtr) && Memory::ReadUnchecked_U32(roomEventCbPtr) != 0) {
 		hleCall(sceNpMatching2, int, sceNpMatching2SetDefaultRoomEventOptParam, ctxId, roomEventCbPtr);
+	}
 
-	if (Memory::IsValidAddress(roomMessageCbPtr))
+	if (Memory::IsValidAddress(roomMessageCbPtr) && Memory::ReadUnchecked_U32(roomMessageCbPtr) != 0) {
 		hleCall(sceNpMatching2, int, sceNpMatching2SetDefaultRoomMessageOptParam, ctxId, roomMessageCbPtr);
+	}
 
 	auto req = PSPPointer<SceNpMatching2CreateJoinRoomRequest>::Create(reqParamPtr);
 	print_SceNpMatching2CreateJoinRoomRequest(req);
@@ -1285,11 +1289,15 @@ static int sceNpMatching2JoinRoom(int ctxId, u32 reqParamPtr, u32 optParamPtr, u
 	if (!npServer)
 		return notifyRequestHandler(ctxId, request_id, SCE_NP_MATCHING2_REQUEST_EVENT_JoinRoom, hleLogError(Log::sceNp2, SCE_NP_MATCHING2_ERROR_SERVER_NOT_FOUND), 0);
 
-	if (Memory::IsValidAddress(roomEventCbPtr))
+	// The room's own callbacks. One left null falls back to the context default
+	// (np_matching2.prx 0x20f34: room +0x498, else context +0xcc), so it must not replace it.
+	if (Memory::IsValidAddress(roomEventCbPtr) && Memory::ReadUnchecked_U32(roomEventCbPtr) != 0) {
 		hleCall(sceNpMatching2, int, sceNpMatching2SetDefaultRoomEventOptParam, ctxId, roomEventCbPtr);
+	}
 
-	if (Memory::IsValidAddress(roomMessageCbPtr))
+	if (Memory::IsValidAddress(roomMessageCbPtr) && Memory::ReadUnchecked_U32(roomMessageCbPtr) != 0) {
 		hleCall(sceNpMatching2, int, sceNpMatching2SetDefaultRoomMessageOptParam, ctxId, roomMessageCbPtr);
+	}
 
 	auto req = PSPPointer<SceNpMatching2JoinRoomRequest>::Create(reqParamPtr);
 	print_SceNpMatching2JoinRoomRequest(req);
