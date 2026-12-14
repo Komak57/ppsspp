@@ -205,6 +205,8 @@ int InvokeAsyncCallbacks() {
 	return SCE_NP_MATCHING2_ERROR_INVALID_REQUEST_PARAMETER;
 }
 
+static void NpMatching2SweepTimeouts();
+
 void __NpMatching2WakeThread() {
     if (npMatching2EventID > 0)
         __KernelSetEventFlag(npMatching2EventID, 1); 
@@ -218,6 +220,8 @@ void SceNpMatching2Thread()
 	hleSkipDeadbeef();
 	if (!npMatching2Inited)
 		return;
+
+	NpMatching2SweepTimeouts();
 
 	// Deliver before waiting. A wait that blocks only puts the thread to sleep once this
 	// function returns, so a callback queued after it would sit on a sleeping thread until
@@ -318,6 +322,39 @@ std::optional<std::map<SceNpMatching2ContextId, std::unique_ptr<NpMatching2Conte
 	return _context;
 }
 
+// How long a request waits for its answer (np_matching2.prx 0x19aec): what its own options
+// say, else what the default options say, else 30 seconds.
+static const u32 NP_MATCHING2_REQUEST_TIMEOUT_US = 30000000;
+static u64 NpMatching2RequestDeadline(u32 ownTimeoutUs) {
+	u32 timeoutUs = ownTimeoutUs;
+	if (timeoutUs == 0) {
+		if (auto def = defaultOptParams.find(SCE_NP_MATCHING2_REQUEST_EVENT); def != defaultOptParams.end())
+			timeoutUs = def->second.timeout_us;
+	}
+	if (timeoutUs == 0)
+		timeoutUs = NP_MATCHING2_REQUEST_TIMEOUT_US;
+	return CoreTiming::GetGlobalTimeUs() + timeoutUs;
+}
+
+// The worker's pass over what is waiting (0x1e444): a request past its time is answered with
+// its own event, 0x80550c14 and no data, and is gone.
+static void NpMatching2SweepTimeouts() {
+	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
+	const u64 now = CoreTiming::GetGlobalTimeUs();
+	std::vector<SceNpMatching2RequestId> late;
+	for (const auto &[reqId, handler] : npMatching2Handlers) {
+		if (handler.event_type == SCE_NP_MATCHING2_REQUEST_EVENT && handler.deadline_us != 0 && now >= handler.deadline_us)
+			late.push_back(reqId);
+	}
+	for (SceNpMatching2RequestId reqId : late) {
+		auto it = npMatching2Handlers.find(reqId);
+		if (it == npMatching2Handlers.end())
+			continue;
+		WARN_LOG(Log::sceNp2, "Request %08x (event 0x%04x) was not answered in time", reqId, it->second.event);
+		notifyRequestHandler(it->second.ctx_id, reqId, it->second.event, 0x80550c14, 0);
+	}
+}
+
 /* Generate a request_id based callback handler for async processing returns
  * @param optParam Contains Callback / Args to be supplied to matching notifications
  * @param assignedReqIdPtr Default Request_Id used when registration errors
@@ -338,7 +375,7 @@ SceNpMatching2RequestId RegisterNpMatching2Handler(SceNpMatching2ContextId ctxId
 
 	// If empty callback, check for a default callback of the same type
 	if (!Memory::IsValidAddress(optParam.cbFunc.ptr)) {
-		return RegisterNpMatching2DefaultHandler(ctxId, assignedReqId, event_type, optParam.appReqId, event);
+		return RegisterNpMatching2DefaultHandler(ctxId, assignedReqId, event_type, optParam.appReqId, event, optParam.timeout);
 	}
 
 	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
@@ -354,6 +391,7 @@ SceNpMatching2RequestId RegisterNpMatching2Handler(SceNpMatching2ContextId ctxId
 	handler.cb_arg.ptr = optParam.cbFuncArg.ptr;
 	handler.event_type = event_type;
 	handler.event = event;
+	handler.deadline_us = NpMatching2RequestDeadline(optParam.timeout);
 
 	// 0 defines an Aborted Request
 	npMatching2Handlers[req_id] = handler;
@@ -369,7 +407,7 @@ SceNpMatching2RequestId RegisterNpMatching2Handler(SceNpMatching2ContextId ctxId
  * @return u32 System RequestID
  * @note This WILL advance the request_id if it doesn't fail
  */
-SceNpMatching2RequestId RegisterNpMatching2DefaultHandler(SceNpMatching2ContextId& ctxId, SceNpMatching2RequestId assignedReqId, SceNpMatching2EventType event_type, int appReqId, SceNpMatching2Event event) {
+SceNpMatching2RequestId RegisterNpMatching2DefaultHandler(SceNpMatching2ContextId& ctxId, SceNpMatching2RequestId assignedReqId, SceNpMatching2EventType event_type, int appReqId, SceNpMatching2Event event, u32 ownTimeoutUs) {
 	// Check if defaultOptParams contains this eventType
 	auto it = defaultOptParams.find(event_type);
 	if (it == defaultOptParams.end()) {
@@ -389,6 +427,7 @@ SceNpMatching2RequestId RegisterNpMatching2DefaultHandler(SceNpMatching2ContextI
 	//}
 	NpMatching2Handler handler = it->second;
 	handler.event = event;
+	handler.deadline_us = NpMatching2RequestDeadline(ownTimeoutUs);
 	ctxId = it->second.ctx_id;
 	// Match ctxId to the default handler's context. A request with no options of its own
 	// (appReqId < 0) gets the default tag.
@@ -1887,6 +1926,7 @@ static int sceNpMatching2SetDefaultRequestOptParam(int ctxId, u32 optParamPtr)
 	optParam.cb_arg = requestOptParams->cbFuncArg.ptr;
 	optParam.event_type = SCE_NP_MATCHING2_REQUEST_EVENT;
 	optParam.app_req_id = requestOptParams->appReqId;
+	optParam.timeout_us = requestOptParams->timeout;
 	defaultOptParams[SCE_NP_MATCHING2_REQUEST_EVENT] = optParam;
 
 	return SCE_NP_MATCHING2_OKAY;
