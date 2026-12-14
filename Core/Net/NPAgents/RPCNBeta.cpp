@@ -1124,13 +1124,15 @@ namespace net {
 			final_binattrexternal_vec = builder.CreateVector(davec_binattrexternal);
 
 		np2::BytesRef final_roompassword;
-		if (req->passwordSlotMask.IsValid()) {
-			if (req->roomPassword.IsValid())
-				final_roompassword = builder.CreateVector(req->roomPassword->data, 8);
-			else {
-				auto default_pwd = new u8[SCE_NP_MATCHING2_SESSION_PASSWORD_SIZE]{ 0x50, 0x77, 0x4E, 0x61, 0x4E, 0x00, 0x00, 0x00 };
-				final_roompassword = builder.CreateVector(default_pwd, 8);
-			}
+		// The room keeps whatever password the game gives, private slots or not. A joiner that
+		// sends a password is turned away unless it matches the room's, and a room with none
+		// matches nothing: White Knight Chronicles sends eight zero bytes both to create and to
+		// join, with no slot mask. (RPCN room_manager.rs get_a_slot.)
+		if (req->roomPassword.IsValid()) {
+			final_roompassword = builder.CreateVector(req->roomPassword->data, 8);
+		} else if (req->passwordSlotMask.IsValid()) {
+			auto default_pwd = new u8[SCE_NP_MATCHING2_SESSION_PASSWORD_SIZE]{ 0x50, 0x77, 0x4E, 0x61, 0x4E, 0x00, 0x00, 0x00 };
+			final_roompassword = builder.CreateVector(default_pwd, 8);
 		}
 		np2::Vec<np2_structs_GroupConfig> final_groupconfigs_vec;
 		if (req->groupConfigNum && req->groupConfig.IsValid())
