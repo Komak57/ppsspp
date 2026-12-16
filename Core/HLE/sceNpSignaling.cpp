@@ -450,6 +450,8 @@ namespace net {
         SIG_PACKET_BANDWIDTH = 3,
     };
     static constexpr size_t SIG_PACKET_SIZE = 0x58;
+    // Type 3, which we don't send: the header and 0x400 bytes of filler.
+    static constexpr size_t SIG_BANDWIDTH_PACKET_SIZE = 0x458;
 
     static u64 NowUs() {
         return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -1763,13 +1765,23 @@ namespace net {
             memcpy(saddr.addr.sa_data, src.sa_data, sizeof(src.sa_data));
             DEBUG_HEXLOG(Log::Signaling, ("recv_loop::SIGN " + ip2str(saddr.in.sin_addr)).c_str(), reinterpret_cast<const char*>(buf), n, 386);
 
-            UdpPacket packet;
-            packet.addr = saddr.in.sin_addr.s_addr;
-            packet.port = ntohs(saddr.in.sin_port);
-            packet.time = NowUs();
-            packet.data.assign(buf, buf + n);
+            // One read can hold several of a peer's datagrams end to end (dequeue_packet gives a
+            // caller as many whole ones as fit), so they are taken apart again here. A pong and
+            // a ping sent in the same instant arrive that way, and the ping used to be lost
+            // behind the pong: the peer then heard nothing for a minute and ended the connection.
+            const u64 arrived = NowUs();
             std::lock_guard<std::mutex> lock(inbox_mtx_);
-            udp_.push_back(std::move(packet));
+            for (int at = 0; at < n; ) {
+                const size_t size = buf[at] == SIG_PACKET_BANDWIDTH ? SIG_BANDWIDTH_PACKET_SIZE : SIG_PACKET_SIZE;
+                const size_t left = (size_t)(n - at);
+                UdpPacket packet;
+                packet.addr = saddr.in.sin_addr.s_addr;
+                packet.port = ntohs(saddr.in.sin_port);
+                packet.time = arrived;
+                packet.data.assign(buf + at, buf + at + std::min(size, left));
+                udp_.push_back(std::move(packet));
+                at += (int)std::min(size, left);
+            }
         }
 
         if (sigWakeEvent >= 0 && WorkPending())
