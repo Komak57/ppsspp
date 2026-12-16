@@ -124,17 +124,25 @@ int ScheduleP2PState(int event, int newState, int usec, const char* reason) {
 *    This is safe enough, as the functions are small, clean, and do not auto-start
 *    But, these should be registered when the module is loaded instead.
 */ 
+// A game that is reset or closed never stops or destroys its contexts, and the next one to
+// boot must not find them: sceNpMatching2CreateContext refuses a second context for the same
+// communication id (0x80550c06).
+static void __Np2ResetContext() {
+	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
+	ctx.clear();
+	defaultOptParams.clear();
+	npMatching2Handlers.clear();
+	npMatching2Events.clear();
+}
+
 void __Np2Init() {
 	npMatching2Inited = false;
+	__Np2ResetContext();
 
 	npMatching2ThreadState = NP_SIGNIN_STATUS_NONE;
 	npMatching2ThreadStateEvent = CoreTiming::RegisterEvent("__npMatching2ThreadState", __npMatching2ThreadState);
 
 	npMatching2ThreadHackAddr = __CreateHLELoop(npMatching2ThreadCode, "sceNpMatching2", "SceNpMatching2", "npMatching2ThreadHack");
-	//np2SignalingThreadHackAddr = __CreateHLELoop(np2SignalingThreadCode, "sceNpMatching2", "__NpMatching2GetResponses", "np2SignalingThreadHack");
-
-	//actionAfterMatching2MipsCall = __KernelRegisterActionType(AfterMatching2MipsCall::Create);
-	//actionAfter2SignalingMipsCall = __KernelRegisterActionType(AfterMatching2MipsCall::Create);
 }
 
 void __Np2Shutdown() {
@@ -151,6 +159,7 @@ void __Np2Shutdown() {
 	if (npMatching2ThreadID > 0) {
 		__KernelStopThread(npMatching2ThreadID, SCE_KERNEL_ERROR_THREAD_TERMINATED, "P2P Thread stopped");
 	}
+	__Np2ResetContext();
 }
 
 
@@ -700,16 +709,6 @@ int StartNpMatching2Thread(int threadStackSize, int threadPriority) {
 	}
 	npMatching2ThreadID = ret;
 
-	npMatching2Handlers.clear();
-	npMatching2Events.clear();
-
-	/*if (SceNetUpnpThreadID > 0) {
-		__KernelStartThread(SceNetUpnpThreadID, 0, 0);
-	}*/
-	/*if (npMatching2ThreadID > 0) {
-		__KernelStartThread(npMatching2ThreadID, 0, 0);
-	}*/
-
 	ret = __KernelStartThread(npMatching2ThreadID, 0, 0);
 	if (ret < 0)
 		return hleLogError(Log::sceNet, ret, "Could not start Matching2 Thread");
@@ -748,6 +747,8 @@ int NP2Init(int poolSize, int threadStackSize, int threadPriority) {
 	// Checks and initializes some sceSsl configurations; loading certs?
 	u32 alloc = sizeof(u32);
 	timeout = PSPPointer<u32>::Create(np_memory.Alloc(alloc));
+
+	__Np2ResetContext();
 
 	return StartNpMatching2Thread(threadStackSize, threadPriority);
 }
