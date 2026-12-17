@@ -811,6 +811,34 @@ static int sceNpMatching2Term()
 		// sigServer->initialized = false;
 	}
 
+	// The firmware's worker does not exit while a context is left, and each of its passes
+	// answers what is still waiting (np_matching2.prx 0x1dc20, 0x1e444), so a request's callback
+	// has run by the time Term returns. Ours are queued for a thread that is about to be
+	// stopped, so they run here instead, on the caller, once this call returns.
+	// PSP2i depends on it: it leaves, stops, destroys and terminates in one go when it unloads
+	// NP, and only its LeaveRoom callback clears the flag that says it is leaving (leaveRoomCb
+	// 08cb4c88). Without the callback every room it joined afterwards was "not room" to it, the
+	// owner's address was never stored, and joining a party connected it to itself.
+	{
+		std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
+		std::vector<SceNpMatching2ContextId> ids;
+		for (const auto &[id, context] : ctx)
+			ids.push_back(id);
+		for (SceNpMatching2ContextId id : ids)
+			NpMatching2FailPending(id, 0x80550c18);
+
+		int delivered = 0;
+		for (const auto &event : npMatching2Events) {
+			if (event.handler.event_type != SCE_NP_MATCHING2_REQUEST_EVENT || !Memory::IsValidAddress(event.handler.cb.ptr))
+				continue;
+			NOTICE_LOG(Log::sceNp2, "SceNpMatching2RequestCallback before Term - %08x(ctxId: %d, reqId: %08x, event: 0x%04x, error: %08x)", event.handler.cb.ptr, event.args[0], event.args[1], event.args[2], event.args[3]);
+			hleEnqueueCall(event.handler.cb.ptr, event.argc, event.args);
+			delivered++;
+		}
+		if (delivered != 0)
+			INFO_LOG(Log::sceNp2, "%d request callbacks run before Term returns", delivered);
+	}
+
 	// if (npMatching2ThreadID != 0)
 		// __KernelStopThread(npMatching2ThreadID, SCE_KERNEL_ERROR_THREAD_TERMINATED, "P2P Thread stopped");
 	if (npMatching2ThreadID > 0) {
@@ -2056,9 +2084,14 @@ static int sceNpMatching2AbortRequest(u32 reqId, u32 unused)
 
 	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
 
+	// The firmware's lookup gives 0x80550c17 for a request that is no longer waiting, and that
+	// is what this used to return. PSP2i cannot live with it: it keeps the id of its last
+	// request after the answer has come (searchRoomCb never clears it), aborts it whenever a
+	// menu closes (abortRequest 08cb1664), and turns a failure into an Infra error on screen
+	// (08ca8504). So an answered request is aborted successfully, with nothing to call back.
 	auto it = npMatching2Handlers.find(reqId);
 	if (it == npMatching2Handlers.end() || it->second.event_type != SCE_NP_MATCHING2_REQUEST_EVENT)
-		return hleLogWarning(Log::sceNp2, SCE_NP_MATCHING2_ERROR_INVALID_REQUEST_ID, "no such request waiting");
+		return hleLogDebug(Log::sceNp2, SCE_NP_MATCHING2_OKAY, "request %08x already answered", reqId);
 
 	notifyRequestHandler(it->second.ctx_id, reqId, it->second.event, 0x80550c18, 0);
 
