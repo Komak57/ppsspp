@@ -2084,9 +2084,14 @@ static int sceNpMatching2AbortRequest(u32 reqId, u32 unused)
 
 	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
 
+	// The firmware's lookup gives 0x80550c17 for a request that is no longer waiting, and that
+	// is what this used to return. PSP2i cannot live with it: it keeps the id of its last
+	// request after the answer has come (searchRoomCb never clears it), aborts it whenever a
+	// menu closes (abortRequest 08cb1664), and turns a failure into an Infra error on screen
+	// (08ca8504). So an answered request is aborted successfully, with nothing to call back.
 	auto it = npMatching2Handlers.find(reqId);
 	if (it == npMatching2Handlers.end() || it->second.event_type != SCE_NP_MATCHING2_REQUEST_EVENT)
-		return hleLogWarning(Log::sceNp2, SCE_NP_MATCHING2_ERROR_INVALID_REQUEST_ID, "no such request waiting");
+		return hleLogDebug(Log::sceNp2, SCE_NP_MATCHING2_OKAY, "request %08x already answered", reqId);
 
 	notifyRequestHandler(it->second.ctx_id, reqId, it->second.event, 0x80550c18, 0);
 
