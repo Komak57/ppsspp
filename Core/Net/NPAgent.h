@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <optional>
 #include <type_traits> // is_constant_evaluated
 #include <unordered_set>
