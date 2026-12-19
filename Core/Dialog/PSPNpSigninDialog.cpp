@@ -100,6 +100,20 @@ bool PSPNpSigninDialog::EnsureConnected() {
 		}
 		return false;
 	case NpConnectState::Failed:
+		// The other agent speaks what the server announced: start over with it, silently. The
+		// announced version is recorded by now, so NpCreateAuthAgent() picks the matching one.
+		if (error == NpConnectError::VersionMismatch && !versionRetried_) {
+			const u32 version = server->ServerVersion();
+			const bool supported = version == net::RPCN::GetVersion() || (g_Config.bInfraRpcnBeta && version == net::RPCNBeta::GetVersion());
+			if (supported) {
+				versionRetried_ = true;
+				INFO_LOG(Log::sceNet, "Server speaks RPCN v%u, reconnecting with the agent for it", version);
+				server = NpCreateAuthAgent();
+				connectTime_ = now;
+				NpConnectBegin(server);
+				return false;
+			}
+		}
 		failMessage = ConnectFailMessage(error, server.get());
 		Transition(SigninStage::FAIL);
 		return false;
@@ -159,6 +173,7 @@ int PSPNpSigninDialog::Init(u32 paramAddr) {
 	// Initialize default selection pointers
 	InitForms();
 	server = NpCreateAuthAgent();
+	versionRetried_ = false;
 	StartFade(true);
 	return 0;
 }

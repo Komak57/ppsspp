@@ -149,6 +149,8 @@ private:
 	// When the current stage sent its request and started connecting. 0 if it hasn't.
 	u64 requestTime_ = 0;
 	u64 connectTime_ = 0;
+	// One silent reconnect per dialog when the server speaks the other supported protocol.
+	bool versionRetried_ = false;
 	bool transitioning = false;
 	SigninStage stage = SigninStage::INIT;
 	SigninStage transitionStage = SigninStage::INIT;
