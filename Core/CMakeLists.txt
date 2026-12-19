@@ -724,6 +724,8 @@ add_library(Core STATIC
 	Net/InfraServerList.cpp
 	Net/InetDropLog.h
 	Net/InetDropLog.cpp
+	Net/InetCrypto.h
+	Net/InetCrypto.cpp
 	Net/InetFrame.h
 	Net/InetFrame.cpp
 	Net/NPAgents/RPCN.h

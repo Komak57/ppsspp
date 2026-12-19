@@ -1459,6 +1459,9 @@
     <ClCompile Include="Net\InetDropLog.cpp">
       <Filter>Net</Filter>
     </ClCompile>
+    <ClCompile Include="Net\InetCrypto.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
     <ClCompile Include="Net\InetFrame.cpp">
       <Filter>Net</Filter>
     </ClCompile>
@@ -2421,6 +2424,9 @@
       <Filter>Net</Filter>
     </ClInclude>
     <ClInclude Include="Net\InetDropLog.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\InetCrypto.h">
       <Filter>Net</Filter>
     </ClInclude>
     <ClInclude Include="Net\InetFrame.h">

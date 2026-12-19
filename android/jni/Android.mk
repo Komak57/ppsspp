@@ -837,6 +837,7 @@ EXEC_AND_LIB_FILES := \
   $(SRC)/Core/Net/NPAgent.cpp \
   $(SRC)/Core/Net/InfraServerList.cpp \
   $(SRC)/Core/Net/InetDropLog.cpp \
+  $(SRC)/Core/Net/InetCrypto.cpp \
   $(SRC)/Core/Net/InetFrame.cpp \
   $(SRC)/Core/Net/NPAgents/PSN.cpp \
   $(SRC)/Core/Net/NPAgents/FakePSN.cpp \
