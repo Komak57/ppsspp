@@ -2477,6 +2477,19 @@ namespace net {
 		return true;
 	}
 
+	// The ping with user id 0. RPCN answers any well-formed ping and records the address only
+	// under a signed-in user's id (udp_server.rs), so this one moves nobody's.
+	std::vector<u8> RPCNBeta::Auth::SignalingProbe() {
+		const u32 localAddr = netInfo.localAddr.load();
+		if (localAddr == INADDR_ANY) {
+			return {};
+		}
+		std::vector<u8> ping(13);
+		ping[0] = 1;
+		memcpy(&ping[9], &localAddr, sizeof(localAddr));
+		return ping;
+	}
+
 	// RPCN is one server and one login: the matching agent shares this connection.
 	std::unique_ptr<NPAgent> RPCNBeta::Auth::CreateAgent() {
 		auto agent = std::make_unique<RPCNBeta::Matching>(this->host_, this->port_, this);

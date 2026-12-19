@@ -1803,6 +1803,9 @@ void NetApctlInfo::Reset() {
 	publicAddr.store(0);
 	publicPort.store(0);
 	natType.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_UNKNOWN);
+	natMappingType.store(0);
+	natPreserved.store(false);
+	natDelta.store(0);
 	upnpStatus.store(SCE_NP_SIGNALING_NETINFO_UPNP_STATUS_INVALID);
 	npportStatus.store(SCE_NP_SIGNALING_NETINFO_NPPORT_STATUS_OPEN);
 	latency.store(0);

@@ -557,6 +557,10 @@ namespace net {
 		// Reads the reply to the keep-alive: our address (network order) and port (host order)
 		// as the server sees them. False when msg is not that reply.
 		virtual bool SignalingPong(const std::vector<u8>& msg, u32* addr, u16* port) { return false; }
+		// The keep-alive as nobody: the server answers it the same way and records the
+		// address for no one. For asking where a socket other than the signaling one is seen.
+		// Empty when this server has no such thing.
+		virtual std::vector<u8> SignalingProbe() { return {}; }
 		// Makes a Connect() running on another thread give up. The agent is not used again.
 		void AbortConnect() { abortConnect_ = true; }
 
