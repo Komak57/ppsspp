@@ -73,14 +73,14 @@ static const char *g_builtinInfraServerListJson = R"json({
 			"name": "Revurb RPCN",
 			"host": "rpcn.revurb.us",
 			"description": "Self-hosted RPCN server for PSP infrastructure play.",
-			"rpcn_version": 27
+			"rpcn_version": 34
 		},
 		{
 			"name": "Official RPCN (RPCS3)",
 			"host": "np.rpcs3.net",
 			"web": "https://rpcn.net/",
 			"description": "The official RPCN server operated by the RPCS3 team. Runs the current RPCN protocol, which may be newer than this build supports.",
-			"rpcn_version": 33
+			"rpcn_version": 34
 		}
 	]
 })json";

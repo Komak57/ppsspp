@@ -7,7 +7,7 @@
 			"discord": "",
 			"location": "",
 			"description": "Self-hosted RPCN server for Private Beta testing.",
-			"rpcn_version": 27
+			"rpcn_version": 34
 		},
 		{
 			"name": "Official RPCN (RPCS3)",
@@ -16,7 +16,7 @@
 			"discord": "https://discord.gg/rpcs3",
 			"location": "",
 			"description": "The official RPCN server operated by the RPCS3 team. Runs the current RPCN protocol, which may be newer than this build supports.",
-			"rpcn_version": 33
+			"rpcn_version": 34
 		}
 	]
 }

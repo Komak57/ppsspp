@@ -3,10 +3,10 @@
 #include "Core/Net/NPAgent.h"
 
 namespace net {
-	// Everything PPSSPP does with an RPCN server, for the one protocol version GetVersion() names.
+	// A copy of RPCN that is taken to the next protocol version first. See RPCN.h.
 	class RPCN {
 	public:
-		static u32 GetVersion() { return 27; }
+		static u32 GetVersion() { return 34; }
 
 		// The ids this version of the protocol gives its commands and notifications.
 		enum class CommandType : u16
@@ -14,6 +14,7 @@ namespace net {
 			Login,
 			Terminate,
 			Create,
+			Delete,
 			SendToken,
 			SendResetToken,
 			ResetPassword,
@@ -72,6 +73,11 @@ namespace net {
 			GetRoomInfoGUI,
 			QuickMatchGUI,
 			SearchJoinRoomGUI,
+			GetRoomMemberDataExternalList,
+			UnlockTrophy,
+			SyncTrophies,
+			DeleteTrophies,
+			GetTss,
 		};
 
 		enum class NotificationType : u16
