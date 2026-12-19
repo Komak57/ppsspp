@@ -30,6 +30,7 @@
 #include "Core/MemMap.h"
 #include "Core/HLE/HLE.h"
 #include "Core/HLE/SocketManager.h"
+#include "Core/HLE/InetPort.h"
 #include "Core/HLE/NetInetConstants.h"
 #include "Core/HLE/sceKernelModule.h"
 #include "Core/HLE/sceAac.h"
@@ -936,7 +937,10 @@ static void DrawSockets(ImConfig &cfg) {
 		ImGui::End();
 		return;
 	}
-	if (ImGui::BeginTable("sock", 10, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersH | ImGuiTableFlags_Resizable)) {
+	// "IP address" and "Port" are what the game bound to, as a PSP would report them (0.0.0.0
+	// stays 0.0.0.0). "Host binding" is where the host socket behind it really is.
+	const std::vector<InetPortEntry> hostPorts = g_inetPorts.Snapshot();
+	if (ImGui::BeginTable("sock", 11, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersH | ImGuiTableFlags_Resizable)) {
 		ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::TableSetupColumn("Port", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::TableSetupColumn("VPort", ImGuiTableColumnFlags_WidthFixed);
@@ -945,7 +949,8 @@ static void DrawSockets(ImConfig &cfg) {
 		ImGui::TableSetupColumn("Created by", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::TableSetupColumn("Domain", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed);
-		ImGui::TableSetupColumn("Protocol", ImGuiTableColumnFlags_WidthStretch);
+		ImGui::TableSetupColumn("Protocol", ImGuiTableColumnFlags_WidthFixed);
+		ImGui::TableSetupColumn("Host binding", ImGuiTableColumnFlags_WidthStretch);
 		ImGui::TableSetupColumn("Host handle", ImGuiTableColumnFlags_WidthFixed);
 
 		ImGui::TableHeadersRow();
@@ -980,6 +985,28 @@ static void DrawSockets(ImConfig &cfg) {
 			ImGui::TextUnformatted(str.c_str());
 			ImGui::TableNextColumn();
 			str = inetSocketProto2str(inetSocket->protocol);
+			ImGui::TextUnformatted(str.c_str());
+			ImGui::TableNextColumn();
+			// Types 2, 6 and 10 share the host UDP socket of their port. The rest own a host socket.
+			str = "-";
+			if (inetSocket->hostPort != 0) {
+				for (const InetPortEntry &entry : hostPorts) {
+					if (entry.port == inetSocket->hostPort) {
+						str = ip2str(entry.bindAddr) + ":" + std::to_string(entry.realPort) + " UDP";
+						break;
+					}
+				}
+			} else if (inetSocket->sock != INVALID_SOCKET && (int)inetSocket->sock > 0) {
+				sockaddr_in bound{};
+				socklen_t boundLen = sizeof(bound);
+				if (getsockname(inetSocket->sock, (sockaddr *)&bound, &boundLen) == 0 && bound.sin_family == AF_INET) {
+					if (bound.sin_addr.s_addr == 0 && bound.sin_port == 0) {
+						str = "(not bound yet)";
+					} else {
+						str = ip2str(bound.sin_addr) + ":" + std::to_string(ntohs(bound.sin_port));
+					}
+				}
+			}
 			ImGui::TextUnformatted(str.c_str());
 			ImGui::TableNextColumn();
 			ImGui::Text("%d", (int)inetSocket->sock);
