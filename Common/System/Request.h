@@ -51,6 +51,14 @@ public:
 
 	void ForgetRequestsWithToken(RequesterToken token);
 
+	// Asked to take an INPUT_TEXT_MODAL request the platform refused (it has no text input
+	// dialog of its own). The app installs one that opens PPSSPP's own text popup, and answers
+	// through PostSystemSuccess / PostSystemFailure. Returns false if it can't either.
+	typedef std::function<bool(int requestId, const std::string &title, const std::string &defaultValue, bool passwordMasking)> InputBoxFallback;
+	void SetInputBoxFallback(InputBoxFallback fallback) {
+		inputBoxFallback_ = std::move(fallback);
+	}
+
 	// Unclear if we need this...
 	void Clear();
 
@@ -62,6 +70,7 @@ private:
 	};
 
 	std::map<int, CallbackPair> callbackMap_;
+	InputBoxFallback inputBoxFallback_;
 	std::mutex callbackMutex_;
 
 	struct PendingSuccess {

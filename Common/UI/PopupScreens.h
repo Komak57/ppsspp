@@ -244,10 +244,12 @@ public:
 
 	Event OnChange;
 
+protected:
+	void OnCompleted(DialogResult result) override;
+
 private:
 	virtual UI::Size PopupWidth() const override { return 600; }
 
-	void OnCompleted(DialogResult result) override;
 	TextEdit *edit_ = nullptr;
 	ViewGroup *keyboard_ = nullptr;
 	Choice *showKeyboardChoice_ = nullptr;
