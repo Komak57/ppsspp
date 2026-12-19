@@ -2720,9 +2720,11 @@ static int sceNpMatching2SendRoomMessage(int ctxId, u32 reqParamPtr, u32 optPara
 
 	auto optParam = PSPPointer<SceNpMatching2RequestOptParam>::Create(optParamPtr);
 	SceNpMatching2RequestId assignedReqId = Memory::ReadUnchecked_U32(assignedReqIdPtr);
+	// The id is assigned whether or not the request brings a callback of its own (np_matching2.prx
+	// 0x19aec): without one the answer goes to the context's default callback. Zeroing it here
+	// sent the message as request 0, so the reply matched nothing and the game was told 20
+	// seconds later that a delivered message had timed out (Shin Sangoku Musou: Multi Raid 2).
 	SceNpMatching2RequestId request_id = RegisterNpMatching2Handler(ctxId, optParam, assignedReqId, SCE_NP_MATCHING2_REQUEST_EVENT, SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage);
-	if (!Memory::IsValidAddress(optParam->cbFunc.ptr))
-		request_id = 0;
 	Memory::WriteUnchecked_U32(request_id, assignedReqIdPtr);
 
 	if (!npMatching2Inited)
