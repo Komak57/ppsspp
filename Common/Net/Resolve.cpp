@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <mutex>
 
 #include "Common/Log.h"
 #include "Common/TimeUtil.h"
@@ -624,6 +625,7 @@ struct DNSCacheEntry {
 };
 
 static std::map<std::string, DNSCacheEntry> g_directDNSCache;
+static std::mutex g_directDNSCacheLock;  // The settings UI looks up from its own thread too.
 
 bool DirectDNSLookupIPV4(const char *dns_server_ip, const char *domain, uint32_t *ipv4_addr) {
 	if (!strlen(dns_server_ip)) {
@@ -638,11 +640,14 @@ bool DirectDNSLookupIPV4(const char *dns_server_ip, const char *domain, uint32_t
 
 	std::string key = StringFromFormat("%s:%s", dns_server_ip, domain);
 
-	auto iter = g_directDNSCache.find(key);
-	if (iter != g_directDNSCache.end()) {
-		INFO_LOG(Log::Net, "Returning cached response from direct DNS request for '%s' to DNS server '%s", domain, dns_server_ip);
-		*ipv4_addr = iter->second.ipv4Address;
-		return true;
+	{
+		std::lock_guard<std::mutex> guard(g_directDNSCacheLock);
+		auto iter = g_directDNSCache.find(key);
+		if (iter != g_directDNSCache.end()) {
+			INFO_LOG(Log::Net, "Returning cached response from direct DNS request for '%s' to DNS server '%s", domain, dns_server_ip);
+			*ipv4_addr = iter->second.ipv4Address;
+			return true;
+		}
 	}
 
 	SOCKET sockfd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -723,6 +728,7 @@ bool DirectDNSLookupIPV4(const char *dns_server_ip, const char *domain, uint32_t
 		return false;
 	}
 
+	std::lock_guard<std::mutex> guard(g_directDNSCacheLock);
 	g_directDNSCache[key] = DNSCacheEntry{ *ipv4_addr };
 	return true;
 }
