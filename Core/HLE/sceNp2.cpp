@@ -60,6 +60,12 @@ std::deque<NpMatching2Args> npMatching2Events;
 std::map<SceNpMatching2RequestId, NpMatching2Handler> npMatching2Handlers;
 std::map<SceNpMatching2EventType, NpMatching2Handler> defaultOptParams;
 std::atomic<u16> match2_event_cnt = 1;
+// The firmware's request counter (np_matching2.prx DAT_0002e928): one byte shared by every
+// context and request type, starting at 1 when the module loads and going 1..254, then 1 again.
+// Guarded by npMatching2EvtMtx.
+static u8 npMatching2RequestSeq = 1;
+// The appReqId of the default request options, for requests of our own that take it from there.
+static std::atomic<u16> npMatching2DefaultAppReqId{0};
 //std::recursive_mutex npMatching2SigMtx;
 //NpMatching2Handler npSignalingCallback;
 //std::unordered_map<u32, NpMatching2Handler> npSignalingHandlers;
@@ -131,6 +137,7 @@ static void __Np2ResetContext() {
 	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
 	ctx.clear();
 	defaultOptParams.clear();
+	npMatching2DefaultAppReqId = 0;
 	npMatching2Handlers.clear();
 	npMatching2Events.clear();
 }
@@ -138,6 +145,7 @@ static void __Np2ResetContext() {
 void __Np2Init() {
 	npMatching2Inited = false;
 	__Np2ResetContext();
+	npMatching2RequestSeq = 1;
 
 	npMatching2ThreadState = NP_SIGNIN_STATUS_NONE;
 	npMatching2ThreadStateEvent = CoreTiming::RegisterEvent("__npMatching2ThreadState", __npMatching2ThreadState);
@@ -288,24 +296,63 @@ void SceNpMatching2Thread()
 	hleNoLogVoid();
 }
 
-/* Generate a Unique Request Id for various callbacks
+// The type byte each request carries in its id: what each call passes to CreateRequestHandler
+// (np_matching2.prx 0x6a78), which hands it on to 0x19aec. The firmware's own requests use 2
+// (0x1e1e8), 0xb (0x16fac) and 0x18 (0x69a8).
+static u8 NpMatching2RequestType(SceNpMatching2Event event) {
+	switch (event) {
+	case SCE_NP_MATCHING2_REQUEST_EVENT_GetServerInfo: return 0x01; // 0x4694
+	case SCE_NP_MATCHING2_REQUEST_EVENT_GetWorldInfoList: return 0x03; // 0x587c
+	case SCE_NP_MATCHING2_REQUEST_EVENT_SetUserInfo: return 0x04; // 0x5918
+	case SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList: return 0x05; // 0x59cc
+	case SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataExternalList: return 0x06; // 0x5a80
+	case SCE_NP_MATCHING2_REQUEST_EVENT_SetRoomDataExternal: return 0x07; // 0x5b88
+	case SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataExternalList: return 0x08; // 0x5dd8
+	case SCE_NP_MATCHING2_REQUEST_EVENT_CreateJoinRoom: return 0x09; // 0x5ed8
+	case SCE_NP_MATCHING2_REQUEST_EVENT_JoinRoom: return 0x0a; // 0x5fac
+	case SCE_NP_MATCHING2_REQUEST_EVENT_LeaveRoom: return 0x0c; // 0x6080
+	case SCE_NP_MATCHING2_REQUEST_EVENT_GrantRoomOwner: return 0x0d; // 0x47ec
+	case SCE_NP_MATCHING2_REQUEST_EVENT_KickoutRoomMember: return 0x0e; // 0x4960
+	case SCE_NP_MATCHING2_REQUEST_EVENT_SearchRoom: return 0x0f; // 0x6140
+	case SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomChatMessage: return 0x10; // 0x6258
+	case SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage: return 0x11; // 0x630c
+	case SCE_NP_MATCHING2_REQUEST_EVENT_SetRoomDataInternal: return 0x12; // 0x63cc
+	case SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal: return 0x13; // 0x6480
+	case SCE_NP_MATCHING2_REQUEST_EVENT_SetRoomMemberDataInternal: return 0x14; // 0x6588
+	case SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal: return 0x15; // 0x663c
+	case SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternalList: return 0x16; // 0x674c
+	case SCE_NP_MATCHING2_REQUEST_EVENT_SetSignalingOptParam: return 0x17; // 0x5c3c
+	default:
+		WARN_LOG(Log::sceNp2, "No firmware request type known for event 0x%04x", event);
+		return 0;
+	}
+}
+
+// np_matching2.prx 0x19aec: (appReqId << 16) | (type << 8) | seq. The appReqId is the request's
+// own (PixelJunk Monsters works out which request a reply is for from it and nothing else).
+static SceNpMatching2RequestId NpMatching2MakeRequestId(u16 appReqId, u8 type) {
+	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
+	const u8 seq = npMatching2RequestSeq;
+	npMatching2RequestSeq = seq + 1 == 0xFF ? 1 : seq + 1;
+	return ((u32)appReqId << 16) | ((u32)type << 8) | seq;
+}
+
+/* Generate a Request Id for various callbacks
  * @param app_req value derrived from AppRequestID
  * @return u32 System RequestID
- * @note Request ID's can never be recycled, or the game can interpret it as already handled
+ * @note An id repeats once the firmware's one-byte sequence wraps (254 requests later), as on hardware
  * @note Request ID of 0 is handled as an aborted request
  * @note app_req should be overwritten whenever supplied
  */
-SceNpMatching2RequestId GenerateRequestId(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId app_req, u16 appReqId) {
+SceNpMatching2RequestId GenerateRequestId(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId app_req, u16 appReqId, SceNpMatching2Event event) {
 	auto context = ctx.find(ctxId);
 	// Matching context
 	if (context != ctx.end()) {
-		// The upper half of a request id is the game's own tag (np_matching2.prx 0x19aec: the
-		// request's appReqId, or the default one). PixelJunk Monsters works out which request
-		// a reply is for from it and nothing else.
-		u32 seq = context->second->match2_request_cnt.fetch_add(1) & 0xFFFF;
-		if (seq == 0)
-			seq = context->second->match2_request_cnt.fetch_add(1) & 0xFFFF;
-		return ((u32)appReqId << 16) | seq;
+		SceNpMatching2RequestId reqId = NpMatching2MakeRequestId(appReqId, NpMatching2RequestType(event));
+		std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
+		if (npMatching2Handlers.find(reqId) != npMatching2Handlers.end())
+			WARN_LOG(Log::sceNp2, "Request id %08x is reused while its earlier request is still waiting", reqId);
+		return reqId;
 	}
 	// No matching context
 	SceNpMatching2RequestId request_id = app_req + 1;
@@ -388,7 +435,7 @@ SceNpMatching2RequestId RegisterNpMatching2Handler(SceNpMatching2ContextId ctxId
 	}
 
 	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
-	SceNpMatching2RequestId req_id = GenerateRequestId(ctxId, assignedReqId, optParam.appReqId);
+	SceNpMatching2RequestId req_id = GenerateRequestId(ctxId, assignedReqId, optParam.appReqId, event);
 
 	//if (!Memory::IsValidAddress(optParam.cbFunc.ptr)) {
 	//	req_id = 0; // PSP2i crashes if this isn't set to abort
@@ -440,7 +487,7 @@ SceNpMatching2RequestId RegisterNpMatching2DefaultHandler(SceNpMatching2ContextI
 	ctxId = it->second.ctx_id;
 	// Match ctxId to the default handler's context. A request with no options of its own
 	// (appReqId < 0) gets the default tag.
-	SceNpMatching2RequestId req_id = GenerateRequestId(ctxId, assignedReqId, appReqId >= 0 ? (u16)appReqId : handler.app_req_id);
+	SceNpMatching2RequestId req_id = GenerateRequestId(ctxId, assignedReqId, appReqId >= 0 ? (u16)appReqId : handler.app_req_id, event);
 
 	// 0 defines an Aborted Request
 	npMatching2Handlers[req_id] = handler;
@@ -1695,10 +1742,13 @@ static int sceNpMatching2SetRoomDataInternal(int ctxId, u32 reqParamPtr, u32 opt
 // What each room message waiting on its server's answer was, so the right request event is
 // raised for it. Guarded by npMatching2EvtMtx.
 static std::map<SceNpMatching2RequestId, NpRoomMessageKind> npRoomMessageKinds;
-static std::atomic<u32> npSignalingRequestCounter{0};
 
+// Signaling sends its relayed messages through SendRoomMessage with no options (np_matching2.prx
+// 0x2890c and 0x29bd0 via 0x1954), so their id is built like a game's: the default appReqId,
+// type 0x11, the shared sequence. Nothing in the id marks them as the firmware's own; that is
+// kept in the request object (0x19aec +0x4, origin 2), and here by NpRoomMessageKind::Signaling.
 SceNpMatching2RequestId __NpMatching2SignalingRequestId() {
-	return (NP_MATCHING2_REQUEST_CLASS_SIGNALING << 28) | (++npSignalingRequestCounter & 0x000FFFFF);
+	return NpMatching2MakeRequestId(npMatching2DefaultAppReqId, NpMatching2RequestType(SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage));
 }
 
 int __NpMatching2SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpRoomMessageSend &send) {
@@ -1709,7 +1759,7 @@ int __NpMatching2SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2Re
 	if (!npServer->cache.Exists(send.roomId))
 		return SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM;
 
-	if (reqId != 0 && NpMatching2RequestClass(reqId) != NP_MATCHING2_REQUEST_CLASS_SIGNALING) {
+	if (reqId != 0) {
 		std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
 		npRoomMessageKinds[reqId] = send.kind;
 	}
@@ -1825,12 +1875,6 @@ u32 __NpMatching2CopyRoomData(SceNpMatching2ContextId ctxId, const NpRoomDataInt
 }
 
 int __NpMatching2RoomMessageSent(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, s32 errorCode) {
-	// The firmware keeps its own requests from the game the same way (_NotifyCallback_ 0x1f370).
-	if (NpMatching2RequestClass(reqId) == NP_MATCHING2_REQUEST_CLASS_SIGNALING) {
-		if (errorCode != 0)
-			ERROR_LOG(Log::Signaling, "Relayed signaling message %08x failed: %08x", reqId, errorCode);
-		return 0;
-	}
 	NpRoomMessageKind kind = NpRoomMessageKind::Game;
 	{
 		std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
@@ -1838,6 +1882,12 @@ int __NpMatching2RoomMessageSent(SceNpMatching2ContextId ctxId, SceNpMatching2Re
 			kind = it->second;
 			npRoomMessageKinds.erase(it);
 		}
+	}
+	// The firmware keeps its own requests from the game the same way (_NotifyCallback_ 0x1f370).
+	if (kind == NpRoomMessageKind::Signaling) {
+		if (errorCode != 0)
+			ERROR_LOG(Log::Signaling, "Relayed signaling message %08x failed: %08x", reqId, errorCode);
+		return 0;
 	}
 	const SceNpMatching2Event event = kind == NpRoomMessageKind::Chat ? SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomChatMessage : SCE_NP_MATCHING2_REQUEST_EVENT_SendRoomMessage;
 	return notifyRequestHandler(ctxId, reqId, event, errorCode, 0);
@@ -1957,6 +2007,7 @@ static int sceNpMatching2SetDefaultRequestOptParam(int ctxId, u32 optParamPtr)
 	optParam.app_req_id = requestOptParams->appReqId;
 	optParam.timeout_us = requestOptParams->timeout;
 	defaultOptParams[SCE_NP_MATCHING2_REQUEST_EVENT] = optParam;
+	npMatching2DefaultAppReqId = optParam.app_req_id;
 
 	return SCE_NP_MATCHING2_OKAY;
 }

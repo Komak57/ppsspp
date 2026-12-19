@@ -128,8 +128,6 @@ public:
 	SceNpCommunicationId communicationId{};
 	SceNpCommunicationPassphrase passphrase{};
 	bool include_onlinename = false, include_avatarurl = false;
-
-	std::atomic<SceNpMatching2RequestId> match2_request_cnt = 1;
 };
 extern std::map<SceNpMatching2ContextId, std::unique_ptr<NpMatching2Context>> ctx;
 extern std::map<SceNpMatching2EventType, NpMatching2Handler> defaultOptParams;
@@ -142,7 +140,7 @@ static int sceNpMatching2SetDefaultRoomEventOptParam(int ctxId, u32 optParamPtr)
 static int sceNpMatching2SetDefaultRoomMessageOptParam(int ctxId, u32 optParamPtr);
 static int sceNpMatching2SetSignalingOptParam(int ctxId, u32 optParamPtr);
 
-SceNpMatching2RequestId GenerateRequestId(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId app_req, u16 appReqId = 0);
+SceNpMatching2RequestId GenerateRequestId(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId app_req, u16 appReqId = 0, SceNpMatching2Event event = 0);
 std::optional<std::map<SceNpMatching2ContextId, std::unique_ptr<NpMatching2Context>>::iterator> GetDefaultContext(SceNpMatching2EventType event_type);
 SceNpMatching2RequestId RegisterNpMatching2Handler(SceNpMatching2ContextId ctxId, PSPPointer<SceNpMatching2RequestOptParam> optParamPtr, u32 assignedReqId, SceNpMatching2EventType event_type, SceNpMatching2Event event = 0);
 SceNpMatching2RequestId RegisterNpMatching2DefaultHandler(SceNpMatching2ContextId& ctxId, SceNpMatching2RequestId assignedReqId, SceNpMatching2EventType event_type, int appReqId = -1, SceNpMatching2Event event = 0, u32 ownTimeoutUs = 0);
@@ -150,11 +148,8 @@ int notifyRequestHandler(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId 
 int notifyRoomMessageHandler(SceNpMatching2RoomId roomId, SceNpMatching2RoomMemberId memberId, RPCNMatching2RequestEvent requestEvent, u32 dataPtr);
 
 struct NpRoomMessageSend;
-// The top nibble of a request id is its class, as in the firmware: 0 the game's, 2 the
-// signaling system's own. Nothing of class 2 reaches a game callback.
-const u32 NP_MATCHING2_REQUEST_CLASS_SIGNALING = 2;
-inline u32 NpMatching2RequestClass(SceNpMatching2RequestId reqId) { return reqId >> 28; }
-// A request id for a message the signaling system sends for itself.
+// A request id for a message the signaling system sends for itself, built as the firmware
+// builds it. Send it with NpRoomMessageKind::Signaling, which keeps its answer from the game.
 SceNpMatching2RequestId __NpMatching2SignalingRequestId();
 // sceNpMatching2SendRoomMessage and SendRoomChatMessage without the guest memory, for them
 // and for anything of ours that sends one. Returns 0 or an error; the request's callback is
