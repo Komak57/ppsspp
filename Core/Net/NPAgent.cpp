@@ -48,6 +48,33 @@ Packet::Packet() {
 Packet::~Packet() {
 
 }
+Packet::Packet(const Packet& other) {
+	*this = other;
+}
+Packet& Packet::operator=(const Packet& other) {
+	if (this != &other) {
+		memcpy(data_bytes, other.data_bytes, sizeof(data_bytes));
+		heap_ = other.heap_;
+		data_length = other.data_length;
+		dataPtr = heap_.empty() ? data_bytes : heap_.data();
+	}
+	return *this;
+}
+void Packet::Append(const char* data, int len) {
+	if (len <= 0) {
+		return;
+	}
+	const size_t capacity = heap_.empty() ? sizeof(data_bytes) : heap_.size();
+	const size_t needed = (size_t)data_length + (size_t)len;
+	if (needed > capacity) {
+		std::vector<u8> grown(std::max(needed, capacity * 2));
+		memcpy(grown.data(), dataPtr, data_length);
+		heap_ = std::move(grown);
+		dataPtr = heap_.data();
+	}
+	memcpy(dataPtr + data_length, data, len);
+	data_length += len;
+}
 // NOTE: no local htonll here - it's a macro on macOS (__DARWIN_OSSwapInt64) and
 // an inline function in winsock2.h on Windows; defining our own breaks both.
 bool Packet::Pack(u16 command, u64 packet_id) {
@@ -366,7 +393,7 @@ namespace net {
 			}
 			if (tls.enabled) {
 				VERBOSE_LOG(Log::sceNet, "mbedtls_ssl_read reading %i bytes", toRead);
-				retval = mbedtls_ssl_read(&tls.sslCtx, (unsigned char*)buf, toRead);
+				retval = mbedtls_ssl_read(&tls.sslCtx, (unsigned char*)buf, std::min(toRead, sizeof(buf)));
 
 				if (*cancelled) {
 					WARN_LOG(Log::sceNet, "NPAgent::Recv() Cancelled");
@@ -405,7 +432,7 @@ namespace net {
 			}
 			else {
 				DEBUG_LOG(Log::sceNet, "socket reading %i bytes", toRead);
-				retval = recv(sock(), buf, toRead, MSG_NOSIGNAL);
+				retval = recv(sock(), buf, (int)std::min(toRead, sizeof(buf)), MSG_NOSIGNAL);
 
 				if (retval < 0)
 					break;
@@ -421,6 +448,10 @@ namespace net {
 				// Pull Header
 				memcpy(&header, packet->Data(), sizeof(PacketHeader));
 
+				if (header.size < sizeof(PacketHeader) || header.size > RPCN_MAX_PACKET_SIZE) {
+					ERROR_LOG(Log::sceNet, "Server packet with an impossible size (%u)", (u32)header.size);
+					return -1;
+				}
 				content_length = header.size;
 				toRead = content_length - received;
 				state = ReadState::Body;
@@ -678,7 +709,7 @@ namespace net {
 			}
 			if (tls.enabled) {
 				DEBUG_LOG(Log::sceNet, "mbedtls_ssl_read reading %i bytes", toRead);
-				retval = mbedtls_ssl_read(&tls.sslCtx, (unsigned char*)buf, toRead);
+				retval = mbedtls_ssl_read(&tls.sslCtx, (unsigned char*)buf, std::min(toRead, sizeof(buf)));
 
 				if (*cancelled) {
 					WARN_LOG(Log::sceNet, "NPAgent::Recv() Cancelled");
@@ -717,7 +748,7 @@ namespace net {
 			}
 			else {
 				DEBUG_LOG(Log::sceNet, "socket reading %i bytes", toRead);
-				retval = recv(sock(), buf, toRead, MSG_NOSIGNAL);
+				retval = recv(sock(), buf, (int)std::min(toRead, sizeof(buf)), MSG_NOSIGNAL);
 
 				if (retval < 0)
 					break;
@@ -733,6 +764,10 @@ namespace net {
 				// Pull Header
 				memcpy(&header, packet->Data(), sizeof(PacketHeader));
 
+				if (header.size < sizeof(PacketHeader) || header.size > RPCN_MAX_PACKET_SIZE) {
+					ERROR_LOG(Log::sceNet, "Server packet with an impossible size (%u)", (u32)header.size);
+					return -1;
+				}
 				content_length = header.size;
 				toRead = content_length - received;
 				state = ReadState::Body;

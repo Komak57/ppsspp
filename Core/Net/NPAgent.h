@@ -30,6 +30,8 @@ struct NpRoomMessageSend;
 // Port used to communicate with RPCN (3657)
 const u16 SCE_RPCN_PORT = 3657;
 constexpr int RPCN_HEADER_SIZE = 15;
+// The largest packet the server itself accepts or sends (rpcn client.rs, MAX_PACKET_SIZE).
+constexpr u32 RPCN_MAX_PACKET_SIZE = 0x800000;
 //constexpr int COMMUNICATION_ID_SIZE = (9 + 3);
 
 enum class PacketType : u8
@@ -180,6 +182,8 @@ class Packet {
 public:
 	Packet();
 	~Packet();
+	Packet(const Packet& other);
+	Packet& operator=(const Packet& other);
 
 	// Supplies header to packet data
 	bool Pack(u16 command, u64 packet_id);
@@ -196,18 +200,18 @@ public:
 	// The communication id, the payload's length, then the serialized payload.
 	void AddCommId(const std::vector<u8>& payload, uint8_t* commId);
 
-	void Append(const char* data, int len) {
-		memcpy(dataPtr + data_length, data, len);
-		data_length += len;
-	}
+	// For received data, which may be larger than a request can be.
+	void Append(const char* data, int len);
 
 	u8* Data() { return dataPtr; }
 	int Length() { return data_length; }
-	void Clear() { data_length = 0; memset(dataPtr, 0, sizeof(data_bytes)); }
+	void Clear() { data_length = 0; heap_.clear(); dataPtr = data_bytes; memset(data_bytes, 0, sizeof(data_bytes)); }
 private:
 	int data_length = 0;
 	u8 data_bytes[MAX_PACKET_SIZE];
 	u8* dataPtr;
+	// Holds a received packet that outgrew data_bytes.
+	std::vector<u8> heap_;
 };
 
 // COMID is sent as 9 chars - + '_' + 2 digits
