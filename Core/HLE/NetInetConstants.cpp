@@ -229,8 +229,8 @@ int convertSocketTypePSP2Host(int type) {
 		return SOCK_DGRAM;				// SOCK_RAW compatible
 	case PSP_NET_INET_SOCK_CONN_DGRAM:
 		return SOCK_DGRAM;				// SOCK_CONN_DGRAM is incompatible for this use case; Virtual Socket
-	case PSP_NET_INET_SOCK_PACKET:
-		return SOCK_STREAM;				// SOCK_RAW?
+	case PSP_NET_INET_SOCK_STREAM2:
+		return SOCK_STREAM;				// No host socket of its own: only for option conversion
 	}
 
 	_dbg_assert_msg_(false, "Invalid Socket Type (%d)", type);
@@ -254,10 +254,6 @@ int convertSocketTypeHost2PSP(int type) {
 	case CONN_DGRAM: // SOCK_DCCP
 		return PSP_NET_INET_SOCK_CONN_DGRAM; // PSP_NET_INET_SOCK_DCCP
 #endif
-#if defined(SOCK_PACKET)
-	case SOCK_PACKET:
-		return PSP_NET_INET_SOCK_PACKET;
-#endif
 	}
 
 	return hleLogError(Log::sceNet, type, "Unknown Socket Type") & PSP_NET_INET_SOCK_TYPE_MASK;
@@ -279,8 +275,8 @@ std::string inetSocketType2str(int type) {
 		return "SOCK_DCCP?";
 	case PSP_NET_INET_SOCK_CONN_DGRAM:
 		return "SOCK_CONN_DGRAM?";
-	case PSP_NET_INET_SOCK_PACKET: // TODO: PSP_NET_INET_SOCK_PACKET is a TCP-like socket over the P2P socket with socket.port == p2p.vport && socket.vport == p2p.port - see RPCS3 for examples
-		return "SOCK_PACKET?";
+	case PSP_NET_INET_SOCK_STREAM2:
+		return "SOCK_STREAM2";
 	}
 	return StringFromFormat("SOCK_%08x", type);
 }

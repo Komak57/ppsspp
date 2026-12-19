@@ -1160,7 +1160,7 @@ static int sceNetInetBind(int socket, u32 namePtr, int namelen)
 			const int t = inetSock->type;
 			const bool tcpLike = (t == PSP_NET_INET_SOCK_STREAM || t == PSP_NET_INET_SOCK_RAW ||
 			                      t == PSP_NET_INET_SOCK_RDM || t == PSP_NET_INET_SOCK_SEQPACKET ||
-			                      t == PSP_NET_INET_SOCK_PACKET);
+			                      t == PSP_NET_INET_SOCK_STREAM2);
 			UPnP_Add(tcpLike ? IP_PROTOCOL_TCP : IP_PROTOCOL_UDP, ntohs(inetSock->src.virt.port), ntohs(inetSock->src.virt.port));
 		}
 
@@ -1883,7 +1883,7 @@ int sceNetInetGetTcpcbstat(u32 cbStatLenPtr, u32 cbStatPtr) {
 	{
 		if (!g_socketManager.GetInetSocket(i, &inetSock))
 			continue;
-		if (inetSock->type != PSP_NET_INET_SOCK_STREAM && inetSock->type != PSP_NET_INET_SOCK_PACKET)
+		if (inetSock->type != PSP_NET_INET_SOCK_STREAM && inetSock->type != PSP_NET_INET_SOCK_STREAM2)
 			continue;
 		
 		// Format space as another linked-list TcpCbStat

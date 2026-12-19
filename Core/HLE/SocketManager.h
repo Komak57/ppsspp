@@ -374,7 +374,7 @@ struct InetSocket {
 	// Reports this socket's VIRTUAL (relay-queue) readiness for select/poll. Each
 	// non-null out-param is OR'd with readiness for that op. Host-socket readiness
 	// is still tested separately via FD_ISSET. Base reports nothing; a type that
-	// participates in the relay (e.g. PacketSocket) overrides to report its own.
+	// participates in the relay (e.g. StreamSocket2) overrides to report its own.
 	virtual void select(bool* readReady, bool* writeReady, bool* exceptReady);
 	// Distributes an inbound relay packet to this socket per its transport;
 	// base does nothing (error/unused), P2P types override. Replaces processP2P.
@@ -433,7 +433,7 @@ struct InetSocket {
 #pragma pack(push, 8)
 /* Unknown
  * @note Not much is known about this socket type's use
- * @note May be mis-labeled from PacketSocket
+ * @note May be mis-labeled from StreamSocket2
  */
 class StreamSocket : public InetSocket {
 public:
@@ -745,11 +745,11 @@ static_assert(sizeof(ConnDgramSocket) == sizeof(InetSocket), "Socket size mismat
 /* TCP socket type commonly used for P2P streams.
  * @note Likely named StreamSocket based on PSP2i debug logs
  */
-class PacketSocket : public InetSocket {
+class StreamSocket2 : public InetSocket {
 public:
-	PacketSocket(int domain, int protocol) : InetSocket() {
+	StreamSocket2(int domain, int protocol) : InetSocket() {
 		this->clear();  // Reset to default.
-		this->type = PSP_NET_INET_SOCK_PACKET;
+		this->type = PSP_NET_INET_SOCK_STREAM2;
 		this->nonblocking = false;
 		this->tcp_state = TCPState::Closed;
 		this->src.virt.vport = 0;
@@ -764,11 +764,11 @@ public:
 
 		int send_buf = 16384; 
 		if (::setsockopt(this->sock, SOL_SOCKET, SO_SNDBUF, (const char*)&send_buf, sizeof(send_buf)) < 0) {
-			ERROR_LOG(Log::sceNet, "Unable to set PacketSocket SendBuf");
+			ERROR_LOG(Log::sceNet, "Unable to set StreamSocket2 SendBuf");
 		}
 		int recv_buf = 16384; 
 		if (::setsockopt(this->sock, SOL_SOCKET, SO_RCVBUF, (const char*)&recv_buf, sizeof(recv_buf)) < 0) {
-			ERROR_LOG(Log::sceNet, "Unable to set PacketSocket RecvBuf");
+			ERROR_LOG(Log::sceNet, "Unable to set StreamSocket2 RecvBuf");
 		}
 	}
 	int send(const char* buf, int len, int flags) override;
@@ -782,7 +782,7 @@ public:
 	bool ProcessP2P(VirtualPacket&& vpkt, VirtualSockAddr dest) override;
 };
 #pragma pack(pop)
-static_assert(sizeof(PacketSocket) == sizeof(InetSocket), "Socket size mismatch!");
+static_assert(sizeof(StreamSocket2) == sizeof(InetSocket), "Socket size mismatch!");
 
 #pragma push_macro("new")
 #undef new
@@ -802,7 +802,7 @@ const SocketFactoryFn InetSocketFactory[] = {
 	[](void* p, int domain, int protocol) -> InetSocket* { return ::new (p) DccpSocket(domain, protocol); },			// 7:  PSP_NET_INET_SOCK_DCCP
 	[](void* p, int domain, int protocol) -> InetSocket* { return ::new (p) InetSocket(domain, protocol); },			// 8:  UNDOCUMENTED
 	[](void* p, int domain, int protocol) -> InetSocket* { return ::new (p) InetSocket(domain, protocol); },			// 9:  UNDOCUMENTED
-	[](void* p, int domain, int protocol) -> InetSocket* { return ::new (p) PacketSocket(domain, protocol); }			// 10: PSP_NET_INET_SOCK_PACKET
+	[](void* p, int domain, int protocol) -> InetSocket* { return ::new (p) StreamSocket2(domain, protocol); }			// 10: PSP_NET_INET_SOCK_STREAM2
 };
 #pragma pop_macro("new")
 

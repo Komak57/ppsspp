@@ -29,7 +29,7 @@ std::condition_variable trigger;
 
  - PSP_NET_INET_SOCK_DCCP is being used as the "MASTER" P2P socket for all inbound and outbound traffic
  - PSP_NET_INET_SOCK_CONN_DGRAM is a virtual UDP port for various P2P channels
- - PSP_NET_INET_SOCK_PACKET is a TCP port for local, or virtual P2P traffic
+ - PSP_NET_INET_SOCK_STREAM2 is a TCP port for local, or virtual P2P traffic
 */
 int SocketManager::NextUnusedSystemSocket() {
 	for (int i = 0; i < MIN_VALID_INET_SOCKET; i++) {
@@ -389,7 +389,7 @@ void SocketManager::RetransmitSweep() {
 			continue;
 		switch (s->type) {
 		case PSP_NET_INET_SOCK_STREAM: case PSP_NET_INET_SOCK_RAW: case PSP_NET_INET_SOCK_RDM:
-		case PSP_NET_INET_SOCK_SEQPACKET: case PSP_NET_INET_SOCK_PACKET: break;
+		case PSP_NET_INET_SOCK_SEQPACKET: case PSP_NET_INET_SOCK_STREAM2: break;
 		default: continue;  // unreliable: nothing to retransmit
 		}
 		retransmit_buffer(s);
@@ -734,7 +734,7 @@ int InetSocket::setsockopt(int level, int optname, const char* optval, socklen_t
 		case PSP_NET_INET_SO_SNDBUF:
 			// TODO: For SOCK_STREAM max buffer size is 8 Mb on BSD, while max SOCK_DGRAM is 65535 minus the IP & UDP Header size
 			if (*(const u32*)optval > (u32)(8 * 1024 * 1024)) {
-				if (type == PSP_NET_INET_SOCK_PACKET) {
+				if (type == PSP_NET_INET_SOCK_STREAM2) {
 #if PPSSPP_PLATFORM(WINDOWS)
 					SetLastError(ENOBUFS);
 #else
@@ -1760,10 +1760,10 @@ bool InetSocket::Process_Reliable(VirtualPacket&& vpkt, VirtualSockAddr dest) {
 
 				// Accepted/pending connections are always a virtual reliable
 				// (TCP-over-UDP) socket regardless of the listener's exact type, so
-				// create the concrete PacketSocket - its vtable gives the reliable
+				// create the concrete StreamSocket2 - its vtable gives the reliable
 				// send/recv/select/ProcessP2P without any function pointers. Drop the
 				// host fd the ctor opens; a virtual connection rides the relay only.
-				PacketSocket* conn = new PacketSocket(this->domain, this->protocol);
+				StreamSocket2* conn = new StreamSocket2(this->domain, this->protocol);
 				if (conn->sock != INVALID_SOCKET) {
 					::closesocket(conn->sock);
 					conn->sock = INVALID_SOCKET;
@@ -1888,7 +1888,7 @@ int StreamSocket::send(const char* buf, int len, int flags) {
 	// int flgs = flags & ~PSP_NET_INET_MSG_DONTWAIT; // removing non-POSIX flag, which is an alternative way to use non-blocking mode
 	int flgs = convertMSGFlagsPSP2Host(flags);
 
-	std::string msg = "send::PacketSocket " + ip2str(dst.virt.addr.s_addr) + ":" + std::to_string(ntohs(dst.virt.port)) + 
+	std::string msg = "send::StreamSocket2 " + ip2str(dst.virt.addr.s_addr) + ":" + std::to_string(ntohs(dst.virt.port)) + 
 	"[" + std::to_string(ntohs(dst.virt.vport)) + "] (" + std::to_string(dbg.send) + ", " + 
 	std::to_string(dbg.recv) + "/" + std::to_string(dbg.read) + ")";
 	INFO_HEXLOG(Log::sceNet, msg.c_str(), buf, len, 386);
@@ -2852,30 +2852,30 @@ void ConnDgramSocket::select(bool* readReady, bool* writeReady, bool* exceptRead
 // TCP Virtual Socket with UPnP transmission capabilities
 // Commonly used in peer-to-peer networking for lossless sequential packets
 // ============================================================================
-bool PacketSocket::ProcessP2P(VirtualPacket&& v, VirtualSockAddr d)     { return Process_Reliable(std::move(v), d); }
-int PacketSocket::send(const char* buf, int len, int flags) {
+bool StreamSocket2::ProcessP2P(VirtualPacket&& v, VirtualSockAddr d)     { return Process_Reliable(std::move(v), d); }
+int StreamSocket2::send(const char* buf, int len, int flags) {
 	if (IsP2P(flags, dst.virt.addr.s_addr)) return Send_Reliable(buf, len, (p2ps_tcp_flags::PSH | p2ps_tcp_flags::TCP), nullptr, 0);
-	VERBOSE_LOG(Log::sceNet, "send::PacketSocket(buf, %d, %d): state=%d", len, flags, (int)tcp_state);
+	VERBOSE_LOG(Log::sceNet, "send::StreamSocket2(buf, %d, %d): state=%d", len, flags, (int)tcp_state);
 
 	// int flgs = flags & ~PSP_NET_INET_MSG_DONTWAIT; // removing non-POSIX flag, which is an alternative way to use non-blocking mode
 	int flgs = convertMSGFlagsPSP2Host(flags);
 
-	std::string msg = "send::PacketSocket " + ip2str(dst.virt.addr.s_addr) + ":" + std::to_string(ntohs(dst.virt.port)) + 
+	std::string msg = "send::StreamSocket2 " + ip2str(dst.virt.addr.s_addr) + ":" + std::to_string(ntohs(dst.virt.port)) + 
 	"[" + std::to_string(ntohs(dst.virt.vport)) + "] (" + std::to_string(dbg.send) + ", " + 
 	std::to_string(dbg.recv) + "/" + std::to_string(dbg.read) + ")";
 	INFO_HEXLOG(Log::sceNet, msg.c_str(), buf, len, 386);
 	
 	int ret = ::send(sock, buf, len, flgs | MSG_NOSIGNAL);
 	if (ret < 0) {
-		ERROR_LOG(Log::sceNet, "send::PacketSocket: Failed to send to local");
+		ERROR_LOG(Log::sceNet, "send::StreamSocket2: Failed to send to local");
 		return ret;
 	}
 	dbg.sent++;
 	return ret;
 }
-int PacketSocket::recv(char* buf, int len, int flags) {
+int StreamSocket2::recv(char* buf, int len, int flags) {
 	if (IsP2P(flags, dst.virt.addr.s_addr)) return Recv_Reliable(buf, len, flags, nullptr, nullptr);
-	VERBOSE_LOG(Log::sceNet, "recv::PacketSocket(buf, %d, %d): state=%d", len, flags, (int)tcp_state);
+	VERBOSE_LOG(Log::sceNet, "recv::StreamSocket2(buf, %d, %d): state=%d", len, flags, (int)tcp_state);
 
 	// int flgs = flags & ~PSP_NET_INET_MSG_DONTWAIT; // removing non-POSIX flag, which is an alternative way to use non-blocking mode
 	int flgs = convertMSGFlagsPSP2Host(flags);
@@ -2888,7 +2888,7 @@ int PacketSocket::recv(char* buf, int len, int flags) {
 		return ret; //return ret;
 	}
 
-	std::string msg = "recv::PacketSocket " + ip2str(dst.virt.addr.s_addr) + ":" + std::to_string(ntohs(dst.virt.port)) + 
+	std::string msg = "recv::StreamSocket2 " + ip2str(dst.virt.addr.s_addr) + ":" + std::to_string(ntohs(dst.virt.port)) + 
 	"[" + std::to_string(ntohs(dst.virt.vport)) + "] (" + std::to_string(dbg.send) + ", " + 
 	std::to_string(dbg.recv) + "/" + std::to_string(dbg.read) + ")";
 	INFO_HEXLOG(Log::sceNet, msg.c_str(), buf, ret, 386);
@@ -2897,12 +2897,12 @@ int PacketSocket::recv(char* buf, int len, int flags) {
 		ret, ip2str(dst.virt.addr.s_addr).c_str(), ntohs(dst.virt.port));
 	return ret;
 }
-int PacketSocket::connect(SceNetInetSockaddr* name, int namelen) {
+int StreamSocket2::connect(SceNetInetSockaddr* name, int namelen) {
 	{ const sockaddr_in* _pd = reinterpret_cast<const sockaddr_in*>(name); if (IsP2P(0, _pd->sin_addr.s_addr)) return Connect_Reliable(name, namelen); }
 	const sockaddr_in* _dest = reinterpret_cast<const sockaddr_in*>(name);
 	// Host Order
 	auto _vport = (_dest->sin_zero[0] << 8) | _dest->sin_zero[1];
-	INFO_LOG(Log::sceNet, "connect::PacketSocket(%s:%u|%u, %d): state=%d", ip2str(_dest->sin_addr).c_str(), ntohs(_dest->sin_port), _vport, namelen, (int)tcp_state);
+	INFO_LOG(Log::sceNet, "connect::StreamSocket2(%s:%u|%u, %d): state=%d", ip2str(_dest->sin_addr).c_str(), ntohs(_dest->sin_port), _vport, namelen, (int)tcp_state);
 
 	// The remote branch below validates against the state from BEFORE this call
 	// overwrites it - otherwise the SynSent assignment here makes that check
@@ -2922,7 +2922,7 @@ int PacketSocket::connect(SceNetInetSockaddr* name, int namelen) {
 	dst.virt.port = _dest->sin_port;
 	dst.virt.vport = htons(_vport);
 
-	INFO_LOG(Log::sceNet, "connect::PacketSocket: Connecting to %s:%u on vport %u",
+	INFO_LOG(Log::sceNet, "connect::StreamSocket2: Connecting to %s:%u on vport %u",
 		ip2str(dst.virt.addr.s_addr).c_str(), ntohs(dst.virt.port), ntohs(dst.virt.vport));
 
 	int ret = ::connect(sock, reinterpret_cast<struct sockaddr*>(&dst.host), sizeof(sockaddr_in));
@@ -2949,21 +2949,21 @@ int PacketSocket::connect(SceNetInetSockaddr* name, int namelen) {
 	}
 	return ret;  // Non-blocking: game will check connection status later
 }
-int PacketSocket::listen(int backlog) {
+int StreamSocket2::listen(int backlog) {
 	// sceNetInetListen sets the virtual Listening state/backlog; this just opens the real backlog.
-	VERBOSE_LOG(Log::sceNet, "listen::PacketSocket(%d): state=%d", backlog, (int)tcp_state);
+	VERBOSE_LOG(Log::sceNet, "listen::StreamSocket2(%d): state=%d", backlog, (int)tcp_state);
 	int ret = ::listen(sock, backlog);
 	if (ret < 0)
 		return ret;
 	this->tcp_state = TCPState::Listening;
 	this->backlog = (backlog == PSP_NET_INET_SOMAXCONN ? SOMAXCONN : backlog);
-	INFO_LOG(Log::sceNet, "listen::PacketSocket: port %d now accepting %d connections", ntohs(src.virt.port), this->backlog);
+	INFO_LOG(Log::sceNet, "listen::StreamSocket2: port %d now accepting %d connections", ntohs(src.virt.port), this->backlog);
 	return ret;
 }
-int PacketSocket::accept(sockaddr* addr, socklen_t* addrlen) {
+int StreamSocket2::accept(sockaddr* addr, socklen_t* addrlen) {
 	// sceNetInetAccept promotes a pending virtual (relayed) SYN through Accept_Reliable; a call
 	// reaching this override has no pending virtual connection, so it's a real host accept.
-	INFO_LOG(Log::sceNet, "accept::PacketSocket(%s:%u, %d): state=%d (real)", ip2str(this->src.virt.addr).c_str(), ntohs(this->src.virt.port), addrlen ? static_cast<int>(*addrlen) : 0, (int)tcp_state);
+	INFO_LOG(Log::sceNet, "accept::StreamSocket2(%s:%u, %d): state=%d (real)", ip2str(this->src.virt.addr).c_str(), ntohs(this->src.virt.port), addrlen ? static_cast<int>(*addrlen) : 0, (int)tcp_state);
 
 	int new_socket_idx = -1;
 	int ret = ::accept(sock, addr, addrlen);
@@ -2982,13 +2982,13 @@ int PacketSocket::accept(sockaddr* addr, socklen_t* addrlen) {
 	new_sock->dst.virt.vport = src.virt.vport;
 
 	new_sock->state = SocketState::UsedNetInet;
-	INFO_LOG(Log::sceNet, "accept::PacketSocket: Accepted connection on listening socket from %s:%u on %s:%u (vport=%u), created socket %d",
+	INFO_LOG(Log::sceNet, "accept::StreamSocket2: Accepted connection on listening socket from %s:%u on %s:%u (vport=%u), created socket %d",
 		ip2str(new_sock->dst.virt.addr.s_addr).c_str(), ntohs(new_sock->dst.virt.port),
 		ip2str(new_sock->src.virt.addr.s_addr).c_str(), ntohs(new_sock->src.virt.port), ntohs(new_sock->src.virt.vport),
 		new_socket_idx);
 	return new_socket_idx;
 }
-int PacketSocket::bind(SceNetInetSockaddr* name, int namelen) {
+int StreamSocket2::bind(SceNetInetSockaddr* name, int namelen) {
 	SockAddrIN4 saddr{};
 	// TODO: Should've created convertSockaddrPSP2Host (and Host2PSP too) function as it's being used pretty often, thus fixing a bug on it will be tedious when scattered all over the places
 	saddr.addr.sa_family = name->sa_family;
@@ -3004,21 +3004,21 @@ int PacketSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	if (src.host.sin_port == htons(SCE_SIGN_PORT))
 		saddr.in.sin_port = 0;
 
-	INFO_LOG(Log::sceNet, "bind::PacketSocket: Family = %s, Address = %s, Port = %d, VPort = %d", inetSocketDomain2str(src.virt.family).c_str(), ip2str(src.virt.addr).c_str(), ntohs(src.virt.port), ntohs(src.virt.vport));
+	INFO_LOG(Log::sceNet, "bind::StreamSocket2: Family = %s, Address = %s, Port = %d, VPort = %d", inetSocketDomain2str(src.virt.family).c_str(), ip2str(src.virt.addr).c_str(), ntohs(src.virt.port), ntohs(src.virt.vport));
 
 	// changeBlockingMode(sock, 0);
 	int ret = ::bind(sock, (struct sockaddr*)&saddr.in, sizeof(saddr.in));
 	return ret;
 }
-int PacketSocket::shutdown(int how) {
+int StreamSocket2::shutdown(int how) {
 	if (IsP2P(0, dst.virt.addr.s_addr)) return Shutdown_Reliable(how);
 	// sceNetInetShutdown routes a live virtual (non-local) connection to Shutdown_Reliable, which
 	// sends the FIN; a call reaching this override is a local/loopback teardown of the real fd.
-	INFO_LOG(Log::sceNet, "shutdown::PacketSocket(how=%d): state=%d (real)", how, (int)tcp_state);
+	INFO_LOG(Log::sceNet, "shutdown::StreamSocket2(how=%d): state=%d (real)", how, (int)tcp_state);
 	tcp_state = TCPState::Closed;
 	return ::shutdown(sock, how);
 }
-void PacketSocket::select(bool* readReady, bool* writeReady, bool* exceptReady) { 
+void StreamSocket2::select(bool* readReady, bool* writeReady, bool* exceptReady) { 
 	if (readReady)
 		*readReady = *readReady || has_pending_data(true) || has_pending_connection();
 	if (writeReady)

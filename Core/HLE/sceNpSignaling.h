@@ -43,7 +43,7 @@ extern SceUID signalingEchoThreadId;
 SOCKETS:
 	PSP_NET_INET_SOCK_DCCP is a real socket that has NAT Punchthrough enabled, performing send/recv on packed data
 	PSP_NET_INET_SOCK_CONN_DGRAM are virtualized UDP sockets the game sets up for it's own internal communications. All games seem to use 1 of these.
-	PSP_NET_INET_SOCK_PACKET are virtualized TCP sockets packed over P2P. Not all games use these, but PSP2i uses them heavily
+	PSP_NET_INET_SOCK_STREAM2 are virtualized TCP sockets packed over P2P. Not all games use these, but PSP2i uses them heavily
 PROCESS:
 	SOCK_DCCP needs to ping-pong the UPnP server to keep the NAT open, and give players a way in without port forwarding
 	CONN_DGRAM needs to pack a header to determine the vport destination?
