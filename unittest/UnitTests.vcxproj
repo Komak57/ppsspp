@@ -295,6 +295,10 @@
     <ClCompile Include="TestSoftwareGPUJit.cpp" />
     <ClCompile Include="TestDemangle.cpp" />
     <ClCompile Include="TestLzrc.cpp" />
+    <ClCompile Include="TestInetCrypto.cpp" />
+    <ClCompile Include="TestInetFrame.cpp" />
+    <ClCompile Include="TestInetTcp.cpp" />
+    <ClCompile Include="TestNpSigNat.cpp" />
     <ClCompile Include="TestMpegCsc.cpp" />
     <ClCompile Include="TestThreadManager.cpp" />
     <ClCompile Include="TestTextureReplacer.cpp" />

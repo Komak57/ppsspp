@@ -1392,6 +1392,10 @@ if(UNITTEST)
 		unittest/TestVFS.cpp
 		unittest/TestZipSlip.cpp
 		unittest/TestLzrc.cpp
+		unittest/TestInetCrypto.cpp
+		unittest/TestInetFrame.cpp
+		unittest/TestInetTcp.cpp
+		unittest/TestNpSigNat.cpp
 		unittest/TestMpegCsc.cpp
 		unittest/TestDemangle.cpp
 		unittest/TestTextureReplacer.cpp

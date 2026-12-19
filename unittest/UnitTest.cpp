@@ -3065,6 +3065,10 @@ bool TestThreadManager();
 bool TestVFS();
 bool TestZipSlip();
 bool TestLzrc();
+bool TestInetCrypto();
+bool TestInetFrame();
+bool TestInetTcp();
+bool TestNpSigNat();
 bool TestMpegCsc();
 bool TestDemangle();
 
@@ -3287,6 +3291,10 @@ TestItem availableTests[] = {
 	TEST_ITEM(CmdLine),
 	TEST_ITEM(ZipSlip),
 	TEST_ITEM(Lzrc),
+	TEST_ITEM(InetFrame),
+	TEST_ITEM(InetTcp),
+	TEST_ITEM(InetCrypto),
+	TEST_ITEM(NpSigNat),
 	TEST_ITEM(MpegCsc),
 	TEST_ITEM(Demangle),
 	TEST_ITEM(TextureReplacer),
