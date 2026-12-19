@@ -712,6 +712,10 @@ EXEC_AND_LIB_FILES := \
   $(SRC)/Core/HLE/KUBridge.cpp \
   $(SRC)/Core/HLE/NetInetConstants.cpp \
   $(SRC)/Core/HLE/SocketManager.cpp \
+  $(SRC)/Core/HLE/InetPort.cpp \
+  $(SRC)/Core/HLE/InetConnDgram.cpp \
+  $(SRC)/Core/HLE/InetStream.cpp \
+  $(SRC)/Core/HLE/InetPeerRegistry.cpp \
   $(SRC)/Core/HLE/Plugins.cpp \
   $(SRC)/Core/HLE/sceAdler.cpp \
   $(SRC)/Core/HLE/sceAtrac.cpp \
@@ -979,7 +983,6 @@ LOCAL_CFLAGS += -w
 LOCAL_SRC_FILES := $(MBEDTLS_FILES)
 include $(BUILD_STATIC_LIBRARY)
 
-# Google Flatbuffers
 include $(CLEAR_VARS)
 include $(LOCAL_PATH)/Locals.mk
 LOCAL_STATIC_LIBRARIES += ppsspp_common ppsspp_core libarmips libzstd mbedtls

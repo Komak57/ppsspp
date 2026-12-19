@@ -864,6 +864,10 @@ SOURCES_CXX += \
 	       $(COREDIR)/HLE/KUBridge.cpp \
 	       $(COREDIR)/HLE/NetInetConstants.cpp \
 	       $(COREDIR)/HLE/SocketManager.cpp \
+	       $(COREDIR)/HLE/InetPort.cpp \
+	       $(COREDIR)/HLE/InetConnDgram.cpp \
+	       $(COREDIR)/HLE/InetStream.cpp \
+	       $(COREDIR)/HLE/InetPeerRegistry.cpp \
 	       $(COREDIR)/HLE/Plugins.cpp \
 	       $(COREDIR)/HLE/sceSha256.cpp \
 	       $(COREDIR)/HLE/sceSircs.cpp \

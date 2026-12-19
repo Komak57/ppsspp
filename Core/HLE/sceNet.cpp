@@ -54,6 +54,7 @@
 #include "Core/HLE/sceNetApctl.h"
 #include "Core/HLE/sceNp.h"
 #include "Core/HLE/sceNetInet.h"
+#include "Core/HLE/InetPort.h"
 #include "Core/HLE/sceNetResolver.h"
 #include "Core/HLE/NetAdhocCommon.h"
 #include "Core/HLE/sceKernelEventFlag.h"
@@ -110,7 +111,8 @@ SceUID SceNetCalloutThreadID = -1;
 SceUID SceNetCalloutEventFlagID = -1;
 PSPPointer<u32> SceNetCalloutEventBits;
 PSPPointer<u32> SceNetCalloutEventTimeout;
-static const u32 CALLOUT_INTERVAL_US = 50000; // retransmit sweep cadence (BASE_RTO/2-ish)
+// SceNetCallout's sleep when no timer says otherwise: the shorter of the two TCP timer periods.
+static const u32 CALLOUT_INTERVAL_US = 200000;
 // PSP-memory scratch backing the PSPPointers above: [0]=netintr bits, [4]=callout bits, [8]=callout timeout
 static u32 netintrScratchAddr = 0;
 static void __NetintrDriver(u64 userdata, int cyclesLate);
@@ -1068,23 +1070,19 @@ static int sceNetTerm() {
 static void __NetintrDriver(u64 userdata, int cyclesLate) {
 	if (SceNetNetintrEventFlagID <= 0)
 		return;                          // torn down - stop rescheduling
-	SOCKET fd = g_socketManager.GetP2PSocket();
-	if (fd != INVALID_SOCKET) {
-		fd_set rd;
-		FD_ZERO(&rd);
-		FD_SET(fd, &rd);
-		timeval zero{0, 0};
-		if (select((int)fd + 1, &rd, nullptr, nullptr, &zero) > 0)
-			__KernelSetEventFlag(SceNetNetintrEventFlagID, NETINTR_BIT_RX);
+	// Stands in for the WLAN receive interrupt: any open UDP port with a datagram waiting.
+	if (g_inetPorts.AnyReadable()) {
+		__KernelSetEventFlag(SceNetNetintrEventFlagID, NETINTR_BIT_RX);
 	}
 	CoreTiming::ScheduleEvent(usToCycles(NETINTR_DRIVER_POLL_US), netintrDriverEvent, 0);
 }
 
 void __NetintrDrain() {
 	const u32 bits = *SceNetNetintrEventBits;
-	if ((bits & NETINTR_BIT_RX) && g_socketManager.GetP2PSocket() != INVALID_SOCKET) {
-		while (g_socketManager.P2PRecv()) ; // drain all received packets
+	if (bits & NETINTR_BIT_RX) {
+		g_socketManager.PumpPorts(); // drain every port into its sockets
 	}
+	g_socketManager.TakeStreamWake(); // the drain below is the wake
 	*SceNetNetintrEventBits = 0; // consumed; don't re-drain on a spurious wake
 
 	// The sowakeup analog: let whatever was waiting on this data go now instead of at the next
@@ -1093,8 +1091,8 @@ void __NetintrDrain() {
 }
 
 // Net Interrupt Thread (firmware: "SceNetNetintr", pspnet.prx FUN_000024c8)
-// Woken by the driver event when p2p data arrives; drains the transport socket
-// into the virtual sockets, wakes any parked receivers, then parks again.
+// Woken by the driver event when a datagram arrives on any open UDP port; drains the
+// ports into the sockets, wakes any parked receivers, then parks again.
 int SceNetNetintrThread() {
 	// Teardown: flag deleted/invalidated (previous wait errored) or shutdown bit set.
 	if (SceNetNetintrEventFlagID <= 0 || (*SceNetNetintrEventBits & NETINTR_BIT_SHUTDOWN))
@@ -1112,17 +1110,22 @@ int SceNetNetintrThread() {
 	// 0x20/0x40 (secondary family) here - no emulated NIC lifecycle, so unused.
 }
 
-// InetSock re-send transmission thread for lost packets
-// (firmware: "SceNetCallout" - the timer engine; retransmission is timer work)
+// The timer thread (firmware: "SceNetCallout", pspnet.prx FUN_00003cfc). pspnet_inet hangs its
+// two protocol timers on it: pffasttimo every 200 ms and pfslowtimo every 500 ms, which are
+// all of TCP's timing (delayed ACKs, retransmission, connect and keepalive timeouts, 2MSL).
+// The thread's waits are in emulated time, so the timers are too.
 int SceNetCalloutThread() {
 	if (SceNetCalloutEventFlagID <= 0 || (*SceNetCalloutEventBits & CALLOUT_BIT_SHUTDOWN))
 		return hleCall(ThreadManForUser, int, sceKernelExitDeleteThread, 0);
 
-	g_socketManager.RetransmitSweep();
+	const u32 untilNextUs = g_socketManager.StreamTimers();
+	// A timer can end a sleep (a connect that timed out, a peer that stopped answering).
+	if (g_socketManager.TakeStreamWake())
+		__NetInetDrainOps();
 
 	// The timeout arg is IN/OUT (kernel writes remaining time back) - rewrite it
 	// every iteration or the interval decays to zero.
-	*SceNetCalloutEventTimeout = CALLOUT_INTERVAL_US;
+	*SceNetCalloutEventTimeout = std::min(untilNextUs, CALLOUT_INTERVAL_US);
 	*SceNetCalloutEventBits = 0;
 	return hleCall(ThreadManForUser, int, sceKernelWaitEventFlag,
 		SceNetCalloutEventFlagID, (CALLOUT_BIT_KICK | CALLOUT_BIT_SHUTDOWN),

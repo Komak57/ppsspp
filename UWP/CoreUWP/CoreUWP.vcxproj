@@ -182,6 +182,10 @@
     <ClInclude Include="..\..\Core\HLE\sceReg.h" />
     <ClInclude Include="..\..\Core\HLE\sceVshBridge.h" />
     <ClInclude Include="..\..\Core\HLE\SocketManager.h" />
+    <ClInclude Include="..\..\Core\HLE\InetPort.h" />
+    <ClInclude Include="..\..\Core\HLE\InetConnDgram.h" />
+    <ClInclude Include="..\..\Core\HLE\InetStream.h" />
+    <ClInclude Include="..\..\Core\HLE\InetPeerRegistry.h" />
     <ClInclude Include="..\..\Core\Net\InetDropLog.h" />
     <ClInclude Include="..\..\Core\Net\InetCrypto.h" />
     <ClInclude Include="..\..\Core\Net\NpSigNat.h" />
@@ -790,6 +794,10 @@
     <ClCompile Include="..\..\Core\HLE\sceReg.cpp" />
     <ClCompile Include="..\..\Core\HLE\sceVshBridge.cpp" />
     <ClCompile Include="..\..\Core\HLE\SocketManager.cpp" />
+    <ClCompile Include="..\..\Core\HLE\InetPort.cpp" />
+    <ClCompile Include="..\..\Core\HLE\InetConnDgram.cpp" />
+    <ClCompile Include="..\..\Core\HLE\InetStream.cpp" />
+    <ClCompile Include="..\..\Core\HLE\InetPeerRegistry.cpp" />
     <ClCompile Include="..\..\Core\Net\InetDropLog.cpp" />
     <ClCompile Include="..\..\Core\Net\InetCrypto.cpp" />
     <ClCompile Include="..\..\Core\Net\NpSigNat.cpp" />

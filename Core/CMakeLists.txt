@@ -431,6 +431,14 @@ add_library(Core STATIC
 	HLE/NetInetConstants.h
 	HLE/SocketManager.cpp
 	HLE/SocketManager.h
+	HLE/InetPort.cpp
+	HLE/InetConnDgram.cpp
+	HLE/InetStream.cpp
+	HLE/InetPort.h
+	HLE/InetConnDgram.h
+	HLE/InetStream.h
+	HLE/InetPeerRegistry.cpp
+	HLE/InetPeerRegistry.h
 	HLE/sceAtrac.cpp
 	HLE/sceAtrac.h
 	HLE/sceAudio.cpp

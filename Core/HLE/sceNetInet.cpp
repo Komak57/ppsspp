@@ -9,6 +9,7 @@
 #include "Common/Serialize/SerializeMap.h"
 
 #include "Core/HLE/SocketManager.h"
+#include "Core/HLE/InetPeerRegistry.h"
 #include "Core/HLE/HLE.h"
 #include "Core/HLE/ErrorCodes.h"
 #include "Core/HLE/FunctionWrappers.h"
@@ -63,7 +64,10 @@ static int __NetInetCostUs(NetOpClass cls, int retval) {
 struct NetInetOp {
 	SceUID threadID = -1;
 	int socket = -1;           // the socket the op is on, or -1 for a wait across several (poll, select)
-	std::function<int()> run;  // one non-blocking host attempt; sets socket_errno; returns host retval
+	std::function<int()> run;  // one non-blocking attempt; sets the socket error; returns the retval
+	// When a call that is still waiting gives up with EWOULDBLOCK, in emulated time: the
+	// socket's SO_RCVTIMEO / SO_SNDTIMEO, which sbwait sleeps on. -1 for never.
+	s64 deadlineUs = -1;
 	bool active = false;
 };
 static std::vector<NetInetOp> g_netOps; // emu-thread only, serviced in FIFO (issue) order
@@ -129,14 +133,17 @@ bool __NetInetDrainOps() {
 		const double t0 = g_netProfile ? time_now_d() : 0.0;
 		int retval = op.run();
 		if (g_netProfile) __NetProfileAccount(op.threadID, (time_now_d() - t0) * 1.0e6);
-		if (retval == NETINET_OP_PENDING) {
-			anyActive = true; // progressed (e.g. partial WAITALL) but not done - retry
-			continue;
-		}
-		int pspErrno = (retval < 0) ? convertInetErrnoHost2PSP(socket_errno) : 0;
-		if (retval < 0 && __NetInetWouldBlock(pspErrno)) {
-			anyActive = true; // not ready yet - retry next tick
-			continue;
+		const bool expired = op.deadlineUs >= 0 && (s64)CoreTiming::GetGlobalTimeUs() >= op.deadlineUs;
+		int pspErrno = (retval < 0 && retval != NETINET_OP_PENDING) ? InetSocketErrorPSP() : 0;
+		if (retval == NETINET_OP_PENDING || (retval < 0 && __NetInetWouldBlock(pspErrno))) {
+			if (!expired) {
+				anyActive = true; // not ready yet, or progressed but not done - retry next tick
+				continue;
+			}
+			// The sleep timed out. A call with bytes already moved reports them itself, before
+			// this (see __NetInetExpired).
+			retval = -1;
+			pspErrno = ERROR_INET_EWOULDBLOCK;
 		}
 		op.active = false;
 		SceUID tid = op.threadID;
@@ -163,7 +170,7 @@ static int __NetInetRunInline(NetOpClass cls, const std::function<int()> &run) {
 	int retval = run();
 	if (g_netProfile) __NetProfileAccount(__KernelGetCurThread(), (time_now_d() - t0) * 1.0e6);
 	if (retval < 0) {
-		int pe = convertInetErrnoHost2PSP(socket_errno);
+		int pe = InetSocketErrorPSP();
 		_sce_pspnet_set_thread_errno(pe);
 	}
 	int diff = CoreTiming::GetGlobalTimeUs() - start;
@@ -175,7 +182,7 @@ static int __NetInetRunInline(NetOpClass cls, const std::function<int()> &run) {
 // Park the calling PSP thread and queue a blocking op for the retry tick. The
 // returned value is ignored by the HLE layer; the real result reaches the
 // thread via __KernelResumeThreadFromWait when the op completes.
-static int __NetInetParkOp(InetSocket *inetSock, int socket, std::function<int()> run, const char *reason) {
+static int __NetInetParkOp(InetSocket *inetSock, int socket, std::function<int()> run, const char *reason, s64 deadlineUs = -1) {
 	SceUID tid = __KernelGetCurThread();
 	if (inetSock)
 		inetSock->threadID = tid;
@@ -190,11 +197,22 @@ static int __NetInetParkOp(InetSocket *inetSock, int socket, std::function<int()
 	op->threadID = tid;
 	op->socket = socket;
 	op->run = std::move(run);
+	op->deadlineUs = deadlineUs;
 	op->active = true;
 	__KernelWaitCurThread(WAITTYPE_NET, tid, 0, 0, false, reason);
 	if (!CoreTiming::IsScheduled(netInetOpEvent))
 		CoreTiming::ScheduleEvent(usToCycles(NETINET_RESUME_POLL_US), netInetOpEvent, 0);
 	return -1;
+}
+
+// The deadline of a call that sleeps on a socket buffer: now plus the buffer's timeout, which
+// sosetopt keeps in 10 ms ticks. No timeout is no deadline.
+static s64 __NetInetDeadline(u32 timeoutTicks) {
+	return timeoutTicks != 0 ? (s64)CoreTiming::GetGlobalTimeUs() + (s64)timeoutTicks * 10000 : -1;
+}
+
+static bool __NetInetExpired(s64 deadlineUs) {
+	return deadlineUs >= 0 && (s64)CoreTiming::GetGlobalTimeUs() >= deadlineUs;
 }
 
 // Cancel any queued blocking op on this socket. If resumeThread, wake the
@@ -230,8 +248,8 @@ static void __NetInetOpShutdown() {
 // caller gave time to wait, park the PSP thread as an op like any blocking
 // recv/send/connect. The op's attempt is the same look again, so the one retry
 // tick serves them all, on the emu thread where kernel and socket state are safe
-// to touch. Virtual (P2P) sockets report readiness from their queues; real host
-// fds are checked with a zero-timeout select, so the host never blocks.
+// to touch. Sockets with no host fd (types 2, 6 and 10) report readiness from their
+// own buffers; host fds are checked with a zero-timeout select, so the host never blocks.
 // ============================================================================
 
 // What a parked look reports: the count once anything is ready, 0 at the deadline (no errno,
@@ -245,12 +263,9 @@ static int __NetInetReadyOrPending(int count, s64 deadlineUs) {
 	return NETINET_OP_PENDING;
 }
 
-// Per-socket receive arrival delay.
-static const s64 RX_ARRIVAL_DELAY_US = 50000; // 50 ms (~3 frames)
-
 // Evaluate one poll set: fills revents, returns the number of fds with events.
-// Same hybrid rules as sceNetInetSelect: a P2P-capable socket reports readiness
-// from its virtual queues, not the host fd (which may never signal).
+// Same rules as sceNetInetSelect: a socket with no host fd reports readiness from its own
+// buffers.
 static int __NetInetPollScan(SceNetInetPollfd *fdarray, u32 nfds) {
 	auto virtRead = [](InetSocket *s) {
 		bool r = false;
@@ -261,6 +276,11 @@ static int __NetInetPollScan(SceNetInetPollfd *fdarray, u32 nfds) {
 		bool w = false;
 		s->select(nullptr, &w, nullptr);
 		return w;
+	};
+	auto virtExcept = [](InetSocket *s) {
+		bool e = false;
+		s->select(nullptr, nullptr, &e);
+		return e;
 	};
 
 	fd_set readfds{}, writefds{}, exceptfds{};
@@ -282,6 +302,10 @@ static int __NetInetPollScan(SceNetInetPollfd *fdarray, u32 nfds) {
 		}
 		if (inetSock->abortPending.load()) {
 			fdarray[i].revents = INET_POLLERR | INET_POLLHUP;
+			continue;
+		}
+		// A socket on the port table has no host fd: its own buffers are all there is to ask.
+		if (!inetSock->HasHostSocket()) {
 			continue;
 		}
 		// Skip host checks on virtual sockets
@@ -313,13 +337,17 @@ static int __NetInetPollScan(SceNetInetPollfd *fdarray, u32 nfds) {
 		if (!fdarray[i].revents) { // not already marked NVAL/ERR above
 			if (!g_socketManager.GetInetSocket(fdarray[i].fd, &inetSock) || inetSock->sock == 0)
 				continue;
-			if ((fdarray[i].events & (INET_POLLRDNORM | INET_POLLIN)) && (virtRead(inetSock) || (selReady > 0 && FD_ISSET(inetSock->sock, &readfds))))
+			const bool hostReady = selReady > 0 && inetSock->HasHostSocket();
+			if ((fdarray[i].events & (INET_POLLRDNORM | INET_POLLIN)) && (virtRead(inetSock) || (hostReady && FD_ISSET(inetSock->sock, &readfds))))
 				fdarray[i].revents |= (INET_POLLRDNORM | INET_POLLIN); // POLLIN_SET
-			if ((fdarray[i].events & (INET_POLLWRNORM | INET_POLLOUT)) && (virtWrite(inetSock) || (selReady > 0 && FD_ISSET(inetSock->sock, &writefds))))
+			if ((fdarray[i].events & (INET_POLLWRNORM | INET_POLLOUT)) && (virtWrite(inetSock) || (hostReady && FD_ISSET(inetSock->sock, &writefds))))
 				fdarray[i].revents |= (INET_POLLWRNORM | INET_POLLOUT); // POLLOUT_SET
 			fdarray[i].revents &= fdarray[i].events;
-			if (selReady > 0 && FD_ISSET(inetSock->sock, &exceptfds))
+			if (hostReady && FD_ISSET(inetSock->sock, &exceptfds))
 				fdarray[i].revents |= (INET_POLLRDBAND | INET_POLLPRI | INET_POLLERR); // POLLEX_SET
+			// Out-of-band data on a socket with no host fd.
+			if ((fdarray[i].events & (INET_POLLRDBAND | INET_POLLPRI)) && virtExcept(inetSock))
+				fdarray[i].revents |= fdarray[i].events & (INET_POLLRDBAND | INET_POLLPRI);
 		}
 		if (fdarray[i].revents)
 			count++;
@@ -345,79 +373,6 @@ void __NetInetRestoreEvents() {
 
 bool netInetInited = false;
 
-// ---- P2P session table (see sceNetInet.h) --------------------------------
-// The firmware kept its peer registry as a module global fed by ioctl; we keep
-// ours as a module global fed by RegisterSessionPeer(). A socket routes P2P
-// when its destination address is here (InetSocket::IsP2P).
-static std::mutex g_sessionPeerLock;
-struct SessionPeer {
-	u32 addr;
-	u16 port;
-};
-static std::vector<SessionPeer> g_sessionPeers;
-
-void RegisterSessionPeer(u32 addr, u16 port) {
-	if (!addr || !port)
-		return;
-	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	for (const SessionPeer &peer : g_sessionPeers) {
-		if (peer.addr == addr && peer.port == port)
-			return;
-	}
-	g_sessionPeers.push_back({ addr, port });
-}
-
-void UnregisterSessionPeer(u32 addr, u16 port) {
-	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	for (auto it = g_sessionPeers.begin(); it != g_sessionPeers.end(); ++it) {
-		if (it->addr == addr && it->port == port) {
-			g_sessionPeers.erase(it);
-			return;
-		}
-	}
-}
-
-bool IsSessionPeer(u32 addr) {
-	if (!addr)
-		return false;
-	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	for (const SessionPeer &peer : g_sessionPeers) {
-		if (peer.addr == addr)
-			return true;
-	}
-	return false;
-}
-
-bool IsSessionPeerEndpoint(u32 addr, u16 port) {
-	if (!addr || !port)
-		return false;
-	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	for (const SessionPeer &peer : g_sessionPeers) {
-		if (peer.addr == addr && peer.port == port)
-			return true;
-	}
-	return false;
-}
-
-u16 ResolveSessionPeerPort(u32 addr, u16 portHint) {
-	if (!addr)
-		return 0;
-	if (portHint == 0)
-		portHint = htons(SCE_SIGN_PORT);
-	std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-	u16 only = 0;
-	int count = 0;
-	for (const SessionPeer &peer : g_sessionPeers) {
-		if (peer.addr != addr)
-			continue;
-		if (peer.port == portHint)
-			return portHint;
-		only = peer.port;
-		count++;
-	}
-	return count == 1 ? only : 0;
-}
-
 void __NetInetShutdown()
 {
 	if (!netInetInited)
@@ -429,10 +384,7 @@ void __NetInetShutdown()
 	__NetInetOpShutdown();
 	g_socketManager.CloseAll();
 	g_inetLastErrno.clear();
-	{
-		std::lock_guard<std::mutex> guard(g_sessionPeerLock);
-		g_sessionPeers.clear();
-	}
+	g_inetPeers.Clear();
 }
 
 static int sceNetInetInit()
@@ -495,7 +447,7 @@ static int sceNetInetInetPton(int af, const char *hostname, u32 inAddrPtr)
 	// Note that inet_pton can set errno!
 	if (retval < 0)
 	{
-		_sce_pspnet_set_thread_errno(convertInetErrnoHost2PSP(socket_errno));
+		_sce_pspnet_set_thread_errno(InetSocketErrorPSP());
 		// UpdateErrnoFromHost(__KernelGetCurThread(), socket_errno, __FUNCTION__);
 		return hleLogError(Log::sceNet, retval);
 	}
@@ -583,6 +535,52 @@ static int sceNetInetGetpeername(int socket, u32 namePtr, u32 namelenPtr)
 
 	SceNetInetSockaddr* name = (SceNetInetSockaddr*)Memory::GetPointerOrException(namePtr);
 	int* namelen = (int*)Memory::GetPointerOrException(namelenPtr);
+	if (inetSock->type == PSP_NET_INET_SOCK_DGRAM || inetSock->type == PSP_NET_INET_SOCK_CONN_DGRAM)
+	{
+		// No host socket to ask. sceNetInetGetpeername (pspnet_inet 0x7be8) is ENOTCONN on a
+		// socket that is not connected, and PRU_PEERADDR then writes 16 bytes: the peer's port
+		// and address, and for type 6 (FUN_0001e294 case 0x10) its vport in bytes 8-9.
+		if (inetSock->pcb.state != InetConnDgram::PCB_CONNECTED)
+		{
+			_sce_pspnet_set_thread_errno(ERROR_INET_ENOTCONN);
+			return hleLogError(Log::sceNet, -1, "not connected");
+		}
+		SceNetInetSockaddrIn peer{};
+		peer.sin_len = sizeof(peer);
+		peer.sin_family = PSP_NET_INET_AF_INET;
+		peer.sin_port = inetSock->pcb.peerPort;
+		peer.sin_addr = inetSock->pcb.peerAddr;
+		if (inetSock->type == PSP_NET_INET_SOCK_CONN_DGRAM)
+			peer.sin_vport = inetSock->pcb.peerVport;
+		const int copy = std::min(*namelen > 0 ? *namelen : 0, static_cast<int>(sizeof(peer)));
+		memcpy(name, &peer, copy);
+		*namelen = copy;
+		return hleLogInfo(Log::sceNet, 0);
+	}
+	if (inetSock->type == PSP_NET_INET_SOCK_STREAM2)
+	{
+		// ENOTCONN as above, then PRU_PEERADDR (pspnet_inet FUN_00028358 case 0x10): the peer's
+		// address and TCP port, with its UDP port (+0xba) in bytes 8-9.
+		InetTcp::Engine &tcp = g_socketManager.Tcp();
+		u32 addr = 0;
+		u16 port = 0;
+		u16 udpPort = 0;
+		if (!tcp.IsConnected(inetSock->tcpConn) || !tcp.GetPeerName(inetSock->tcpConn, &addr, &port, &udpPort))
+		{
+			_sce_pspnet_set_thread_errno(ERROR_INET_ENOTCONN);
+			return hleLogError(Log::sceNet, -1, "not connected");
+		}
+		SceNetInetSockaddrIn peer{};
+		peer.sin_len = sizeof(peer);
+		peer.sin_family = PSP_NET_INET_AF_INET;
+		peer.sin_port = htons(port);
+		peer.sin_addr = addr;
+		peer.sin_vport = htons(udpPort);
+		const int copy = std::min(*namelen > 0 ? *namelen : 0, static_cast<int>(sizeof(peer)));
+		memcpy(name, &peer, copy);
+		*namelen = copy;
+		return hleLogInfo(Log::sceNet, 0);
+	}
 	SockAddrIN4 saddr{};
 	// TODO: Should've created convertSockaddrPSP2Host (and Host2PSP too) function as it's being used pretty often, thus fixing a bug on it will be tedious when scattered all over the places
 	saddr.addr.sa_family = name->sa_family;
@@ -595,7 +593,7 @@ static int sceNetInetGetpeername(int socket, u32 namePtr, u32 namelenPtr)
 	*namelen = len;
 	if (retval < 0)
 	{
-		_sce_pspnet_set_thread_errno(convertInetErrnoHost2PSP(socket_errno));
+		_sce_pspnet_set_thread_errno(InetSocketErrorPSP());
 		// UpdateErrnoFromHost(__KernelGetCurThread(), socket_errno, __FUNCTION__);
 		return hleLogError(Log::sceNet, retval);
 	}
@@ -631,12 +629,60 @@ static int sceNetInetGetsockname(int socket, u32 namePtr, u32 namelenPtr)
 	name->sa_len = len;
 	memcpy(saddr.addr.sa_data, name->sa_data, sizeof(name->sa_data));
 
-	int retval = getsockname(inetSock->sock, (sockaddr *)&saddr, (socklen_t *)&len);
+	int retval = 0;
+	if (inetSock->type == PSP_NET_INET_SOCK_CONN_DGRAM)
+	{
+		// PRU_SOCKADDR (pspnet_inet FUN_0001e294 case 0xf): local port and address, and the
+		// socket's own vport in bytes 8-9. Zero until bound.
+		saddr.in = sockaddr_in{};
+		saddr.in.sin_family = AF_INET;
+		saddr.in.sin_addr.s_addr = inetSock->pcb.localAddr;
+		saddr.in.sin_port = inetSock->pcb.localPort;
+		memcpy(saddr.in.sin_zero, &inetSock->pcb.ownVport, sizeof(inetSock->pcb.ownVport));
+		len = sizeof(saddr.in);
+	}
+	else if (inetSock->type == PSP_NET_INET_SOCK_DGRAM)
+	{
+		// No host socket to ask. The local address and port, as PRU_SOCKADDR reads them from
+		// the pcb: zero until bound.
+		saddr.in = sockaddr_in{};
+		saddr.in.sin_family = AF_INET;
+		saddr.in.sin_addr.s_addr = inetSock->bindAddr;
+		saddr.in.sin_port = inetSock->bound ? inetSock->src.virt.port : 0;
+		len = sizeof(saddr.in);
+	}
+	else if (inetSock->type == PSP_NET_INET_SOCK_STREAM2)
+	{
+		// PRU_SOCKADDR (pspnet_inet FUN_00028358 case 0xf): the local address and TCP port,
+		// with the socket's UDP port (+0xb8) in bytes 8-9. Zero until bound.
+		u32 addr = 0;
+		u16 port = 0;
+		u16 udpPort = 0;
+		g_socketManager.Tcp().GetSockName(inetSock->tcpConn, &addr, &port, &udpPort);
+		const u16 udpPortNet = htons(udpPort);
+		saddr.in = sockaddr_in{};
+		saddr.in.sin_family = AF_INET;
+		saddr.in.sin_addr.s_addr = addr;
+		saddr.in.sin_port = htons(port);
+		memcpy(saddr.in.sin_zero, &udpPortNet, sizeof(udpPortNet));
+		len = sizeof(saddr.in);
+	}
+	else
+	{
+		retval = getsockname(inetSock->sock, (sockaddr *)&saddr, (socklen_t *)&len);
+		// The host socket of a socket the game left on INADDR_ANY sits on the network
+		// configuration's address. The pcb's local address stays INADDR_ANY until it connects.
+		if (retval == 0 && inetSock->bindAddr == 0 && inetSock->type == PSP_NET_INET_SOCK_STREAM &&
+			(inetSock->tcpState == InetTcp::TCPS_CLOSED || inetSock->tcpState == InetTcp::TCPS_LISTEN))
+		{
+			saddr.in.sin_addr.s_addr = htonl(INADDR_ANY);
+		}
+	}
 	DEBUG_LOG(Log::sceNet, "Getsockname: Family = %s, Address = %s, Port = %d", inetSocketDomain2str(saddr.addr.sa_family).c_str(), ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
 	*namelen = len;
 	if (retval < 0)
 	{
-		_sce_pspnet_set_thread_errno(convertInetErrnoHost2PSP(socket_errno));
+		_sce_pspnet_set_thread_errno(InetSocketErrorPSP());
 		// UpdateErrnoFromHost(__KernelGetCurThread(), socket_errno, __FUNCTION__);
 		return hleLogError(Log::sceNet, retval);
 	}
@@ -654,6 +700,7 @@ public:
 	bool wantsRead = false;
 	bool wantsWrite = false;
 	bool wantsExcept = false;
+	bool host = false;  // has a host fd to ask
 };
 // FIXME: select is being used here without an inetSocket pointer
 // FIXME: nfds is number of fd(s) as in posix poll, or was it maximum fd value as in posix select? Star Wars Battlefront Renegade seems to set the nfds to 64, while Coded Arms Contagion is using 256
@@ -691,9 +738,13 @@ static int __NetInetSelectScan(int nfds, SceNetInetFdSet *readfds, SceNetInetFdS
 		// Dead socket
 		if (inetSock->sock == 0)
 			continue;
+		// A socket on the port table has no host fd: its own buffers are all there is to ask.
+		const bool host = inetSock->HasHostSocket();
+		hostSockets[i].host = host;
 		hostSockets[i].sock = inetSock->sock;
-		if (inetSock->sock > maxHostSocket)
+		if (host && inetSock->sock > maxHostSocket) {
 			maxHostSocket = inetSock->sock;
+		}
 
 		bool virtReadReady = false;
 		bool virtWriteReady = false;
@@ -712,7 +763,7 @@ static int __NetInetSelectScan(int nfds, SceNetInetFdSet *readfds, SceNetInetFdS
 					tmout.tv_sec = 0;
 					tmout.tv_usec = 0;
 				}
-				else
+				else if (host)
 				{
 					FD_SET(inetSock->sock, &rdfds); // This might pointed to a non-existing socket or sockets belonged to other programs on Windows, because most of the time Windows socket have an id above 1k instead of 0-255
 					realfds++;
@@ -738,7 +789,7 @@ static int __NetInetSelectScan(int nfds, SceNetInetFdSet *readfds, SceNetInetFdS
 					tmout.tv_sec = 0;
 					tmout.tv_usec = 0;
 				}
-				else
+				else if (host)
 				{
 					FD_SET(inetSock->sock, &wrfds);
 					realfds++;
@@ -762,8 +813,11 @@ static int __NetInetSelectScan(int nfds, SceNetInetFdSet *readfds, SceNetInetFdS
 				// } else if (inetSock->protocol == PSP_NET_INET_IPPROTO_UDP && inetSock->has_pending_data()) {
 				// 	// skip
 				// } else {
-				FD_SET(inetSock->sock, &exfds);
-				realfds++;
+				if (host)
+				{
+					FD_SET(inetSock->sock, &exfds);
+					realfds++;
+				}
 				// }
 				excnt++;
 			}
@@ -796,7 +850,6 @@ static int __NetInetSelectScan(int nfds, SceNetInetFdSet *readfds, SceNetInetFdS
 	// But we do need to check any virtual buffers
 
 	std::string _log = "";
-	const s64 nowUs = (s64)CoreTiming::GetGlobalTimeUs();
 	for (int i = SocketManager::MIN_VALID_INET_SOCKET; i < nfds; i++)
 	{
 		// Skip sockets that weren't requested
@@ -810,37 +863,29 @@ static int __NetInetSelectScan(int nfds, SceNetInetFdSet *readfds, SceNetInetFdS
 		}
 		_log += std::to_string(i) + "[";
 		// Each socket reports its own virtual readiness; OR it with the host fd result.
-		bool virtRead = false, virtWrite = false;
-		inetSock->select(&virtRead, &virtWrite, nullptr);
+		bool virtRead = false, virtWrite = false, virtExcept = false;
+		inetSock->select(&virtRead, &virtWrite, &virtExcept);
 		// Linger supports recv on CloseWait
 		if (readfds && hostSockets[i].wantsRead)
 		{
-			const bool rdy = FD_ISSET(hostSockets[i].sock, &rdfds) || virtRead;
-			if (!rdy)
+			// No arrival delay is added here any more (it was a 50 ms hold, RX_ARRIVAL_DELAY_US).
+			// The pacing games rely on comes from the sockets themselves: PSP2i gives its
+			// streams one-byte buffers, so each byte waits for the reader.
+			const bool rdy = (hostSockets[i].host && FD_ISSET(hostSockets[i].sock, &rdfds)) || virtRead;
+			if (rdy)
 			{
-				inetSock->readReadySinceUs = -1; // nothing pending: reset the timer
-			}
-			else
-			{
-				if (inetSock->readReadySinceUs < 0)
-					inetSock->readReadySinceUs = nowUs; // first moment data became available
-				if (nowUs - inetSock->readReadySinceUs >= RX_ARRIVAL_DELAY_US)
-				{
-					NetInetFD_SET(i, readfds);
-					ready_count++;
-					_log += "R";
-				}
-				else
-					_log += "d"; // held back, simulating arrival latency
+				NetInetFD_SET(i, readfds);
+				ready_count++;
+				_log += "R";
 			}
 		}
-		if (writefds && hostSockets[i].wantsWrite && (FD_ISSET(hostSockets[i].sock, &wrfds) || virtWrite))
+		if (writefds && hostSockets[i].wantsWrite && ((hostSockets[i].host && FD_ISSET(hostSockets[i].sock, &wrfds)) || virtWrite))
 		{
 			NetInetFD_SET(i, writefds);
 			ready_count++;
 			_log += "W";
 		}
-		if (exceptfds && hostSockets[i].wantsExcept && FD_ISSET(hostSockets[i].sock, &exfds))
+		if (exceptfds && hostSockets[i].wantsExcept && ((hostSockets[i].host && FD_ISSET(hostSockets[i].sock, &exfds)) || virtExcept))
 		{
 			NetInetFD_SET(i, exceptfds);
 			ready_count++;
@@ -873,7 +918,7 @@ int sceNetInetSelect(int nfds, u32 readfdsPtr, u32 writefdsPtr, u32 exceptfdsPtr
 	int count = __NetInetSelectScan(nfds, readfds, writefds, exceptfds);
 	if (count < 0)
 	{
-		_sce_pspnet_set_thread_errno(convertInetErrnoHost2PSP(socket_errno));
+		_sce_pspnet_set_thread_errno(InetSocketErrorPSP());
 		return hleLogDebug(Log::sceNet, count);
 	}
 	// A zero timeout is a pure status check. No timeout at all waits for as long as it takes.
@@ -953,9 +998,8 @@ static int sceNetInetRecv(int socket, u32 bufPtr, u32 bufLen, u32 flags)
 		return hleLogError(Log::sceNet, -1, "Socket is busy with previous operation");
     }
 
-	// The socket self-routes: its recv() picks the virtual (relay) or host path
-	// from the session table. The host read is forced non-blocking (DONTWAIT) so
-	// it can never stall the emu thread; blocking is simulated by the op tick.
+	// One attempt that never waits (the socket's own buffer, or a non-blocking host read);
+	// blocking is simulated by the op tick.
 	const bool blocking = !inetSock->nonblocking && !(flags & PSP_NET_INET_MSG_DONTWAIT);
 	const u32 hostFlags = flags | PSP_NET_INET_MSG_DONTWAIT;
 	auto run = [bufPtr, bufLen, hostFlags, inetSock]() -> int {
@@ -963,6 +1007,8 @@ static int sceNetInetRecv(int socket, u32 bufPtr, u32 bufLen, u32 flags)
 	};
 	if (!blocking)
 		return __NetInetRunInline(NetOpClass::Recv, run);
+	// SO_RCVTIMEO ends the wait with EWOULDBLOCK, or with what has arrived.
+	const s64 deadlineUs = __NetInetDeadline(inetSock->rcvTimeo);
 
 	// A BLOCKING MSG_WAITALL recv must return the FULL requested length - that's
 	// how a length-framed reader (PSP2i's HTTPS/ComSize thread) pulls an exact
@@ -973,19 +1019,23 @@ static int sceNetInetRecv(int socket, u32 bufPtr, u32 bufLen, u32 flags)
 	if (flags & PSP_NET_INET_MSG_WAITALL) {
 		auto got = std::make_shared<int>(0);
 		const u32 pollFlags = (flags & ~PSP_NET_INET_MSG_WAITALL) | PSP_NET_INET_MSG_DONTWAIT;
-		auto waitall = [bufPtr, bufLen, pollFlags, inetSock, got]() -> int {
+		auto waitall = [bufPtr, bufLen, pollFlags, inetSock, got, deadlineUs]() -> int {
 			int r = inetSock->recv((char*)Memory::GetPointerOrException(bufPtr) + *got, (int)bufLen - *got, pollFlags);
 			if (r > 0) {
 				*got += r;
-				return (*got >= (int)bufLen) ? *got : NETINET_OP_PENDING; // full, else need more
+				if (*got >= (int)bufLen || __NetInetExpired(deadlineUs))
+					return *got; // full, or out of time with some of it
+				return NETINET_OP_PENDING; // need more
 			}
 			if (r == 0)
 				return *got; // peer closed: return what we have (0 = clean EOF)
+			if (*got > 0 && __NetInetExpired(deadlineUs))
+				return *got;
 			return r; // <0: EWOULDBLOCK keeps waiting (real errno), hard error completes
 		};
-		return __NetInetParkOp(inetSock, socket, std::move(waitall), "sceNetInetRecv");
+		return __NetInetParkOp(inetSock, socket, std::move(waitall), "sceNetInetRecv", deadlineUs);
 	}
-	return __NetInetParkOp(inetSock, socket, std::move(run), "sceNetInetRecv");
+	return __NetInetParkOp(inetSock, socket, std::move(run), "sceNetInetRecv", deadlineUs);
 }
 
 static int sceNetInetSend(int socket, u32 bufPtr, u32 bufLen, u32 flags)
@@ -1014,9 +1064,7 @@ static int sceNetInetSend(int socket, u32 bufPtr, u32 bufLen, u32 flags)
 		return hleLogError(Log::sceNet, -1, "Socket is busy with previous operation");
     }
 
-	// The socket self-routes via its send() (virtual relay vs host) and carries
-	// the REAL caller flags into Send_Reliable. The host write is forced non-
-	// blocking (DONTWAIT) so a full send buffer can never stall the emu thread;
+	// One attempt that never waits, so a full send buffer can never stall the emu thread;
 	// a blocking send is retried on the op tick.
 	const bool blocking = !inetSock->nonblocking && !(flags & PSP_NET_INET_MSG_DONTWAIT);
 	const u32 hostFlags = flags | PSP_NET_INET_MSG_DONTWAIT;
@@ -1025,7 +1073,27 @@ static int sceNetInetSend(int socket, u32 bufPtr, u32 bufLen, u32 flags)
 	};
 	if (!blocking)
 		return __NetInetRunInline(NetOpClass::Send, run);
-	return __NetInetParkOp(inetSock, socket, std::move(run), "sceNetInetSend");
+	const s64 deadlineUs = __NetInetDeadline(inetSock->sndTimeo);
+	if (inetSock->type == PSP_NET_INET_SOCK_STREAM || inetSock->type == PSP_NET_INET_SOCK_STREAM2) {
+		// sosend (pspnet_inet FUN_00003420) on a blocking stream sleeps until the send buffer
+		// has taken all of it. Each attempt moves what fits; the rest is offered again. A wait
+		// that ends early (SO_SNDTIMEO) reports the bytes that moved, as sendit does.
+		auto sent = std::make_shared<int>(0);
+		auto sendall = [bufPtr, bufLen, hostFlags, inetSock, sent, deadlineUs]() -> int {
+			int r = inetSock->send((char*)Memory::GetPointerOrException(bufPtr) + *sent, (int)bufLen - *sent, hostFlags);
+			if (r >= 0) {
+				*sent += r;
+				if (*sent >= (int)bufLen || __NetInetExpired(deadlineUs))
+					return *sent;
+				return NETINET_OP_PENDING;
+			}
+			if (*sent > 0 && __NetInetExpired(deadlineUs))
+				return *sent;
+			return r; // <0: EWOULDBLOCK keeps waiting, a hard error completes
+		};
+		return __NetInetParkOp(inetSock, socket, std::move(sendall), "sceNetInetSend", deadlineUs);
+	}
+	return __NetInetParkOp(inetSock, socket, std::move(run), "sceNetInetSend", deadlineUs);
 }
 
 int sceNetInetSocket(int domain, int type, int protocol)
@@ -1035,13 +1103,12 @@ int sceNetInetSocket(int domain, int type, int protocol)
 	_sce_pspnet_set_thread_errno(0);
 
 	int socket;
-	int hostErrno = 0;
-	InetSocket *inetSock = g_socketManager.CreateSocket(&socket, &hostErrno, SocketState::UsedNetInet, domain, type, protocol);
+	int pspErrno = 0;
+	InetSocket *inetSock = g_socketManager.CreateSocket(&socket, &pspErrno, SocketState::UsedNetInet, domain, type, protocol);
 	if (!inetSock)
 	{
-		// UpdateErrnoFromHost(__KernelGetCurThread(), hostErrno, __FUNCTION__);
-		_sce_pspnet_set_thread_errno(convertInetErrnoHost2PSP(hostErrno));
-		return hleLogError(Log::sceNet, -1);
+		_sce_pspnet_set_thread_errno(pspErrno);
+		return hleLogError(Log::sceNet, -1, "errno %d", pspErrno);
 	}
 	// Ignore SIGPIPE when supported (ie. BSD/MacOS)
 	// setSockNoSIGPIPE(inetSock->sock, 1);
@@ -1069,13 +1136,20 @@ static int sceNetInetSetsockopt(int socket, int level, int optname, u32 optvalPt
 			 socket, level, optname, optvalPtr, optlen, currentMIPS->pc,
 			 inetSockoptLevel2str(level).c_str(), inetSockoptName2str(optname, level).c_str(), optval);
 
-	timeval tval{};
+	// An unreadable value pointer acts as zeroes, as it did when the value was read up front.
+	static const char zeroes[16]{};
+	const char *optvalHost = zeroes;
+	if (optlen > 0 && Memory::IsValidRange(optvalPtr, optlen)) {
+		optvalHost = (const char *)Memory::GetPointerUnchecked(optvalPtr);
+	} else if (optlen > (int)sizeof(zeroes)) {
+		optlen = (int)sizeof(zeroes);
+	}
 
-	int retval = inetSock->setsockopt(level, optname, optval, optlen);
+	int retval = inetSock->setsockopt(level, optname, optvalHost, optlen > 0 ? optlen : 0);
 	if (retval < 0)
 	{
 		// UpdateErrnoFromHost(__KernelGetCurThread(), socket_errno, __FUNCTION__);
-		_sce_pspnet_set_thread_errno(convertInetErrnoHost2PSP(socket_errno));
+		_sce_pspnet_set_thread_errno(InetSocketErrorPSP());
 		return hleLogError(Log::sceNet, retval);
 	}
 	return hleLogDebug(Log::sceNet, retval);
@@ -1102,7 +1176,7 @@ static int sceNetInetGetsockopt(int socket, int level, int optname, u32 optvalPt
 	if (retval < 0)
 	{
 		// UpdateErrnoFromHost(__KernelGetCurThread(), socket_errno, __FUNCTION__);
-		_sce_pspnet_set_thread_errno(convertInetErrnoHost2PSP(socket_errno));
+		_sce_pspnet_set_thread_errno(InetSocketErrorPSP());
 		return hleLogError(Log::sceNet, retval);
 	}
 	DEBUG_LOG(Log::sceNet, "SockOpt: OptValue = %d", *optval);
@@ -1123,46 +1197,31 @@ static int sceNetInetBind(int socket, u32 namePtr, int namelen)
 
 	SceNetInetSockaddr *name = (SceNetInetSockaddr *)Memory::GetPointerOrException(namePtr);
 
-	// Port 3658 (SCE_SIGN_PORT) is the P2P/signaling convention port. On real hardware it's a
-	// kernel-level hijack that any number of sockets share via vports; here that means multiple
-	// real host sockets must bind the same port, so 3658 must ALWAYS be reusable. Apply this to
-	// ANY socket binding 3658 - a game re-binding a port it already owns just to probe whether
-	// it's taken would be an absurd counter-measure to something the SDK made impossible.
-	if (name && inetSock->sock != INVALID_SOCKET) {
-		SockAddrIN4 baddr{};
-		baddr.addr.sa_family = name->sa_family;
-		memcpy(baddr.addr.sa_data, name->sa_data, sizeof(name->sa_data));
-		if (ntohs(baddr.in.sin_port) == SCE_SIGN_PORT) {
-			int reuse = 1;
-#if defined(SO_REUSEPORT)
-			::setsockopt(inetSock->sock, SOL_SOCKET, SO_REUSEPORT, (const char*)&reuse, sizeof(reuse));
-#endif
-			::setsockopt(inetSock->sock, SOL_SOCKET, SO_REUSEADDR, (const char*)&reuse, sizeof(reuse));
-		}
-	}
-
 	int retval = inetSock->bind(name, namelen);
 	// retval = bind(inetSock->sock, (struct sockaddr*)&saddr, len);
 	if (retval < 0)
 	{
 		// UpdateErrnoFromHost(__KernelGetCurThread(), socket_errno, __FUNCTION__);
-		_sce_pspnet_set_thread_errno(convertInetErrnoHost2PSP(socket_errno));
+		_sce_pspnet_set_thread_errno(InetSocketErrorPSP());
 		// changeBlockingMode(inetSock->sock, 1);
 		return hleLogError(Log::sceNet, retval);
 	}
 
 	// FIXME: Not all ports require port forwarding, especially in Infra P2P
-	// Check the socket type/protocol for SOCK_STREAM/SOCK_DGRAM or IPPROTO_TCP/IPPROTO_UDP instead of forwarding both protocols like in ANR2ME's original change.
-	// unsigned short port = ntohs(saddr.in.sin_port);
-	if (inetSock->src.host.sin_port != htons(SCE_SIGN_PORT))
-		// Reliable (TCP-family) socket types map TCP; datagram types map UDP.
-		{
-			const int t = inetSock->type;
-			const bool tcpLike = (t == PSP_NET_INET_SOCK_STREAM || t == PSP_NET_INET_SOCK_RAW ||
-			                      t == PSP_NET_INET_SOCK_RDM || t == PSP_NET_INET_SOCK_SEQPACKET ||
-			                      t == PSP_NET_INET_SOCK_STREAM2);
-			UPnP_Add(tcpLike ? IP_PROTOCOL_TCP : IP_PROTOCOL_UDP, ntohs(inetSock->src.virt.port), ntohs(inetSock->src.virt.port));
-		}
+	if (inetSock->type == PSP_NET_INET_SOCK_STREAM2)
+	{
+		// A type-10 socket's TCP port never reaches the host: what a router has to let in is
+		// its UDP port. Sign-in maps 3658.
+		if (inetSock->hostPort != 0 && inetSock->hostPort != SCE_SIGN_PORT)
+			UPnP_Add(IP_PROTOCOL_UDP, inetSock->hostPort, inetSock->hostPort);
+	}
+	else if (inetSock->src.host.sin_port != htons(SCE_SIGN_PORT))
+	{
+		// TCP for the stream and raw types, UDP for the datagram types.
+		const int t = inetSock->type;
+		const bool tcpLike = (t == PSP_NET_INET_SOCK_STREAM || t == PSP_NET_INET_SOCK_RAW);
+		UPnP_Add(tcpLike ? IP_PROTOCOL_TCP : IP_PROTOCOL_UDP, ntohs(inetSock->src.virt.port), ntohs(inetSock->src.virt.port));
+	}
 
 	// Workaround: Send a dummy 0 size message to AdhocServer IP to make sure the socket actually bound to an address when binded with INADDR_ANY before using getsockname, seems to fix sending DGRAM from incorrect port issue on Android
 	/*saddr.in.sin_addr.s_addr = g_adhocServerIP.in.sin_addr.s_addr;
@@ -1193,42 +1252,35 @@ static int sceNetInetConnect(int socket, u32 sockAddrPtr, int sockAddrLen)
 		return hleLogError(Log::sceNet, -1, "Socket is busy with previous operation");
     }
 
-	// Copy the sockaddr by value: a parked blocking connect re-polls on the op
-	// tick after this frame, and connect() may write back into it (sa_len).
+	// A copy: the socket's connect() takes a writable name.
 	SceNetInetSockaddr addrCopy = *dst;
 	const bool blocking = !inetSock->nonblocking;
 
-	// The socket self-routes: its connect() runs the virtual TCP-over-UDP
-	// handshake for a peer destination, or a real host connect otherwise. Both
-	// are poll-safe - re-calling while in progress returns EINPROGRESS/EALREADY,
-	// and EISCONN once it lands - so the retry tick can drive completion.
-	auto run = [addrCopy, sockAddrLen, inetSock]() mutable -> int {
-		int r = inetSock->connect(&addrCopy, sockAddrLen);
-		if (r >= 0)
-			return r;
-		// A re-polled connect reports EISCONN once it lands - that's success.
-		// Return 0 without clearing socket_errno: callers only read it when the
-		// result is < 0, so the stale value is never consumed (and socket_errno
-		// is WSAGetLastError() on Windows - not assignable).
-		if (convertInetErrnoHost2PSP(socket_errno) == ERROR_INET_EISCONN)
-			return 0;
-		return r;
-	};
-
-	if (!blocking) {
-		int r = run();
-		if (r < 0) {
-			int pe = convertInetErrnoHost2PSP(socket_errno);
-			if (pe == ERROR_INET_EAGAIN)
-				pe = ERROR_INET_EINPROGRESS; // POSIX/Windows parity for non-blocking connect
-			_sce_pspnet_set_thread_errno(pe);
-		}
-		hleEatMicro(50);
-		return hleNoLog(r);
+	// A datagram connect only records the peer (PRU_CONNECT then soisconnected): it never waits.
+	// A stream connect is one attempt that answers "in progress" (EINPROGRESS, or the host's
+	// EAGAIN). sceNetInetConnect (pspnet_inet FUN_000069b4) hands that to a non-blocking socket
+	// and sleeps a blocking one until SS_ISCONNECTING clears, then returns so_error.
+	int r = inetSock->connect(&addrCopy, sockAddrLen);
+	int pe = r < 0 ? InetSocketErrorPSP() : 0;
+	const bool stream = inetSock->type == PSP_NET_INET_SOCK_STREAM || inetSock->type == PSP_NET_INET_SOCK_STREAM2;
+	if (stream && pe == ERROR_INET_EAGAIN)
+		pe = ERROR_INET_EINPROGRESS; // POSIX/Windows parity for non-blocking connect
+	// On type 1 a connect that finds the host socket already connected is success. Type 10
+	// answers EISCONN, as the firmware does.
+	if (inetSock->type == PSP_NET_INET_SOCK_STREAM && pe == ERROR_INET_EISCONN) {
+		r = 0;
+		pe = 0;
 	}
-
-	WARN_LOG(Log::sceNet, "%s: BLOCKING connect on socket #%d", __FUNCTION__, socket);
-	return __NetInetParkOp(inetSock, socket, std::move(run), "sceNetInetConnect");
+	if (stream && blocking && pe == ERROR_INET_EINPROGRESS) {
+		INFO_LOG(Log::sceNet, "%s: blocking connect on socket #%d, parked", __FUNCTION__, socket);
+		return __NetInetParkOp(inetSock, socket, [inetSock]() -> int {
+			return inetSock->ConnectResult();
+		}, "sceNetInetConnect");
+	}
+	if (r < 0)
+		_sce_pspnet_set_thread_errno(pe);
+	hleEatMicro(50);
+	return hleNoLog(r);
 }
 
 static int sceNetInetListen(int socket, int backlog)
@@ -1242,12 +1294,12 @@ static int sceNetInetListen(int socket, int backlog)
 		return hleLogError(Log::sceNet, -1, "Bad socket #%d", socket);
 	}
 
-	int retval = inetSock->listen((backlog == PSP_NET_INET_SOMAXCONN ? SOMAXCONN : backlog));
-	// retval = listen(inetSock->sock, (backlog == PSP_NET_INET_SOMAXCONN ? SOMAXCONN : backlog));
+	// The backlog as the game gave it: solisten (pspnet_inet FUN_00004ee4) clamps it.
+	int retval = inetSock->listen(backlog);
 	if (retval < 0)
 	{
 		// UpdateErrnoFromHost(__KernelGetCurThread(), socket_errno, __FUNCTION__);
-		_sce_pspnet_set_thread_errno(convertInetErrnoHost2PSP(socket_errno));
+		_sce_pspnet_set_thread_errno(InetSocketErrorPSP());
 		return hleLogError(Log::sceNet, retval);
 	}
 
@@ -1265,57 +1317,40 @@ static int sceNetInetAccept(int socket, u32 addrPtr, u32 addrLenPtr)
 		return hleLogError(Log::sceNet, -1, "Bad socket #%d", socket);
 	}
 
-	SceNetInetSockaddr *src = (SceNetInetSockaddr *)Memory::GetCharPointer(addrPtr);
-	socklen_t *srclen = (socklen_t *)Memory::GetCharPointer(addrLenPtr);
-	SockAddrIN4 saddr{};
-	if (srclen)
-		*srclen = std::min((*srclen) > 0 ? *srclen : 0, static_cast<socklen_t>(sizeof(saddr)));
-
-	auto _vport = (saddr.in.sin_zero[0] << 8) | saddr.in.sin_zero[1];
-
-	// Accept runs directly on the emu thread - a BLOCKING host accept with no
-	// pending connection would stall the whole emulator, not just this PSP thread
-	if (!inetSock->nonblocking)
-		WARN_LOG(Log::sceNet, "%s: BLOCKING accept on socket #%d", __FUNCTION__, socket);
-
-	// A pending virtual (relayed) SYN is promoted through Accept_Reliable; otherwise real accept.
-	// Gate on the pending connection itself, NOT merely on signaling being up - otherwise a plain
-	// host TCP listener could never accept a real connection while signaling runs.
-	int newHostSocket = inetSock->has_pending_connection()
-		? inetSock->Accept_Reliable((struct sockaddr *)&saddr.addr, srclen)
-		: inetSock->accept((struct sockaddr *)&saddr.addr, srclen);
-	// newHostSocket = accept(inetSock->sock, (struct sockaddr*)&saddr.addr, srclen);
-	if (newHostSocket < 0)
-	{
-		int errorno = convertInetErrnoHost2PSP(socket_errno);
-		_sce_pspnet_set_thread_errno(errorno);
-		if (errorno == ERROR_INET_EAGAIN)
-		{
-			return hleLogDebug(Log::sceNet, -1, "EAGAIN");
-		}
-		else
-		{
-			return hleLogError(Log::sceNet, -1);
-		}
+	if (inetSock->threadID > 0) {
+		_sce_pspnet_set_thread_errno(ERROR_INET_EINTR);
+		_dbg_assert_msg_(false, "Socket currently running an operation in another thread.")
+		return hleLogError(Log::sceNet, -1, "Socket is busy with previous operation");
 	}
 
-	// int newSocketId;
-	// InetSocket *newInetSocket = g_socketManager.AdoptSocket(&newSocketId, newHostSocket, inetSock);
-	// if (!newInetSocket) {
-	// 	// Ran out of space. Shouldn't really happen.
-	// 	UpdateErrnoFromHost(__KernelGetCurThread(), ENOMEM, __FUNCTION__);
-	// 	return hleLogError(Log::sceNet, -1, "Out of socket IDs");;
-	// }
-
-	if (src)
-	{
-		src->sa_family = saddr.addr.sa_family;
-		memcpy(src->sa_data, saddr.addr.sa_data, sizeof(src->sa_data));
-		src->sa_len = srclen ? *srclen : 0;
-	}
-	INFO_LOG(Log::sceNet, "Accept: Address = %s, Port = %u, VPort = %u", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port), _vport);
-
-	return hleLogInfo(Log::sceNet, newHostSocket);
+	// One attempt: the socket's accept() takes a queued connection or says EWOULDBLOCK. A
+	// blocking socket is parked and tries again, as sceNetInetAccept (pspnet_inet FUN_000066dc)
+	// sleeps on the listener until a connection or an error turns up. The address pointers
+	// live in the (parked, therefore frozen) caller stack, so they stay valid.
+	auto run = [addrPtr, addrLenPtr, inetSock]() -> int {
+		SceNetInetSockaddr *src = (SceNetInetSockaddr *)Memory::GetCharPointer(addrPtr);
+		socklen_t *srclen = src ? (socklen_t *)Memory::GetCharPointer(addrLenPtr) : nullptr;
+		SockAddrIN4 saddr{};
+		socklen_t hostLen = sizeof(saddr);
+		const int newSocket = inetSock->accept((struct sockaddr *)&saddr.addr, &hostLen);
+		if (newSocket < 0)
+			return newSocket;
+		if (src && srclen) {
+			// The firmware copies the 16-byte name, cut to the length the caller gave.
+			SceNetInetSockaddr name{};
+			name.sa_len = sizeof(name);
+			name.sa_family = PSP_NET_INET_AF_INET;
+			memcpy(name.sa_data, saddr.addr.sa_data, sizeof(name.sa_data));
+			const socklen_t copy = std::min(*srclen, (socklen_t)sizeof(name));
+			memcpy(src, &name, copy);
+			*srclen = copy;
+		}
+		INFO_LOG(Log::sceNet, "Accept: Address = %s, Port = %u, bytes 8-9 = %u", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port), (saddr.in.sin_zero[0] << 8) | saddr.in.sin_zero[1]);
+		return newSocket;
+	};
+	if (inetSock->nonblocking)
+		return __NetInetRunInline(NetOpClass::Other, run);
+	return __NetInetParkOp(inetSock, socket, std::move(run), "sceNetInetAccept");
 }
 
 // TODO: Drop all p2p packets related to this socket
@@ -1345,14 +1380,11 @@ static int sceNetInetShutdown(int socket, int how)
 		break;
 	}
 
-	// The socket self-routes: its shutdown() tears down the virtual connection or
-	// the host socket. (NOTE: the per-type override preserves the pre-existing
-	// inverted gate - Shutdown_Reliable for NON-peer dsts - flagged for review.)
 	int retVal = inetSock->shutdown(hostHow);
 	// retVal = shutdown(inetSock->sock, hostHow);  // no translation
 	if (retVal < 0)
 	{
-		_sce_pspnet_set_thread_errno(convertInetErrnoHost2PSP(socket_errno));
+		_sce_pspnet_set_thread_errno(InetSocketErrorPSP());
 /*#ifdef PPSSPP_PLATFORM_WINDOWS
 		auto err = WSAGetLastError();
 		switch (err)
@@ -1418,7 +1450,7 @@ static int sceNetInetSocketAbort(int socket)
 	// FIXME: either using shutdown/close or select? probably using select if blocking mode is being simulated with non-blocking
 	// int retval = inetSock->shutdown(SHUT_RDWR);
 	// if (retval < 0) {
-	// 	_sce_pspnet_set_thread_errno(convertInetErrnoHost2PSP(socket_errno));
+	// 	_sce_pspnet_set_thread_errno(InetSocketErrorPSP());
 	// 	return hleLogError(Log::sceNet, retval);
 	// }
 	// retVal = shutdown(inetSock->sock, SHUT_RDWR);
@@ -1442,7 +1474,8 @@ int sceNetInetClose(int socket)
 	return hleLogInfo(Log::sceNet, 0);
 }
 
-// TODO: How is this different than just sceNetInetClose?
+// soabort before soclose (pspnet_inet 0x8ea4): a connected stream ends with an RST whatever
+// its SO_LINGER says.
 static int sceNetInetCloseWithRST(int socket)
 {
 	INFO_LOG(Log::sceNet, "%s(%i) at %08x", __FUNCTION__, socket, currentMIPS->pc);
@@ -1455,13 +1488,14 @@ static int sceNetInetCloseWithRST(int socket)
 	}
 
 	// Based on http://deepix.github.io/2016/10/21/tcprst.html
-	struct linger sl{};
+	SceNetInetLinger sl{};
 	sl.l_onoff = 1;	 // non-zero value enables linger option in kernel
 	sl.l_linger = 0; // timeout interval in seconds
-	inetSock->setsockopt(SOL_SOCKET, SO_LINGER, (const char *)&sl, sizeof(sl));
-	// setsockopt(inetSock->sock, SOL_SOCKET, SO_LINGER, (const char*)&sl, sizeof(sl));
+	// A host TCP socket is made to reset by a zero linger. Type 10 aborts in the engine.
+	if (inetSock->type != PSP_NET_INET_SOCK_STREAM2)
+		inetSock->setsockopt(PSP_NET_INET_SOL_SOCKET, PSP_NET_INET_SO_LINGER, (const char *)&sl, sizeof(sl));
 	__NetInetCancelOp(socket, true);
-	g_socketManager.Close(inetSock);
+	g_socketManager.Close(inetSock, true);
 	return hleLogInfo(Log::sceNet, 0);
 }
 
@@ -1482,10 +1516,8 @@ static int sceNetInetRecvfrom(int socket, u32 bufferPtr, int len, int flags, u32
 		return hleLogError(Log::sceNet, -1, "Socket is busy with previous operation");
     }
 
-	// The socket self-routes: its recvfrom() drains the virtual relay queue when
-	// bound to the signaling port, else the host recvfrom. Forced non-blocking
-	// (DONTWAIT) so it can never stall the emu thread. The from/fromlen pointers
-	// live in the (parked, therefore frozen) caller stack, so they stay valid.
+	// One attempt that never waits. The from/fromlen pointers live in the (parked, therefore
+	// frozen) caller stack, so they stay valid.
 	const bool blocking = !inetSock->nonblocking && !(flags & PSP_NET_INET_MSG_DONTWAIT);
 	const u32 hostFlags = flags | PSP_NET_INET_MSG_DONTWAIT;
 	auto run = [bufferPtr, len, hostFlags, fromPtr, fromlenPtr, inetSock]() -> int {
@@ -1495,7 +1527,7 @@ static int sceNetInetRecvfrom(int socket, u32 bufferPtr, int len, int flags, u32
 	};
 	if (!blocking)
 		return __NetInetRunInline(NetOpClass::Recv, run);
-	return __NetInetParkOp(inetSock, socket, std::move(run), "sceNetInetRecvfrom");
+	return __NetInetParkOp(inetSock, socket, std::move(run), "sceNetInetRecvfrom", __NetInetDeadline(inetSock->rcvTimeo));
 }
 
 static int sceNetInetSendto(int socket, u32 bufferPtr, int len, int flags, u32 toPtr, int tolen)
@@ -1515,10 +1547,8 @@ static int sceNetInetSendto(int socket, u32 bufferPtr, int len, int flags, u32 t
 		return hleLogError(Log::sceNet, -1, "Socket is busy with previous operation");
     }
 
-	// The socket self-routes: its sendto() relays to a peer destination (or the
-	// signaling port) via Send_Reliable/Unreliable, else a real host sendto.
-	// Forced non-blocking (DONTWAIT) so it can never stall the emu thread; the
-	// to-address lives in the (parked, frozen) caller stack and stays valid.
+	// One attempt that never waits; the to-address lives in the (parked, frozen) caller stack
+	// and stays valid.
 	const bool blocking = !inetSock->nonblocking && !(flags & PSP_NET_INET_MSG_DONTWAIT);
 	const u32 hostFlags = flags | PSP_NET_INET_MSG_DONTWAIT;
 	auto run = [bufferPtr, len, hostFlags, toPtr, tolen, inetSock]() -> int {
@@ -1527,7 +1557,7 @@ static int sceNetInetSendto(int socket, u32 bufferPtr, int len, int flags, u32 t
 	};
 	if (!blocking)
 		return __NetInetRunInline(NetOpClass::Send, run);
-	return __NetInetParkOp(inetSock, socket, std::move(run), "sceNetInetSendto");
+	return __NetInetParkOp(inetSock, socket, std::move(run), "sceNetInetSendto", __NetInetDeadline(inetSock->sndTimeo));
 }
 
 // Similar to POSIX's sendmsg or Winsock2's WSASendMsg? Are their packets compatible one another?
@@ -1552,208 +1582,35 @@ static int sceNetInetSendmsg(int socket, u32 msghdrPtr, int flags)
 		return hleLogError(Log::sceNet, -1, "Bad socket #%d", socket);
 	}
 
+	// Gather the pieces and send them as sendto would: on a PSP sendmsg and sendto end in the
+	// same worker (pspnet_inet FUN_00006ea4). Control data is not passed on (a type-6 or TCP
+	// send with any is EINVAL on a PSP).
 	InetMsghdr *pspMsghdr = (InetMsghdr *)Memory::GetPointerUnchecked(msghdrPtr);
-	int flgs = flags & ~PSP_NET_INET_MSG_DONTWAIT; // removing non-POSIX flag, which is an alternative way to use non-blocking mode
-	flgs = convertMSGFlagsPSP2Host(flgs);
-	SockAddrIN4 saddr{};
-#if defined(_WIN32)
-	WSAMSG hdr;
-	WSACMSGHDR *chdr = NULL;
-	size_t iovecsize = sizeof(WSABUF);
-	WSABUF *iov = (WSABUF *)malloc(pspMsghdr->msg_iovlen * iovecsize);
-#else
-	msghdr hdr;
-	cmsghdr *chdr = nullptr;
-	size_t iovecsize = sizeof(iovec);
-	iovec *iov = (iovec *)malloc(pspMsghdr->msg_iovlen * iovecsize);
-#endif
-	if (iov == NULL)
+	std::vector<char> gathered;
+	if (pspMsghdr->msg_iov != 0)
 	{
-		// UpdateErrnoFromHost(__KernelGetCurThread(), , __FUNCTION__);
-		_sce_pspnet_set_thread_errno(convertInetErrnoHost2PSP(ENOBUFS));
-		return hleLogError(Log::sceNet, retval);
-	}
-	memset(iov, 0, pspMsghdr->msg_iovlen * iovecsize);
-	memset(&hdr, 0, sizeof(hdr));
-	if (pspMsghdr->msg_name != 0) {
-		SceNetInetSockaddr* pspSaddr = (SceNetInetSockaddr*)Memory::GetPointerOrException(pspMsghdr->msg_name);
-		saddr.addr.sa_family = pspSaddr->sa_family;
-		size_t datalen = std::min(pspMsghdr->msg_namelen - (sizeof(pspSaddr->sa_len) + sizeof(pspSaddr->sa_family)), sizeof(saddr.addr.sa_data));
-		memcpy(saddr.addr.sa_data, pspSaddr->sa_data, datalen);
-		DEBUG_LOG(Log::sceNet, "SendMsg: Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
-#if defined(_WIN32)
-		hdr.name = &saddr.addr;
-		hdr.namelen = static_cast<int>(datalen + sizeof(saddr.addr.sa_family));
-#else
-		hdr.msg_name = &saddr.addr;
-		hdr.msg_namelen = static_cast<int>(datalen + sizeof(saddr.addr.sa_family));
-#endif
-	}
-#if defined(_WIN32)
-	hdr.lpBuffers = iov;
-	hdr.dwBufferCount = pspMsghdr->msg_iovlen;
-#else
-	hdr.msg_iov = iov;
-	hdr.msg_iovlen = pspMsghdr->msg_iovlen;
-#endif
-	if (pspMsghdr->msg_iov != 0) {
-		SceNetIovec* pspIov = (SceNetIovec*)Memory::GetPointerOrException(pspMsghdr->msg_iov);
-		for (int i = 0; i < pspMsghdr->msg_iovlen; i++) {
-			if (pspIov[i].iov_base != 0) {
-#if defined(_WIN32)
-				iov[i].buf = (char*)Memory::GetPointerOrException(pspIov[i].iov_base);
-				iov[i].len = pspIov[i].iov_len;
-#else
-				iov[i].iov_base = (char*)Memory::GetPointerOrException(pspIov[i].iov_base);
-				iov[i].iov_len = pspIov[i].iov_len;
-#endif
-			}
-		}
-	}
-	// Control's Level (ie. host's SOL_SOCKET to/from psp's PSP_NET_INET_SOL_SOCKET) and Type (ie. SCM_RIGHTS) might need to be converted to be cross-platform
-	if (pspMsghdr->msg_control != 0)
-	{
-#if defined(_WIN32)
-		chdr = (WSACMSGHDR *)malloc(pspMsghdr->msg_controllen);
-#else
-		chdr = (cmsghdr *)malloc(pspMsghdr->msg_controllen);
-#endif
-		if (chdr == NULL)
+		const SceNetIovec *pspIov = (const SceNetIovec *)Memory::GetPointerOrException(pspMsghdr->msg_iov);
+		for (int i = 0; i < pspMsghdr->msg_iovlen; i++)
 		{
-			// UpdateErrnoFromHost(__KernelGetCurThread(), , __FUNCTION__);
-		_sce_pspnet_set_thread_errno(convertInetErrnoHost2PSP(ENOBUFS));
-			free(iov);
-			return hleLogError(Log::sceNet, retval);
-		}
-		InetCmsghdr* pspCmsghdr = (InetCmsghdr*)Memory::GetPointerOrException(pspMsghdr->msg_control);
-		// TODO: Convert InetCmsghdr into platform-specific struct as they're affected by 32/64bit
-		memcpy(chdr, pspCmsghdr, pspMsghdr->msg_controllen);
-#if defined(_WIN32)
-		hdr.Control.buf = (char *)chdr; // (char*)pspCmsghdr;
-		hdr.Control.len = pspMsghdr->msg_controllen;
-		// Note: Many existing implementations of CMSG_FIRSTHDR never look at msg_controllen and just return the value of cmsg_control.
-		if (pspMsghdr->msg_controllen >= sizeof(InetCmsghdr))
-		{
-			// TODO: Creates our own CMSG_* macros (32-bit version of it, similar to the one on PSP) to avoid alignment/size issue that can lead to memory corruption/out of bound issue.
-			for (WSACMSGHDR *cmsgptr = WSA_CMSG_FIRSTHDR(&hdr); cmsgptr != NULL; cmsgptr = WSA_CMSG_NXTHDR(&hdr, cmsgptr))
+			if (pspIov[i].iov_base == 0 || pspIov[i].iov_len == 0)
 			{
-				cmsgptr->cmsg_type = convertCMsgTypePSP2Host(cmsgptr->cmsg_type, cmsgptr->cmsg_level);
-				cmsgptr->cmsg_level = convertSockoptLevelPSP2Host(cmsgptr->cmsg_level);
-			}
-		}
-#else
-		hdr.msg_control = (char *)chdr; // (char*)pspCmsghdr;
-		hdr.msg_controllen = pspMsghdr->msg_controllen;
-		// Note: Many existing implementations of CMSG_FIRSTHDR never look at msg_controllen and just return the value of cmsg_control.
-		if (pspMsghdr->msg_controllen >= sizeof(InetCmsghdr))
-		{
-			for (cmsghdr *cmsgptr = CMSG_FIRSTHDR(&hdr); cmsgptr != NULL; cmsgptr = CMSG_NXTHDR(&hdr, cmsgptr))
-			{
-				cmsgptr->cmsg_type = convertCMsgTypePSP2Host(cmsgptr->cmsg_type, cmsgptr->cmsg_level);
-				cmsgptr->cmsg_level = convertSockoptLevelPSP2Host(cmsgptr->cmsg_level);
-			}
-		}
-#endif
-	}
-	// Flags (ie. PSP_NET_INET_MSG_OOB) might need to be converted to be cross-platform
-#if defined(_WIN32)
-	hdr.dwFlags = convertMSGFlagsPSP2Host(pspMsghdr->msg_flags & ~PSP_NET_INET_MSG_DONTWAIT) | MSG_NOSIGNAL;
-#else
-	hdr.msg_flags = convertMSGFlagsPSP2Host(pspMsghdr->msg_flags & ~PSP_NET_INET_MSG_DONTWAIT) | MSG_NOSIGNAL;
-#endif
-	unsigned long sent = 0;
-	bool isBcast = isBroadcastIP(saddr.in.sin_addr.s_addr);
-	// Broadcast/Multicast, use real broadcast/multicast if there is no one in peerlist
-	if (isBcast && getActivePeerCount() > 0)
-	{
-		// Acquire Peer Lock
-		peerlock.lock();
-		SceNetAdhocctlPeerInfo *peer = friends;
-		for (; peer != NULL; peer = peer->next)
-		{
-			// Does Skipping sending to timed out friends could cause desync when players moving group at the time MP game started?
-			if (peer->last_recv == 0)
 				continue;
-
-			saddr.in.sin_addr.s_addr = peer->ip_addr;
-#if defined(_WIN32)
-			int result = WSASendMsg(inetSock->sock, &hdr, flgs | MSG_NOSIGNAL, &sent, NULL, NULL);
-			if (static_cast<int>(sent) > retval)
-				retval = sent;
-#else
-			size_t result = sendmsg(inetSock->sock, &hdr, flgs | MSG_NOSIGNAL);
-			if (static_cast<int>(result) > retval)
-				retval = result;
-#endif
-			if (retval != SOCKET_ERROR)
-			{
-				DEBUG_LOG(Log::sceNet, "SendMsg(BC): Address = %s, Port = %d", ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
 			}
-			else
-			{
-				DEBUG_LOG(Log::sceNet, "SendMsg(BC): Socket error %d", socket_errno);
-			}
-		}
-		// Free Peer Lock
-		peerlock.unlock();
-		// TODO: Calculate number of bytes supposed to be sent
-		retval = std::max(retval, 0); // Broadcast always success?
-	}
-	// Unicast or real broadcast/multicast
-	else
-	{
-		// FIXME: On non-Windows(including PSP too?) broadcast to INADDR_BROADCAST(255.255.255.255) might not be received by the sender itself when binded to specific IP (ie. 192.168.0.2) or INADDR_BROADCAST.
-		//        Meanwhile, it might be received by itself when binded to subnet (ie. 192.168.0.255) or INADDR_ANY(0.0.0.0).
-		/*if (isBcast) {
-			// TODO: Replace Broadcast with Multicast to be more consistent across platform
-			// Replace Limited Broadcast(255.255.255.255) with Direct Broadcast(ie. 192.168.0.255) for accurate targetting when there are multiple interfaces, to avoid receiving it's own broadcasted data through IP 169.254.x.x on Windows (which is not recognized as it's own IP by the game)
-			// Get Local IP Address
-			sockaddr_in sockAddr{};
-			getLocalIp(&sockAddr);
-			// Change the last number to 255 to indicate a common broadcast address (the accurate way should be: ip | (~subnetmask))
-			((u8*)&sockAddr.sin_addr.s_addr)[3] = 255;
-			saddr.in.sin_addr.s_addr = sockAddr.sin_addr.s_addr;
-			DEBUG_LOG(Log::sceNet, "SendMsg(BC): Address Replacement = %s", ip2str(saddr.in.sin_addr).c_str());
-		}*/
-#if defined(_WIN32)
-		int result = WSASendMsg(inetSock->sock, &hdr, flgs | MSG_NOSIGNAL, &sent, NULL, NULL);
-		if (result != SOCKET_ERROR)
-			retval = sent;
-#else
-		retval = sendmsg(inetSock->sock, &hdr, flgs | MSG_NOSIGNAL);
-#endif
-	}
-	free(chdr);
-	free(iov);
-	/*  // Example with 1 Msg buffer and without CMsg
-		msghdr msg;
-		iovec iov[1];
-		int buflen = pspMsghdr->msg_iovlen;
-		char* buf = (char*)malloc(buflen);
-
-		memset(&msg, 0, sizeof(msg));
-		msg.msg_iov = iov;
-		msg.msg_iovlen = 1;
-		iov[0].iov_base = buf;
-		iov[0].iov_len = buflen;
-
-		retval = sendmsg(inetSock->sock, &msg, flags);
-		free(buf);
-	*/
-	if (retval < 0)
-	{
-		int errorno = convertInetErrnoHost2PSP(socket_errno);
-		_sce_pspnet_set_thread_errno(errorno);
-		if (errorno == ERROR_INET_EAGAIN)
-		{
-			return hleLogDebug(Log::sceNet, retval, "EAGAIN");
-		}
-		else
-		{
-			return hleLogError(Log::sceNet, retval);
+			const char *piece = (const char *)Memory::GetPointerOrException(pspIov[i].iov_base);
+			gathered.insert(gathered.end(), piece, piece + pspIov[i].iov_len);
 		}
 	}
-	return hleLogInfo(Log::sceNet, retval); // returns number of bytes sent?
+	const SceNetInetSockaddr *to = pspMsghdr->msg_name != 0 ? (const SceNetInetSockaddr *)Memory::GetPointerOrException(pspMsghdr->msg_name) : nullptr;
+	const int tolen = (int)pspMsghdr->msg_namelen;
+	const u32 hostFlags = flags | PSP_NET_INET_MSG_DONTWAIT;
+	// A stream sends to its peer: tcp_usrreq PRU_SEND does not read the name.
+	const bool stream = inetSock->type == PSP_NET_INET_SOCK_STREAM || inetSock->type == PSP_NET_INET_SOCK_STREAM2;
+	int sent = __NetInetRunInline(NetOpClass::Send, [&]() -> int {
+		if (stream || !to)
+			return inetSock->send(gathered.data(), (int)gathered.size(), hostFlags);
+		return inetSock->sendto(gathered.data(), (int)gathered.size(), hostFlags, to, tolen);
+	});
+	return hleLogDebug(Log::sceNet, sent);
 }
 
 // Similar to POSIX's recvmsg or Mswsock's WSARecvMsg? Are their packets compatible one another?
@@ -1840,18 +1697,10 @@ int sceNetInetGetUdpcbstat(u32 cbStatLenPtr, u32 cbStatPtr) {
 				lastCbStat->next.ptr = stat_list.ptr;
             stat_list->next = 0;
 
-			// FIXME: netintr is suppose to be allowed to modify this data? this lock prevents that.
-    		std::lock_guard<std::mutex> buffers(inetSock->buffer_lock);
-			u32 tx_count = 0;
-			// Count all packets that haven't received an ACK (retranmissions still occuring)
-			for (const auto& [seq, pkt] : inetSock->tx_buffer)
-				if (!pkt.seq_ack) tx_count += pkt.len;
-			stat_list->data.sndCc = tx_count;
-			u32 rx_count = 0;
-			// Count all data not yet received
-			for (const auto& [seq, pkt] : inetSock->rx_buffer)
-				rx_count += pkt.len;
-			stat_list->data.rcvCc = rx_count;
+			// A datagram is on the wire before the send returns. The receive buffer is counted
+			// as the firmware counts it (sockaddr included).
+			stat_list->data.sndCc = 0;
+			stat_list->data.rcvCc = inetSock->rcvCc;
 
 			stat_list->data.local_ip = inetSock->src.host.sin_addr.s_addr;
 			stat_list->data.local_port = inetSock->src.host.sin_port;
@@ -1895,24 +1744,26 @@ int sceNetInetGetTcpcbstat(u32 cbStatLenPtr, u32 cbStatPtr) {
 				lastCbStat->next.ptr = stat_list.ptr;
             stat_list->next = 0;
 			
-			// FIXME: netintr is suppose to be allowed to modify this data? this lock prevents that.
-    		std::lock_guard<std::mutex> buffers(inetSock->buffer_lock);
-			u32 tx_count = 0;
-			// Count all packets that haven't received an ACK (retranmissions still occuring)
-			for (const auto& [seq, pkt] : inetSock->tx_buffer)
-				if (!pkt.seq_ack) tx_count += pkt.len;
-			stat_list->data.sndCc = tx_count;
-			u32 rx_count = 0;
-			// Count all data not yet received
-			for (const auto& [seq, pkt] : inetSock->rx_buffer)
-				rx_count += pkt.len;
-			stat_list->data.rcvCc = rx_count;
-
-			stat_list->data.local_ip = inetSock->src.host.sin_addr.s_addr;
-			stat_list->data.local_port = inetSock->src.host.sin_port;
-			stat_list->data.dest_ip = inetSock->dst.host.sin_addr.s_addr;	// Should naturally default to 0
-			stat_list->data.dest_port = inetSock->dst.host.sin_port;		// Should naturally default to 0
-			stat_list->data.tcp_state = (u16)inetSock->tcp_state;
+			// Type 10 is answered from its control block and socket buffers. A type-1 socket's
+			// are the host's: its buffer counts read 0 and its state is what its calls imply.
+			InetTcp::ConnInfo info;
+			if (inetSock->type == PSP_NET_INET_SOCK_STREAM2 && g_socketManager.Tcp().GetInfo(inetSock->tcpConn, &info)) {
+				stat_list->data.sndCc = info.sndCc;
+				stat_list->data.rcvCc = info.rcvCc;
+				stat_list->data.local_ip = info.localAddr;
+				stat_list->data.local_port = htons(info.localPort);
+				stat_list->data.dest_ip = info.peerAddr;
+				stat_list->data.dest_port = htons(info.peerPort);
+				stat_list->data.tcp_state = (u16)info.state;
+			} else {
+				stat_list->data.sndCc = 0;
+				stat_list->data.rcvCc = 0;
+				stat_list->data.local_ip = inetSock->src.host.sin_addr.s_addr;
+				stat_list->data.local_port = inetSock->src.host.sin_port;
+				stat_list->data.dest_ip = inetSock->dst.host.sin_addr.s_addr;	// Should naturally default to 0
+				stat_list->data.dest_port = inetSock->dst.host.sin_port;		// Should naturally default to 0
+				stat_list->data.tcp_state = (u16)inetSock->tcpState;
+			}
         }
         count++;
 		lastCbStat = stat_list; // Cache shit stat_list for next InetSock

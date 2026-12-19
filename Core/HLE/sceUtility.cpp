@@ -1601,11 +1601,13 @@ static int sceUtilityNpSigninShutdownStart() {
 	{
 		npAuthServer = npSigninDialog->GetServer();
 
-		WARN_LOG(Log::sceNet, "Creating P2P Socket");
-		// NOTE: This socket does not register as a virtual socket, but carries all virtual traffic
-		if (g_socketManager.CreateP2PSocket() == INVALID_SOCKET)
+		WARN_LOG(Log::sceNet, "Opening the signaling port");
+		// NOTE: The port's host socket is no emulated socket of its own, but carries all virtual traffic
+		if (!g_socketManager.OpenSignalingPort())
 			return hleLogError(Log::sceNet, SCE_NP_SIGNALING_ERROR_TOO_MANY_CONN, "P2P Socket could not be created");
 
+		// The old agent goes first: its sockets hold the system slots the new one needs.
+		sigServer.reset();
 		sigServer = net::InitSigAgent();
 		if (!sigServer || !sigServer->IsInitialized())
 			return hleLogError(Log::sceNet, SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND, "UPnP Signaling agent could not be started");

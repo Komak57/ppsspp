@@ -63,26 +63,6 @@ static const int NETINET_FAIL_US       = 4;   // error, EOF, or nothing availabl
 static const int NETINET_RESUME_POLL_US = 200;
 static const int NETINET_IDLE_POLL_US = 200;
 
-// P2P session table (firmware DAT_00035a94 registry equivalent). Owned by
-// sceNetInet as a module global. Higher layers (e.g. the signaling agent)
-// register peers DOWN into it; sceNetInet consults it to decide P2P routing.
-// sceNetInet itself must never depend on the signaling/NP layer - this is the
-// one-way seam that keeps it a standalone socket system.
-//
-// A peer is its real UDP endpoint, address and port both in network order, as in the firmware
-// (pspnet_inet FUN_0001eae0 looks a destination up by address and port). The game is given the
-// same endpoint by sceNpMatching2SignalingGetConnectionStatus and hands it back when it sends
-// or connects, so two peers behind one public address differ by port.
-void RegisterSessionPeer(u32 addr, u16 port);
-void UnregisterSessionPeer(u32 addr, u16 port);
-// Any peer at this address.
-bool IsSessionPeer(u32 addr);
-bool IsSessionPeerEndpoint(u32 addr, u16 port);
-// The real UDP port to reach the peer at addr that the caller knows as portHint (0 is
-// SCE_SIGN_PORT, as in the firmware). When no peer has that port, the only peer at the address
-// is taken to be meant. 0 if there is no peer there, or no telling which.
-u16 ResolveSessionPeerPort(u32 addr, u16 portHint);
-
 void __NetInetShutdown();
 // CoreTiming event used to apply async-op results on the emu thread (worker
 // threads must never resume PSP threads directly - scheduler isn't thread-safe)
