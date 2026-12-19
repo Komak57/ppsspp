@@ -100,6 +100,20 @@ bool PSPNpSigninDialog::EnsureConnected() {
 		}
 		return false;
 	case NpConnectState::Failed:
+		// The other agent speaks what the server announced: start over with it, silently. The
+		// announced version is recorded by now, so NpCreateAuthAgent() picks the matching one.
+		if (error == NpConnectError::VersionMismatch && !versionRetried_) {
+			const u32 version = server->ServerVersion();
+			const bool supported = version == net::RPCN::GetVersion() || (g_Config.bInfraRpcnBeta && version == net::RPCNBeta::GetVersion());
+			if (supported) {
+				versionRetried_ = true;
+				INFO_LOG(Log::sceNet, "Server speaks RPCN v%u, reconnecting with the agent for it", version);
+				server = NpCreateAuthAgent();
+				connectTime_ = now;
+				NpConnectBegin(server);
+				return false;
+			}
+		}
 		failMessage = ConnectFailMessage(error, server.get());
 		Transition(SigninStage::FAIL);
 		return false;
@@ -159,6 +173,7 @@ int PSPNpSigninDialog::Init(u32 paramAddr) {
 	// Initialize default selection pointers
 	InitForms();
 	server = NpCreateAuthAgent();
+	versionRetried_ = false;
 	StartFade(true);
 	return 0;
 }
@@ -304,7 +319,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 			PPGeDrawRect(0, 0, 480, 272, CalcFadedColor(0xC0C8B2AC));
 			DrawBanner();
 			DrawIndicator();
-			DisplayMessage2(di->T("SigninPleaseWait", "Requesting Verification."));
+			DisplayMessage2(di->T("RequestingVerification", "Requesting Verification."));
 			DisplayButtons(DS_BUTTON_CANCEL, di->T("Cancel"));
 			if (IsButtonPressed(cancelButtonFlag)) {
 				Transition(SigninStage::CANCELLED);
@@ -372,7 +387,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 			PPGeDrawRect(0, 0, 480, 272, CalcFadedColor(0xC0C8B2AC));
 			DrawBanner();
 			DrawIndicator();
-			DisplayMessage2(di->T("SigninPleaseWait", "Requesting Password Reset."));
+			DisplayMessage2(di->T("RequestingPasswordReset", "Requesting Password Reset."));
 			DisplayButtons(DS_BUTTON_CANCEL, di->T("Cancel"));
 			if (IsButtonPressed(cancelButtonFlag)) {
 				Transition(SigninStage::CANCELLED);
@@ -438,7 +453,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 			PPGeDrawRect(0, 0, 480, 272, CalcFadedColor(0xC0C8B2AC));
 			DrawBanner();
 			DrawIndicator();
-			DisplayMessage2(di->T("SigninPleaseWait", "Registerring your new account..."));
+			DisplayMessage2(di->T("RegisteringAccount", "Registering your new account..."));
 			DisplayButtons(DS_BUTTON_CANCEL, di->T("Cancel"));
 			if (IsButtonPressed(cancelButtonFlag)) {
 				Transition(SigninStage::CANCELLED);
@@ -586,7 +601,8 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 			PPGeDrawRect(0, 0, 480, 272, CalcFadedColor(0xC0C8B2AC));
 			DrawBanner();
 			DrawLogo();
-			DisplayMessage2(di->T("Notice", failMessage)); // or noticeMessage_
+			// Built at runtime, so it is shown as is: a language key would replace it.
+			DisplayMessage2(failMessage);
 			DisplayButtons(DS_BUTTON_OK, di->T("Confirm"));
 			if (IsButtonPressed(okButtonFlag)) {
 				Transition(noticeNextStage_);
@@ -604,7 +620,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 			// Reset all forms
 			InitForms();
 			DrawLogo();
-			DisplayMessage2(di->T("PleaseWait", failMessage));
+			DisplayMessage2(failMessage);
 			DisplayButtons(DS_BUTTON_OK, di->T("Confirm"));
 			DisplayButtons(DS_BUTTON_CANCEL, di->T("Cancel"));
 			if (IsButtonPressed(okButtonFlag)) {
@@ -617,7 +633,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 			}
 			break;
 		case SigninStage::CANCELLED:
-			DisplayMessage2(di->T("PleaseWait", "Cancelling..."));
+			DisplayMessage2(di->T("Cancelling", "Cancelling..."));
 			if (now - lastTime > NP_RUNNING_DELAY_US) {
 				request.common.result = SCE_UTILITY_DIALOG_RESULT_ABORT;
 				request.npSigninStatus = NP_SIGNIN_STATUS_CANCELED;
@@ -625,7 +641,7 @@ int PSPNpSigninDialog::Update(int animSpeed) {
 			}
 			break;
 		case SigninStage::SHUTDOWN:
-			DisplayMessage2(di->T("PleaseWait", "Exiting..."));
+			DisplayMessage2(di->T("Exiting", "Exiting..."));
 			request.common.result = SCE_UTILITY_DIALOG_RESULT_ABORT;
 			request.npSigninStatus = NP_SIGNIN_STATUS_FAILED;
 			ChangeStatus(SCE_UTILITY_STATUS_FINISHED, NP_SHUTDOWN_DELAY_US);

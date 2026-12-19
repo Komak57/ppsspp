@@ -504,6 +504,8 @@ static void ClearFailedGPUBackends() {
 	File::Delete(failedBackendsFile);
 }
 
+static bool InputBoxFallback(int requestId, const std::string &title, const std::string &defaultValue, bool passwordMasking);
+
 void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineOptions, const char *savegame_dir, const char *external_dir, const char *cache_dir) {
 	net::Init();  // This needs to happen before we load the config. So on Windows we also run it in Main. It's fine to call multiple times.
 
@@ -801,6 +803,7 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 	ApplyAchievementsHostOverride();
 
 	g_screenManager = new ScreenManager();
+	g_requestManager.SetInputBoxFallback(&InputBoxFallback);
 	if (g_Config.memStickDirectory.empty()) {
 		INFO_LOG(Log::System, "No memstick directory! Asking for one to be configured.");
 		g_screenManager->switchScreen(new LogoScreen(AfterLogoScreen::MEMSTICK_SCREEN_INITIAL_SETUP));
@@ -1817,6 +1820,50 @@ void System_PostUIMessage(UIMessage message, std::string_view param) {
 	pendingMessage.message = message;
 	pendingMessage.value = param;
 	pendingMessages.push_back(pendingMessage);
+}
+
+// Stands in for the system's text input dialog where there is none: the popup the settings
+// use, with its soft keyboard. The request is answered when the popup closes.
+struct InputBoxFallbackValue {
+	std::string value;
+};
+
+class InputBoxFallbackScreen : private InputBoxFallbackValue, public UI::TextEditPopupScreen {
+public:
+	InputBoxFallbackScreen(int requestId, const std::string &title, const std::string &defaultValue, bool passwordMasking)
+		: InputBoxFallbackValue{defaultValue}, UI::TextEditPopupScreen(&value, "", title, 256), requestId_(requestId) {
+		SetPasswordMasking(passwordMasking);
+	}
+
+	const char *tag() const override { return "InputBoxFallback"; }
+
+protected:
+	void OnCompleted(DialogResult result) override {
+		UI::TextEditPopupScreen::OnCompleted(result);
+		if (result == DR_OK) {
+			g_requestManager.PostSystemSuccess(requestId_, value);
+		} else {
+			g_requestManager.PostSystemFailure(requestId_);
+		}
+	}
+
+private:
+	int requestId_;
+};
+
+static bool InputBoxFallback(int requestId, const std::string &title, const std::string &defaultValue, bool passwordMasking) {
+	if (!g_screenManager) {
+		return false;
+	}
+	// Requests come from the emulator thread too (the PSP's dialogs). Screens are the main thread's.
+	System_RunOnMainThread([=]() {
+		if (g_screenManager) {
+			g_screenManager->push(new InputBoxFallbackScreen(requestId, title, defaultValue, passwordMasking));
+		} else {
+			g_requestManager.PostSystemFailure(requestId);
+		}
+	});
+	return true;
 }
 
 void System_RunOnMainThread(std::function<void()> func) {

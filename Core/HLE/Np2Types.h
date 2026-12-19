@@ -870,13 +870,16 @@ struct SceNpMatching2JoinedSessionInfo
 	CellRtcTick joinDate;
 };
 
-// User information
+// User information: one 0x40-byte entry of what GetUserInfoList answers with (np_matching2.prx
+// 0x1432c, 0x76f4). The entries are one array, each also pointing to the next, and the rooms a
+// user is in are an array of their own.
 struct SceNpMatching2UserInfo
 {
+	PSPPointer<SceNpMatching2UserInfo> next;
 	SceNpUserInfo2 userInfo;
 	PSPPointer<SceNpMatching2BinAttr> userBinAttr;
 	u32 userBinAttrNum;
-	SceNpMatching2JoinedSessionInfo joinedSessionInfo;
+	PSPPointer<SceNpMatching2JoinedSessionInfo> joinedSessionInfo;
 	u32 joinedSessionInfoNum;
 };
 
@@ -1181,22 +1184,23 @@ struct SceNpMatching2GetUserInfoListRequest
 // User information list acquisition response data
 struct SceNpMatching2GetUserInfoListResponse
 {
-	PSPPointer<PSPList<SceNpMatching2UserInfo>> userInfo;
+	PSPPointer<SceNpMatching2UserInfo> userInfo;
 	u32 userInfoNum;
 };
 
-// CAUTION! PSP 6.6.0 np_matching2.prx defines this as 0x10,
-//   with a struct at offset 0 containing a relevant value at offset 0x9c
-//   This is not used in current test games, and may not be relevant.
-// External room member data list request parameter
+// External room member data list request parameter: the room id and nothing else
+// (np_matching2.prx 0x2a74 and 0x5a80 read these 8 bytes only). The 0x18-byte block with a
+// pointer at +0 and a list at +0x10 is the library's own copy of it (0x193ac): the context, the
+// room id at +8, and the user attributes to ask the server for, which it works out from the
+// context's option flags (+0x9c).
 struct SceNpMatching2GetRoomMemberDataExternalListRequest
 {
-	PSPPointer<u8[0xa0]> attrs; // important 4-byte value at 0x9c
-	u32 attrNum;
 	SceNpMatching2RoomId roomId;
 };
 
-// External room member data list request response data
+// External room member data list request response data (np_matching2.prx 0x16cb4, 0x93a8).
+// The members are one array of 0x40-byte entries, each also pointing to the next (0x9fb4);
+// both fields are zero for a room the server lists nobody in.
 struct SceNpMatching2GetRoomMemberDataExternalListResponse
 {
 	PSPPointer<SceNpMatching2RoomMemberDataExternal> roomMemberDataExternal;
@@ -1481,11 +1485,12 @@ struct SceNpMatching2GetRoomMemberDataInternalListResponse
 	u32 membersNum;
 };
 
-// Signaling option parameter setting request parameter
+// Signaling option parameter setting request parameter: the options are in the request itself,
+// 8 bytes after the room id (np_matching2.prx 0x19228 copies them from +8).
 struct SceNpMatching2SetSignalingOptParamRequest
 {
 	SceNpMatching2RoomId roomId;
-	PSPPointer<SceNpMatching2SignalingOptParam> sigOptParam;
+	SceNpMatching2SignalingOptions sigOptParam;
 };
 
 // Request parameters for obtaining Ping information

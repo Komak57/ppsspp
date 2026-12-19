@@ -471,7 +471,6 @@ SOURCES_CXX += \
 	$(EXTDIR)/armips/Parser/Parser.cpp \
 	$(EXTDIR)/armips/Parser/Tokenizer.cpp
 
-INCFLAGS += -I$(EXTDIR)/flatbuffers/include
 INCFLAGS += -I$(EXTDIR)/nanopb
 COREFLAGS += -DPB_ENABLE_MALLOC=1
 
@@ -865,6 +864,10 @@ SOURCES_CXX += \
 	       $(COREDIR)/HLE/KUBridge.cpp \
 	       $(COREDIR)/HLE/NetInetConstants.cpp \
 	       $(COREDIR)/HLE/SocketManager.cpp \
+	       $(COREDIR)/HLE/InetPort.cpp \
+	       $(COREDIR)/HLE/InetConnDgram.cpp \
+	       $(COREDIR)/HLE/InetStream.cpp \
+	       $(COREDIR)/HLE/InetPeerRegistry.cpp \
 	       $(COREDIR)/HLE/Plugins.cpp \
 	       $(COREDIR)/HLE/sceSha256.cpp \
 	       $(COREDIR)/HLE/sceSircs.cpp \
@@ -1025,6 +1028,14 @@ SOURCES_CXX += \
 		   $(COREDIR)/Net/Buffer.cpp \
 		   $(COREDIR)/Net/NPAgent.cpp \
 		   $(COREDIR)/Net/InfraServerList.cpp \
+		   $(COREDIR)/Net/InetDropLog.cpp \
+		   $(COREDIR)/Net/InetCrypto.cpp \
+		   $(COREDIR)/Net/NpSigNat.cpp \
+		   $(COREDIR)/Net/InetFrame.cpp \
+		   $(COREDIR)/Net/tcp/TcpEngine.cpp \
+		   $(COREDIR)/Net/tcp/TcpInput.cpp \
+		   $(COREDIR)/Net/tcp/TcpOutput.cpp \
+		   $(COREDIR)/Net/tcp/TcpSubr.cpp \
 		   $(COREDIR)/Net/NPAgents/PSN.cpp \
 		   $(COREDIR)/Net/NPAgents/FakePSN.cpp \
 		   $(COREDIR)/Net/NPAgents/RPCN.cpp \

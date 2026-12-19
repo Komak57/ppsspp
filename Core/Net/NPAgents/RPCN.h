@@ -3,10 +3,10 @@
 #include "Core/Net/NPAgent.h"
 
 namespace net {
-	// Everything PPSSPP does with an RPCN server, for the one protocol version GetVersion() names.
+	// A copy of RPCN that is taken to the next protocol version first. See RPCN.h.
 	class RPCN {
 	public:
-		static u32 GetVersion() { return 27; }
+		static u32 GetVersion() { return 34; }
 
 		// The ids this version of the protocol gives its commands and notifications.
 		enum class CommandType : u16
@@ -14,6 +14,7 @@ namespace net {
 			Login,
 			Terminate,
 			Create,
+			Delete,
 			SendToken,
 			SendResetToken,
 			ResetPassword,
@@ -72,6 +73,11 @@ namespace net {
 			GetRoomInfoGUI,
 			QuickMatchGUI,
 			SearchJoinRoomGUI,
+			GetRoomMemberDataExternalList,
+			UnlockTrophy,
+			SyncTrophies,
+			DeleteTrophies,
+			GetTss,
 		};
 
 		enum class NotificationType : u16
@@ -177,6 +183,8 @@ namespace net {
 			int GetUserInfoList_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpUserInfoList& list, int errorCode);
 			int GetRoomDataExternalList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomDataExternalListRequest* req) override;
 			int GetRoomDataExternalList_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp);
+			int GetRoomMemberDataExternalList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2RoomId roomId) override;
+			int GetRoomMemberDataExternalList_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp);
 
 			void start_read_thread() override;
 			void stop_read_thread() override;
@@ -234,6 +242,8 @@ namespace net {
 			int GetWorldInfo_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp);
 			bool RequestTicket(const NpTicketRequest& request, NpTicketCallback cb) override;
 			bool RequestTicket_Reply(u64 uid, RPCNResponse resp);
+			bool GetTss(const SceNpCommunicationId& commId, int slot, NpTssCallback cb) override;
+			bool GetTss_Reply(u64 uid, RPCNResponse resp);
 
 			NPAgentType GetAuthType() const override { return NPAgentType::RPCN; }
 			bool IsLoggedIn() const override { return loggedIn; }
@@ -242,6 +252,7 @@ namespace net {
 			addrinfo* SignalingServer() override;
 			std::vector<u8> SignalingPing() override;
 			bool SignalingPong(const std::vector<u8>& msg, u32* addr, u16* port) override;
+			std::vector<u8> SignalingProbe() override;
 			void start_read_thread();
 			void stop_read_thread();
 
@@ -278,6 +289,7 @@ namespace net {
 
 			std::map<u64, NpCallback> pending;
 			std::map<u64, NpTicketCallback> pendingTickets;  // guarded by buffer_mutex
+			std::map<u64, NpTssCallback> pendingTss;  // guarded by buffer_mutex
 			std::unordered_map<u64, RPCNResponse> notifications;
 		};
 	};

@@ -303,6 +303,25 @@ namespace net {
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetUserInfoList, SCE_NP_MATCHING2_OKAY, NpMatching2Cache::CopyUserInfoList(NpUserInfoList{}, false, false));
 	}
 
+	// Answered from the room as we keep it.
+	int FakePSN::Matching::GetRoomMemberDataExternalList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2RoomId roomId) {
+		if (!cache.Exists(roomId)) {
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataExternalList, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM, 0);
+		}
+		NpRoomMemberDataExternalList list;
+		for (const NpRoomMemberDataInternal& member : cache.GetMembers(roomId)) {
+			NpRoomMemberDataExternal external;
+			external.userInfo = member.userInfo;
+			external.joinDate = member.joinDate;
+			external.role = (member.flagAttr & SCE_NP_MATCHING2_ROOMMEMBER_FLAG_ATTR_OWNER) ? SCE_NP_MATCHING2_ROLE_OWNER : SCE_NP_MATCHING2_ROLE_MEMBER;
+			list.members.push_back(external);
+		}
+		const auto context = ctx.find(ctxId);
+		const bool name = context != ctx.end() && context->second->include_onlinename;
+		const bool avatar = context != ctx.end() && context->second->include_avatarurl;
+		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataExternalList, SCE_NP_MATCHING2_OKAY, NpMatching2Cache::CopyRoomMemberDataExternalList(list, name, avatar));
+	}
+
 	int FakePSN::Matching::RequestSignalingInfo(std::string npid, u32 conn_id, bool isNetInfo) {
 		return 0;
 	}

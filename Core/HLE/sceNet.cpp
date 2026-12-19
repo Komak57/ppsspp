@@ -54,6 +54,7 @@
 #include "Core/HLE/sceNetApctl.h"
 #include "Core/HLE/sceNp.h"
 #include "Core/HLE/sceNetInet.h"
+#include "Core/HLE/InetPort.h"
 #include "Core/HLE/sceNetResolver.h"
 #include "Core/HLE/NetAdhocCommon.h"
 #include "Core/HLE/sceKernelEventFlag.h"
@@ -110,7 +111,8 @@ SceUID SceNetCalloutThreadID = -1;
 SceUID SceNetCalloutEventFlagID = -1;
 PSPPointer<u32> SceNetCalloutEventBits;
 PSPPointer<u32> SceNetCalloutEventTimeout;
-static const u32 CALLOUT_INTERVAL_US = 50000; // retransmit sweep cadence (BASE_RTO/2-ish)
+// SceNetCallout's sleep when no timer says otherwise: the shorter of the two TCP timer periods.
+static const u32 CALLOUT_INTERVAL_US = 200000;
 // PSP-memory scratch backing the PSPPointers above: [0]=netintr bits, [4]=callout bits, [8]=callout timeout
 static u32 netintrScratchAddr = 0;
 static void __NetintrDriver(u64 userdata, int cyclesLate);
@@ -899,6 +901,17 @@ void __NetApctlCallbacks()
 		case PSP_NET_APCTL_EVENT_GET_IP:
 			newState = PSP_NET_APCTL_STATE_GOT_IP;
 			NetApctl_InitInfo(netApctlInfoId);
+			// The game still gets GOT_IP either way; this only decides the latest
+			// config (OFW latest_id) and netconf auto-connect.
+			if (const NetApctlConfig *conf = NetApctlGetConf(netApctlInfoId)) {
+				if (const char *problem = NetApctlConfProblem(*conf)) {
+					WARN_LOG(Log::sceNet, "Net config %d ('%s') connected without a usable adapter (%s)", netApctlInfoId, conf->cnf_name.c_str(), problem);
+					NetApctlSetAutoConnect(false, problem);
+				} else {
+					NetApctlSetLatestConf(netApctlInfoId);
+					NetApctlSetAutoConnect(true, "connected");
+				}
+			}
 			break;
 
 		case PSP_NET_APCTL_EVENT_DISCONNECT_REQUEST:
@@ -1057,23 +1070,19 @@ static int sceNetTerm() {
 static void __NetintrDriver(u64 userdata, int cyclesLate) {
 	if (SceNetNetintrEventFlagID <= 0)
 		return;                          // torn down - stop rescheduling
-	SOCKET fd = g_socketManager.GetP2PSocket();
-	if (fd != INVALID_SOCKET) {
-		fd_set rd;
-		FD_ZERO(&rd);
-		FD_SET(fd, &rd);
-		timeval zero{0, 0};
-		if (select((int)fd + 1, &rd, nullptr, nullptr, &zero) > 0)
-			__KernelSetEventFlag(SceNetNetintrEventFlagID, NETINTR_BIT_RX);
+	// Stands in for the WLAN receive interrupt: any open UDP port with a datagram waiting.
+	if (g_inetPorts.AnyReadable()) {
+		__KernelSetEventFlag(SceNetNetintrEventFlagID, NETINTR_BIT_RX);
 	}
 	CoreTiming::ScheduleEvent(usToCycles(NETINTR_DRIVER_POLL_US), netintrDriverEvent, 0);
 }
 
 void __NetintrDrain() {
 	const u32 bits = *SceNetNetintrEventBits;
-	if ((bits & NETINTR_BIT_RX) && g_socketManager.GetP2PSocket() != INVALID_SOCKET) {
-		while (g_socketManager.P2PRecv()) ; // drain all received packets
+	if (bits & NETINTR_BIT_RX) {
+		g_socketManager.PumpPorts(); // drain every port into its sockets
 	}
+	g_socketManager.TakeStreamWake(); // the drain below is the wake
 	*SceNetNetintrEventBits = 0; // consumed; don't re-drain on a spurious wake
 
 	// The sowakeup analog: let whatever was waiting on this data go now instead of at the next
@@ -1082,8 +1091,8 @@ void __NetintrDrain() {
 }
 
 // Net Interrupt Thread (firmware: "SceNetNetintr", pspnet.prx FUN_000024c8)
-// Woken by the driver event when p2p data arrives; drains the transport socket
-// into the virtual sockets, wakes any parked receivers, then parks again.
+// Woken by the driver event when a datagram arrives on any open UDP port; drains the
+// ports into the sockets, wakes any parked receivers, then parks again.
 int SceNetNetintrThread() {
 	// Teardown: flag deleted/invalidated (previous wait errored) or shutdown bit set.
 	if (SceNetNetintrEventFlagID <= 0 || (*SceNetNetintrEventBits & NETINTR_BIT_SHUTDOWN))
@@ -1101,17 +1110,22 @@ int SceNetNetintrThread() {
 	// 0x20/0x40 (secondary family) here - no emulated NIC lifecycle, so unused.
 }
 
-// InetSock re-send transmission thread for lost packets
-// (firmware: "SceNetCallout" - the timer engine; retransmission is timer work)
+// The timer thread (firmware: "SceNetCallout", pspnet.prx FUN_00003cfc). pspnet_inet hangs its
+// two protocol timers on it: pffasttimo every 200 ms and pfslowtimo every 500 ms, which are
+// all of TCP's timing (delayed ACKs, retransmission, connect and keepalive timeouts, 2MSL).
+// The thread's waits are in emulated time, so the timers are too.
 int SceNetCalloutThread() {
 	if (SceNetCalloutEventFlagID <= 0 || (*SceNetCalloutEventBits & CALLOUT_BIT_SHUTDOWN))
 		return hleCall(ThreadManForUser, int, sceKernelExitDeleteThread, 0);
 
-	g_socketManager.RetransmitSweep();
+	const u32 untilNextUs = g_socketManager.StreamTimers();
+	// A timer can end a sleep (a connect that timed out, a peer that stopped answering).
+	if (g_socketManager.TakeStreamWake())
+		__NetInetDrainOps();
 
 	// The timeout arg is IN/OUT (kernel writes remaining time back) - rewrite it
 	// every iteration or the interval decays to zero.
-	*SceNetCalloutEventTimeout = CALLOUT_INTERVAL_US;
+	*SceNetCalloutEventTimeout = std::min(untilNextUs, CALLOUT_INTERVAL_US);
 	*SceNetCalloutEventBits = 0;
 	return hleCall(ThreadManForUser, int, sceKernelWaitEventFlag,
 		SceNetCalloutEventFlagID, (CALLOUT_BIT_KICK | CALLOUT_BIT_SHUTDOWN),
@@ -1752,8 +1766,19 @@ void NetApctlInfo::UpdateFromApctl(const SceNetApctlInfoInternal &info) {
 	sockaddr_in sockAddr{};
 	if (::inet_pton(AF_INET, info.ip, &sockAddr.sin_addr) == 1)
 		localAddr.store(sockAddr.sin_addr.s_addr);
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
+	if (localAddr.load() == INADDR_ANY) {
+		// The net config had no usable address: its adapter has no IPv4 address (or was not
+		// found), or a manual address does not parse. The socket layer needs the console's
+		// address (the source of a type-6 connect, the own-address rule of the peer registry,
+		// the address in the server keep-alive), so take the host's.
+		sockaddr_in host{};
+		if (getLocalIp(&host) == 0 && host.sin_addr.s_addr != INADDR_ANY) {
+			localAddr.store(host.sin_addr.s_addr);
+			WARN_LOG(Log::sceNet, "Net config has no usable IP address ('%s'): using the host's, %s", info.ip, ip2str(host.sin_addr).c_str());
+		} else {
+			WARN_LOG(Log::sceNet, "Net config has no usable IP address ('%s') and the host reports none", info.ip);
+		}
+	}
 	localPort.store(SCE_SIGN_PORT);
 	
 	if (::inet_pton(AF_INET, info.subNetMask, &sockAddr.sin_addr) == 1)
@@ -1778,6 +1803,9 @@ void NetApctlInfo::Reset() {
 	publicAddr.store(0);
 	publicPort.store(0);
 	natType.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_UNKNOWN);
+	natMappingType.store(0);
+	natPreserved.store(false);
+	natDelta.store(0);
 	upnpStatus.store(SCE_NP_SIGNALING_NETINFO_UPNP_STATUS_INVALID);
 	npportStatus.store(SCE_NP_SIGNALING_NETINFO_NPPORT_STATUS_OPEN);
 	latency.store(0);

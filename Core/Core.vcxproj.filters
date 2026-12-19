@@ -1378,6 +1378,18 @@
     <ClCompile Include="HLE\SocketManager.cpp">
       <Filter>HLE\Libraries</Filter>
     </ClCompile>
+    <ClCompile Include="HLE\InetPort.cpp">
+      <Filter>HLE\Libraries</Filter>
+    </ClCompile>
+    <ClCompile Include="HLE\InetConnDgram.cpp">
+      <Filter>HLE\Libraries</Filter>
+    </ClCompile>
+    <ClCompile Include="HLE\InetStream.cpp">
+      <Filter>HLE\Libraries</Filter>
+    </ClCompile>
+    <ClCompile Include="HLE\InetPeerRegistry.cpp">
+      <Filter>HLE\Libraries</Filter>
+    </ClCompile>
     <ClCompile Include="HLE\sceAac.cpp">
       <Filter>HLE\Libraries</Filter>
     </ClCompile>
@@ -1454,6 +1466,30 @@
       <Filter>Net</Filter>
     </ClCompile>
     <ClCompile Include="Net\HTTPS.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
+    <ClCompile Include="Net\InetDropLog.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
+    <ClCompile Include="Net\InetCrypto.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
+    <ClCompile Include="Net\NpSigNat.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
+    <ClCompile Include="Net\InetFrame.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
+    <ClCompile Include="Net\tcp\TcpEngine.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
+    <ClCompile Include="Net\tcp\TcpInput.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
+    <ClCompile Include="Net\tcp\TcpOutput.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
+    <ClCompile Include="Net\tcp\TcpSubr.cpp">
       <Filter>Net</Filter>
     </ClCompile>
     <ClCompile Include="Net\Buffer.cpp">
@@ -2336,6 +2372,18 @@
     <ClInclude Include="HLE\SocketManager.h">
       <Filter>HLE\Libraries</Filter>
     </ClInclude>
+    <ClInclude Include="HLE\InetPort.h">
+      <Filter>HLE\Libraries</Filter>
+    </ClInclude>
+    <ClInclude Include="HLE\InetConnDgram.h">
+      <Filter>HLE\Libraries</Filter>
+    </ClInclude>
+    <ClInclude Include="HLE\InetStream.h">
+      <Filter>HLE\Libraries</Filter>
+    </ClInclude>
+    <ClInclude Include="HLE\InetPeerRegistry.h">
+      <Filter>HLE\Libraries</Filter>
+    </ClInclude>
     <ClInclude Include="HLE\sceAac.h">
       <Filter>HLE\Libraries</Filter>
     </ClInclude>
@@ -2378,7 +2426,6 @@
     <ClInclude Include="HW\GranularMixer.h">
       <Filter>HW</Filter>
     </ClInclude>
-    <ClInclude Include="np2_structs_generated.h" />
     <ClInclude Include="HLE\NpTypes.h">
       <Filter>HLE</Filter>
     </ClInclude>
@@ -2413,6 +2460,24 @@
       <Filter>Net</Filter>
     </ClInclude>
     <ClInclude Include="Net\HTTPS.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\InetDropLog.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\InetCrypto.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\NpSigNat.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\InetFrame.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\tcp\TcpEngine.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\tcp\TcpVar.h">
       <Filter>Net</Filter>
     </ClInclude>
     <ClInclude Include="Net\Buffer.h">
@@ -2470,7 +2535,6 @@
       <Filter>Ext\libzip</Filter>
     </None>
     <None Include="..\assets\infra-dns.json" />
-    <None Include="np2_structs.fbs" />
   </ItemGroup>
   <ItemGroup>
     <Text Include="..\ext\sha1\CMakeLists.txt">

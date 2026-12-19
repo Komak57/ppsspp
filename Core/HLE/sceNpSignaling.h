@@ -32,6 +32,7 @@
 #include "Core/HLE/NpMatching2Cache.h"
 #include "Core/HLE/sceNetInet.h"
 #include "Core/HLE/SocketManager.h"
+#include "Core/Net/NpSigNat.h"
 #include "Core/Util/BlockAllocator.h"
 
 #define SCE_SIGNALING_OKAY									0x00000000
@@ -43,7 +44,7 @@ extern SceUID signalingEchoThreadId;
 SOCKETS:
 	PSP_NET_INET_SOCK_DCCP is a real socket that has NAT Punchthrough enabled, performing send/recv on packed data
 	PSP_NET_INET_SOCK_CONN_DGRAM are virtualized UDP sockets the game sets up for it's own internal communications. All games seem to use 1 of these.
-	PSP_NET_INET_SOCK_PACKET are virtualized TCP sockets packed over P2P. Not all games use these, but PSP2i uses them heavily
+	PSP_NET_INET_SOCK_STREAM2 are virtualized TCP sockets packed over P2P. Not all games use these, but PSP2i uses them heavily
 PROCESS:
 	SOCK_DCCP needs to ping-pong the UPnP server to keep the NAT open, and give players a way in without port forwarding
 	CONN_DGRAM needs to pack a header to determine the vport destination?
@@ -73,6 +74,10 @@ struct NpSigCandidate {
 	u32 rtt = 0;
 	u8 probes = 0;
 	u8 replies = 0;
+	// The socket it is pinged from, null until the first ping (+0x1c), and the real port
+	// that socket stands for, host order (+0x20).
+	InetSocket *sock = nullptr;
+	u16 localPort = 0;
 };
 
 struct SceSignalingPeer
@@ -89,7 +94,9 @@ struct SceSignalingPeer
 	// Host Order port the Peer sees us as
 	u16 mapped_port = 0;
 
-	// NAT type the Peer reported for itself
+	// NAT type the Peer reported for itself (offer tag 0x14, conn+0x118). The firmware stores
+	// it and never loads it, and no signaling decision here reads it either; the game is
+	// told it.
 	u8 nat_type = 0;
 
 	// For handler
@@ -111,6 +118,8 @@ struct SceSignalingPeer
 	u16 wire_id = 0;
 	u16 peer_wire_id = 0;
 	u8 peer_key[16]{};
+	// The wire revision the peer's offer named, 0 for none (a PSP, or a build before 2.0).
+	u32 peer_wire_revision = 0;
 	// The relayed message the peer has yet to acknowledge.
 	u32 pending_txid = 0;
 	// The peer's addresses, from its offer.
@@ -119,6 +128,26 @@ struct SceSignalingPeer
 	u64 budget_deadline = 0;
 	u64 deadline = 0;
 	u64 next_tick = 0;
+
+	// The socket pair a console behind a type-3 NAT opens for each connection (np_matching2
+	// FUN_00027f2c): a type-2 socket on a port of its own, which asks the server where that
+	// port is seen (conn+0x124), and a type-6 socket on the same port, vport 0xFFFE, which
+	// pings the peer's type-3 addresses (conn+0x128). pair_port is that port, host order
+	// (conn+0x12c).
+	InetSocket *pair_dgram = nullptr;
+	InetSocket *pair_sock = nullptr;
+	u16 pair_port = 0;
+	// Where the server saw the pair's port (conn+0x12e). 0 with no answer, or none asked for.
+	u32 pair_mapped_addr = 0;
+	u16 pair_mapped_port = 0;
+	// The server's ping from the pair: how many went, on the firmware's STUN schedule.
+	u8 stun_sends = 0;
+	// The socket the connection settled on and the real port behind it (conn+0x130, +0x134).
+	// That port is the peer's mapped port in the kernel registry.
+	InetSocket *sock = nullptr;
+	u16 local_port = 0;
+	// The log has said what this peer's pong showed of our NAT.
+	bool nat_noted = false;
 
 	// Matching2
 	SceNpMatching2RoomId room_id = 0;
@@ -144,7 +173,6 @@ int sceNpSignalingStop();
 int sceNpSignalingTerm();
 
 int sceNpSignalingGetConnectionFromNpId(u32 ctxId, SceNpId npId, u32 conn_id);
-InetSocket* CreateSignalingSocket(u16 port, u16 vport, int domain, int type, int protocol);
 
 void __NpSignalingInit();
 void __NpSignalingShutdown();
@@ -215,11 +243,17 @@ namespace net {
 
 	private:
 		struct Command {
-			enum Type { Start, Relay } type = Start;
+			enum Type { Start, Relay, Observed } type = Start;
 			u32 conn_id = 0;
 			NpRoomMessageInfo relay;
+			// Observed: where the server saw the connection's pair. Network order address,
+			// host order port.
+			u32 addr = 0;
+			u16 port = 0;
 		};
 		struct UdpPacket {
+			// The socket it arrived on (packet record +0x14).
+			InetSocket *sock = nullptr;
 			u32 addr = 0;
 			u16 port = 0;
 			// When it was read off the socket, on NowUs()'s clock.
@@ -230,11 +264,21 @@ namespace net {
 		void Post(Command &&command);
 		bool WorkPending();
 		u32 NextTxid();
-		std::vector<NpSigCandidate> LocalCandidates();
+		std::vector<NpSigCandidate> LocalCandidates(const SceSignalingPeer &si);
+		void Reclassify();
+		u16 MainRealPort();
+		bool OpenPair(std::shared_ptr<SceSignalingPeer>& si);
+		void ClosePair(std::shared_ptr<SceSignalingPeer>& si);
+		void DrainClosing();
+		void SendObservation(std::shared_ptr<SceSignalingPeer>& si);
+		void ReleaseStunSlot(std::shared_ptr<SceSignalingPeer>& si);
+		void SendOffer(std::shared_ptr<SceSignalingPeer>& si);
+		void HandleObserved(u32 conn_id, u32 addr, u16 port);
+		void NoteSeen(std::shared_ptr<SceSignalingPeer>& si, const NpSigCandidate &cand);
 		void SendRelayTo(SceNpMatching2RoomId room_id, SceNpMatching2RoomMemberId member_id, const std::vector<u8> &msg);
 		void SendRelay(std::shared_ptr<SceSignalingPeer>& si, NpSigRelay &msg);
-		void SendPacket(const std::vector<u8> &payload, u32 addr, u16 port);
-		void SendPing(std::shared_ptr<SceSignalingPeer>& si, u32 addr, u16 port);
+		void SendPacket(InetSocket *from, const std::vector<u8> &payload, u32 addr, u16 port);
+		void SendPing(std::shared_ptr<SceSignalingPeer>& si, InetSocket *from, u32 addr, u16 port);
 		void Begin(std::shared_ptr<SceSignalingPeer>& si);
 		void EnterProbing(std::shared_ptr<SceSignalingPeer>& si);
 		void Select(std::shared_ptr<SceSignalingPeer>& si, const NpSigCandidate &cand);
@@ -264,8 +308,23 @@ namespace net {
 		std::unordered_map<u32, std::shared_ptr<SceSignalingPeer>> sig_peers; // (conn_id, sig_info)
 		SceNpId self_npid_{};
 		u8 local_key_[16]{};
+		// Type 2, connected to the server: its keep-alive. Null with a server that has none.
+		InetSocket *server_sock_ = nullptr;
+		// Type 6 on port 3658, vport 0xFFFE: pings and pongs between players.
+		InetSocket *signaling_sock_ = nullptr;
 		u32 next_txid_ = 0;
 		u16 next_wire_id_ = 0;
+
+		// Our own NAT, as measured (pspnet_upnp's netinfo), and what peers' pongs added.
+		NpSigNat::Classification nat_;
+		NpSigNat::PeerEvidence nat_evidence_ = NpSigNat::PeerEvidence::NONE;
+		// The connection between asking the server about its pair and its first ping from
+		// it, 0 for none (mgr+0x52). One at a time, so no other connection of ours moves
+		// the NAT's port counter in between.
+		u32 stun_slot_ = 0;
+		// Sockets of ended connections. Closed by the signaling threads: a connection can be
+		// ended from any thread, a socket only on the emu thread.
+		std::vector<InetSocket *> closing_;
 
 		// What other threads have asked for, and what came in on the socket.
 		std::mutex inbox_mtx_;

@@ -776,6 +776,9 @@
     <None Include="..\assets\infra-dns.json">
       <Filter>assets</Filter>
     </None>
+    <None Include="..\assets\dns-servers.json">
+      <Filter>assets</Filter>
+    </None>
     <None Include="..\assets\redump.csv">
       <Filter>assets</Filter>
     </None>

@@ -84,6 +84,12 @@ public:
     std::atomic<u32> publicAddr{0};		// 
     std::atomic<u16> publicPort{0};		// 
     std::atomic<u8>  natType{SCE_NP_SIGNALING_NETINFO_NAT_STATUS_UNKNOWN};	// 
+    // What pspnet_upnp's netinfo has beside the NAT type (FUN_000030b4): +0x10 how the mapped
+    // port depends on the destination (0 not at all, 2 it does), +0x14 the NAT keeps a
+    // socket's own port, +0x18 the step from one mapping to the next.
+    std::atomic<u8>  natMappingType{0};
+    std::atomic<bool> natPreserved{false};
+    std::atomic<int> natDelta{0};
     std::atomic<u8>  upnpStatus{SCE_NP_SIGNALING_NETINFO_UPNP_STATUS_INVALID};	// 
 	std::atomic<u8>  npportStatus{SCE_NP_SIGNALING_NETINFO_NPPORT_STATUS_OPEN};	// 
     std::atomic<u64> latency{0};												// 

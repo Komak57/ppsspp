@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <optional>
 #include <type_traits> // is_constant_evaluated
 #include <unordered_set>
@@ -6,6 +7,12 @@
 #include <unordered_map>
 #include <thread>   // For std::thread
 #include <atomic>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+#include <cstring>
 
 #include "Common/CommonTypes.h"
 #include "Common/Net/Resolve.h"
@@ -14,7 +21,6 @@
 #include <Core/Config.h>
 #include "Core/HLE/NpTypes.h"
 #include "Core/HLE/Np2Types.h"
-#include "Core/np2_structs_generated.h"
 #include "Core/Net/HTTPS.h"
 #include "Core/HLE/NpMatching2Cache.h"
 
@@ -25,6 +31,8 @@ struct NpRoomMessageSend;
 // Port used to communicate with RPCN (3657)
 const u16 SCE_RPCN_PORT = 3657;
 constexpr int RPCN_HEADER_SIZE = 15;
+// The largest packet the server itself accepts or sends (rpcn client.rs, MAX_PACKET_SIZE).
+constexpr u32 RPCN_MAX_PACKET_SIZE = 0x800000;
 //constexpr int COMMUNICATION_ID_SIZE = (9 + 3);
 
 enum class PacketType : u8
@@ -175,6 +183,8 @@ class Packet {
 public:
 	Packet();
 	~Packet();
+	Packet(const Packet& other);
+	Packet& operator=(const Packet& other);
 
 	// Supplies header to packet data
 	bool Pack(u16 command, u64 packet_id);
@@ -188,22 +198,21 @@ public:
 	void Write(u64 data);
 	void Write(std::string data);
 	void Write(const std::vector<u8>& data);
-	void AddCommId(flatbuffers::FlatBufferBuilder* builder, uint8_t* commId);
-	// The same framing, for a payload that is already serialized.
+	// The communication id, the payload's length, then the serialized payload.
 	void AddCommId(const std::vector<u8>& payload, uint8_t* commId);
 
-	void Append(const char* data, int len) {
-		memcpy(dataPtr + data_length, data, len);
-		data_length += len;
-	}
+	// For received data, which may be larger than a request can be.
+	void Append(const char* data, int len);
 
 	u8* Data() { return dataPtr; }
 	int Length() { return data_length; }
-	void Clear() { data_length = 0; memset(dataPtr, 0, sizeof(data_bytes)); }
+	void Clear() { data_length = 0; heap_.clear(); dataPtr = data_bytes; memset(data_bytes, 0, sizeof(data_bytes)); }
 private:
 	int data_length = 0;
 	u8 data_bytes[MAX_PACKET_SIZE];
 	u8* dataPtr;
+	// Holds a received packet that outgrew data_bytes.
+	std::vector<u8> heap_;
 };
 
 // COMID is sent as 9 chars - + '_' + 2 digits
@@ -306,34 +315,6 @@ public:
 		return com_id;
 	}
 
-	template <typename T>
-	const T* get_flatbuffer()
-	{
-		auto rawdata_vec = get_rawdata();
-
-		if (error)
-			return nullptr;
-
-		if (vec.empty())
-		{
-			error = true;
-			return nullptr;
-		}
-
-		const T* ret = flatbuffers::GetRoot<T>(rawdata_vec.data());
-		flatbuffers::Verifier verifier(rawdata_vec.data(), rawdata_vec.size());
-
-		if (!ret->Verify(verifier))
-		{
-			error = true;
-			return nullptr;
-		}
-
-		aligned_bufs.push_back(std::move(rawdata_vec));
-
-		return ret;
-	}
-
 	// Setters
 
 	//template <typename T>
@@ -354,7 +335,6 @@ public:
 
 protected:
 	std::vector<u8>& vec;
-	std::vector<std::vector<u8>> aligned_bufs;
 	std::size_t i = 0;
 	bool error = false;
 };
@@ -421,6 +401,9 @@ namespace net {
 	// error is the RPCN ErrorType of the reply (0 = ok). Runs on the agent's read thread, or
 	// before RequestTicket returns when the agent makes the ticket itself.
 	using NpTicketCallback = std::function<void(int error, std::vector<u8> ticket)>;
+	// error is the RPCN ErrorType of the reply: 0 with the file, or NotFound when the server
+	// has none. Runs on the agent's read thread.
+	using NpTssCallback = std::function<void(int error, std::vector<u8> data)>;
 
 	class NPAgent : public HTTPS {
 	public:
@@ -476,6 +459,8 @@ namespace net {
 		virtual int SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpRoomMessageSend& send);
 		virtual int SetUserInfo(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetUserInfoRequest* req);
 		virtual int GetUserInfoList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpUserInfoListRequest& req);
+		// A negative return means nothing was sent and nothing will answer.
+		virtual int GetRoomMemberDataExternalList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2RoomId roomId);
 		virtual int PingRoomOwner(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2RoomId room_id);
 		virtual int RequestSignalingInfo(std::string npid, u32 conn_id, bool isNetInfo = false);
 
@@ -506,6 +491,9 @@ namespace net {
 		addrinfo* resolved_ = nullptr;
 
 		bool connected = false;
+		// For the log line when the connection ends (time_now_d(), 0 = never).
+		double lastSendTime_ = 0.0;
+		double lastRecvTime_ = 0.0;
 
 		SceNpCommunicationId commId;
 		/*std::string online_name;
@@ -546,6 +534,9 @@ namespace net {
 		// Gets a ticket for the request. Returns false if that could not be started, in which
 		// case cb is never called.
 		virtual bool RequestTicket(const NpTicketRequest& request, NpTicketCallback cb) { return false; }
+		// Asks for a title's Title Small Storage file. Returns false if this backend has no
+		// such thing or the request could not be started, in which case cb is never called.
+		virtual bool GetTss(const SceNpCommunicationId& commId, int slot, NpTssCallback cb) { return false; }
 
 		// Only to be used for bring-up and debugging.
 		uintptr_t sock() const { if (tls.enabled) return tls.netCtx.fd; else return sock_; }
@@ -567,6 +558,10 @@ namespace net {
 		// Reads the reply to the keep-alive: our address (network order) and port (host order)
 		// as the server sees them. False when msg is not that reply.
 		virtual bool SignalingPong(const std::vector<u8>& msg, u32* addr, u16* port) { return false; }
+		// The keep-alive as nobody: the server answers it the same way and records the
+		// address for no one. For asking where a socket other than the signaling one is seen.
+		// Empty when this server has no such thing.
+		virtual std::vector<u8> SignalingProbe() { return {}; }
 		// Makes a Connect() running on another thread give up. The agent is not used again.
 		void AbortConnect() { abortConnect_ = true; }
 
@@ -607,6 +602,9 @@ namespace net {
 		addrinfo* resolved_ = nullptr;
 
 		bool connected = false;
+		// For the log line when the connection ends (time_now_d(), 0 = never).
+		double lastSendTime_ = 0.0;
+		double lastRecvTime_ = 0.0;
 		SceNpCommunicationId commId;
 		// One writer at a time: requests come from the emulated threads and from reply callbacks.
 		std::mutex sendMtx_;

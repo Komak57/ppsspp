@@ -18,7 +18,11 @@
 #include <Core/HLE/proAdhoc.h>
 #include <Core/Debugger/Np2Printer.h>
 #include <Core/HLE/SocketManager.h>
-#include <Core/HLE/sceNetInet.h>  // RegisterSessionPeer/UnregisterSessionPeer (peer routing table)
+#include <Core/HLE/InetPort.h>
+#include <Core/HLE/InetPeerRegistry.h>
+#include <Core/Net/InetDropLog.h>
+#include <Core/Net/InetFrame.h>
+#include <Core/HLE/sceNetInet.h>
 #include <Core/HLE/sceNetApctl.h>
 #include <Core/HLE/NetInetConstants.h>
 #include <Core/HLE/sceKernelEventFlag.h>
@@ -283,50 +287,6 @@ int sceNpSignalingReceiveRelay(const NpRoomMessageInfo &info) {
 	return 0;
 }
 
-InetSocket* CreateSignalingSocket(u16 port, u16 vport, int domain, int type, int protocol) {
-	int index;
-	int hostErrno = 0;
-
-	// Create the master socket
-	InetSocket* inetSocket = g_socketManager.CreateSystemSocket(&index, &hostErrno, SocketState::UsedNetInet, domain, type, protocol);
-	if (!inetSocket) {
-		ERROR_LOG(Log::Signaling, "Unable to create new socket: %08X", hostErrno);
-		return nullptr;
-	}
-
-	// Bind socket for listening
-	inetSocket->src.host.sin_family = AF_INET;
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
-	inetSocket->src.host.sin_addr.s_addr = netInfo.localAddr.load();
-	inetSocket->src.virt.port = htons(port); // P2P Socket
-	inetSocket->src.virt.vport = htons(vport); // Reachable Socket
-
-	// Bypass the Registration
-	int ret = ::bind(inetSocket->sock, (sockaddr*)&inetSocket->src.host, sizeof(sockaddr_in));
-	if (ret < 0) {
-		ERROR_LOG(Log::Signaling, "Unable to bind new socket for listening");
-		return nullptr;
-	}
-
-	inetSocket->state = SocketState::UsedNetInet;
-
-	// Ignore SIGPIPE when supported (ie. BSD/MacOS)
-	// setSockNoSIGPIPE(inetSocket->sock, 1);
-	// TODO: We should always use non-blocking mode and simulate blocking mode
-	changeBlockingMode(inetSocket->sock, 1);
-	// Enable Port Re-use, required for multiple-instance
-	// setSockReuseAddrPort(inetSocket->sock);
-	// Disable Connection Reset error on UDP to avoid strange behavior
-	// setUDPConnReset(inetSocket->sock, false);
-
-	if (type == PSP_NET_INET_SOCK_DCCP) {
-		if (g_Config.bEnableUPnP)
-			bool ok = g_PortManager.Add("UDP", port, port, "Infra Signaling Socket");
-	}
-	return inetSocket;
-}
-
 const HLEFunction sceNpSignaling[] = {
 	// Fake function for PPSSPP's use.
 	{0X756E6F2C, &WrapI_V<SceNpSignalingMainThread>,					"SceNpSignalingMain",					'i', ""		  },
@@ -350,16 +310,24 @@ void Register_sceNpSignaling()
    ACTIVATE, and hearing the peer's is MutualActivated. There is no caller and no answerer:
    both sides do all of it.
 
-   The messages and packets are the firmware's byte for byte. What carries them is ours: the
-   relayed ones ride a room message marked as signaling (see the RPCN backends), and the UDP
-   ones go out on the P2P socket's vport 0, sub-channel 1.
+   The messages and packets are the firmware's byte for byte. The relayed ones ride a room
+   message marked as signaling (see the RPCN backends). The UDP ones are the firmware's on the
+   wire too: datagrams of a type-6 socket bound to port 3658, vport 0xFFFE, with no crypto
+   option, so mode 3 (SceNpSignalingEcho_thread, np_matching2.prx FUN_0002b178).
 
-   COMPATIBILITY: builds up to 0.8 spoke RPCS3's signaling (CONNECT / CONNECT_ACK / CONFIRM,
-   starting with "SIGN") on that same sub-channel. The two cannot talk. Each side drops what
-   the other sends, so a mixed pair never connects and gives up when the setup budget runs out.
+   COMPATIBILITY: builds before 2.0 sent the UDP packets behind a 3-byte header of ours
+   ("vport 0, subset 1"). The two cannot talk. Each side drops what the other sends, so a
+   mixed pair never connects and gives up when the setup budget runs out. An offer says which
+   wire format its sender speaks (SIG_TAG_WIRE_REVISION), so two builds that both say so and
+   differ end the connection at once.
 
-   Not done here: the bandwidth probe (UDP type 3), a second socket per connection for NATs
-   that change port per destination, and GetPeerNetInfo over the relay (commands 5 and 6).
+   A console whose NAT gives each destination another port (type 3) opens a socket pair on a
+   port of its own for every connection, asks the server where that port is seen, and offers
+   that port and one guess at the next (FUN_00023ef4, FUN_00027f2c, FUN_00023ac4). The whole
+   trace is devtools/np_signaling_port_prediction.md.
+
+   Not done here: the bandwidth probe (UDP type 3) and GetPeerNetInfo over the relay
+   (commands 5 and 6).
 */
 
 // Used for things like 10s
@@ -375,23 +343,30 @@ namespace net {
     static constexpr u64 BETTER_CANDIDATE_GRACE_US = 1'000'000;
     static constexpr u64 PING_INTERVAL_US = 10'000'000;
     static constexpr u64 LIVENESS_US = 60'000'000;
+    // A STUN transaction (pspnet_upnp.prx 0x76c0): 9 sends, the first wait 100 ms, doubling
+    // to 1.6 s, 9.5 s in all. The question to the server from a connection's pair keeps to it.
+    static constexpr u64 STUN_FIRST_WAIT_US = 100'000;
+    static constexpr u64 STUN_MAX_WAIT_US = 1'600'000;
+    static constexpr int STUN_SENDS = 9;
+    static constexpr u64 STUN_TRANSACTION_US = 9'500'000;
+    // How long the mapping of the main port is good for (FUN_00022be8).
+    static constexpr u64 GLOBAL_MAPPING_LIFE_US = 30'000'000;
 
-    InetSocket* UPNP_SUBSET_SOCK = nullptr;
-    InetSocket* P2P_SUBSET_SOCK = nullptr;
-
-    // What follows vport 0 in the P2P socket's header. 0 is the server's own keep-alive and its
-    // answer; 1 is signaling between players.
-    enum VPORT_0_SUBSET : u8
-    {
-        SUBSET_SERVER = 0,
-        SUBSET_SIGNALING = 1,
-    };
+    // The vport of the signaling socket (the bind in np_matching2.prx FUN_0002b178 puts FF FE
+    // in bytes 8-9 of its sockaddr).
+    static constexpr u16 SIGNALING_VPORT = 0xFFFE;
+    // The buffer FUN_0002c888 receives into.
+    static constexpr size_t SIG_RECV_BUFFER_SIZE = 0x800;
+    // An RPCN server answers the keep-alive behind its own header: vport 0 (u16) and subset 0.
+    static constexpr size_t SERVER_HEADER_SIZE = 3;
 
     // conn+8 in the firmware's connection record.
     enum : u32 {
         SIG_STATE_DEAD = 0,
         SIG_STATE_NEW = 1,
         SIG_STATE_NAT_WAIT = 2,       // nothing is offered before our own NAT type is known
+        SIG_STATE_GLOBAL_WAIT = 3,    // waiting for where the server sees the main port
+        SIG_STATE_STUN_WAIT = 4,      // waiting for where the server sees this connection's pair
         SIG_STATE_OFFER_SENT = 5,     // waiting for the peer to acknowledge it
         SIG_STATE_OFFER_ACKED = 6,    // waiting for the peer's offer
         SIG_STATE_PROBING = 7,
@@ -404,8 +379,13 @@ namespace net {
     enum : u32 {
         SIG_FLAG_PEER_OFFER = 0x02,
         SIG_FLAG_PEER_CHOICE = 0x04,
+        SIG_FLAG_STUN_PENDING = 0x08, // the server has been asked about the pair
+        SIG_FLAG_STUN_SLOT = 0x10,    // holds the slot until its first ping
         SIG_FLAG_SENT_ACTIVATE = 0x40,
         SIG_FLAG_PEER_ACTIVATED = 0x80,
+        // Ours: the server's view of the main port is too old to offer (the firmware's
+        // mgr+0x50 back at 0 after message 8).
+        SIG_FLAG_GLOBAL_STALE = 0x10000,
     };
 
     // Tag 1 of a relayed message.
@@ -434,6 +414,12 @@ namespace net {
         SIG_TAG_TXID = 0x11,
         SIG_TAG_RESULT = 0x12,
         SIG_TAG_NAT_TYPE = 0x14,
+        // Ours, in an offer only: the wire format of the sender's P2P sockets
+        // (InetFrame::WIRE_REVISION). The firmware uses tags 1 to 0x14 and its lookups
+        // (np_matching2.prx FUN_000290e0, FUN_0002a47c) step over a tag they are not looking
+        // for, so a PSP ignores it. It goes last and never inside a candidate. A PSP sends
+        // none, so an offer without it is not turned down.
+        SIG_TAG_WIRE_REVISION = 0x5050,
     };
 
     // Candidate types. The lower one wins when more than one answers.
@@ -470,6 +456,8 @@ namespace net {
         u16 natType = 0;
         std::vector<NpSigCandidate> candidates;
         u32 result = 0;
+        bool hasWireRevision = false;
+        u32 wireRevision = 0;
     };
 
     static void PutTag(std::vector<u8> &out, u16 tag, const u8 *value, size_t length) {
@@ -524,6 +512,9 @@ namespace net {
                 PutTagPort(inner, SIG_TAG_CAND_MAPPED_PORT, cand.mappedPort);
             }
             PutTag(out, SIG_TAG_CANDIDATE, inner.data(), inner.size());
+        }
+        if (msg.cmd == SIG_CMD_OFFER) {
+            PutTagBE32(out, SIG_TAG_WIRE_REVISION, InetFrame::WIRE_REVISION);
         }
         return out;
     }
@@ -636,6 +627,9 @@ namespace net {
             }
             msg->candidates.push_back(cand);
         }
+        if (msg->cmd == SIG_CMD_OFFER) {
+            msg->hasWireRevision = GetTagBE32(data, size, SIG_TAG_WIRE_REVISION, &msg->wireRevision);
+        }
         // An offer or a choice with no address in it is no use to anyone.
         return !msg->candidates.empty();
     }
@@ -728,11 +722,168 @@ namespace net {
 
     // ---- The agent ----
 
+    // A socket of the agent's own, in a slot no game fd reaches, bound as a game would bind it.
+    static InetSocket *OpenAgentSocket(int type, u16 port, u16 vport) {
+        int index = 0;
+        int pspErrno = 0;
+        InetSocket *inetSocket = g_socketManager.CreateSocket(&index, &pspErrno, SocketState::UsedNetInet, PSP_NET_INET_AF_INET, type, PSP_NET_INET_IPPROTO_UNSPEC, true);
+        if (!inetSocket) {
+            ERROR_LOG(Log::Signaling, "Unable to create a type-%d socket: errno %d", type, pspErrno);
+            return nullptr;
+        }
+        SceNetInetSockaddrIn name{};
+        name.sin_len = sizeof(name);
+        name.sin_family = PSP_NET_INET_AF_INET;
+        name.sin_port = htons(port);
+        name.sin_vport = htons(vport);
+        if (inetSocket->bind(reinterpret_cast<SceNetInetSockaddr *>(&name), sizeof(name)) < 0) {
+            ERROR_LOG(Log::Signaling, "Unable to bind the type-%d socket to port %d vport %d", type, port, vport);
+            g_socketManager.Close(inetSocket);
+            return nullptr;
+        }
+        return inetSocket;
+    }
+
+    static void CloseAgentSocket(InetSocket *&inetSocket) {
+        // __NetInetShutdown may have closed every socket already.
+        if (inetSocket && inetSocket->state != SocketState::Unused) {
+            g_socketManager.Close(inetSocket);
+        }
+        inetSocket = nullptr;
+    }
+
+    // NAT measurement. A real PSP learns how its NAT hands out ports from STUN, once per
+    // network connection (pspnet_upnp.prx 0x6ca8: one throwaway socket, three destinations).
+    // There is one server address here, so the step is taken between fresh sockets: each
+    // asks the server where it is seen, once per sign-in. They ask as nobody, which the
+    // server answers without recording the address (NPAuthAgent::SignalingProbe).
+    namespace {
+    struct NatProbe {
+        SOCKET sock = INVALID_SOCKET;
+        u16 localPort = 0;
+        std::chrono::steady_clock::time_point sentAt;
+        int done = 0;        // probes answered
+        bool finished = false;
+        NpSigNat::Sample samples[NpSigNat::MAX_SAMPLES];
+    };
+    NatProbe g_natProbe;
+    constexpr int NAT_PROBE_COUNT = NpSigNat::MAX_SAMPLES;
+
+    void NatProbeClose() {
+        if (g_natProbe.sock != INVALID_SOCKET) {
+            closesocket(g_natProbe.sock);
+            g_natProbe.sock = INVALID_SOCKET;
+        }
+    }
+
+    void NatProbeReset() {
+        NatProbeClose();
+        g_natProbe = NatProbe();
+    }
+
+    void NatProbeFill(NpSigNat::Observations *obs) {
+        obs->probeDone = g_natProbe.finished;
+        obs->sampleCount = g_natProbe.done;
+        for (int i = 0; i < g_natProbe.done; i++) {
+            obs->samples[i] = g_natProbe.samples[i];
+        }
+    }
+
+    // Called from the keep-alive loop once the main socket's mapping is known. Never blocks.
+    // True on the call that ends the measurement.
+    bool NatProbeTick(const sockaddr_in *server, u16 mainMapped) {
+        NatProbe &np = g_natProbe;
+        if (np.finished || !server || mainMapped == 0) {
+            return false;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (np.sock != INVALID_SOCKET) {
+            u8 buf[64];
+            sockaddr_in from{};
+            socklen_t fromLen = sizeof(from);
+            const int n = (int)recvfrom(np.sock, reinterpret_cast<char *>(buf), sizeof(buf), 0, reinterpret_cast<sockaddr *>(&from), &fromLen);
+            u32 seenAddr = 0;
+            u16 seenPort = 0;
+            if (n > (int)SERVER_HEADER_SIZE && from.sin_addr.s_addr == server->sin_addr.s_addr && buf[0] == 0 && buf[1] == 0 && buf[2] == 0 &&
+                npAuthServer && npAuthServer->SignalingPong(std::vector<u8>(buf + SERVER_HEADER_SIZE, buf + n), &seenAddr, &seenPort)) {
+                NpSigNat::Sample &sample = np.samples[np.done];
+                sample.localPort = np.localPort;
+                sample.mappedAddr = seenAddr;
+                sample.mappedPort = seenPort;
+                INFO_LOG(Log::Signaling, "NAT measurement %d: local port %d is seen by the server as %s:%d", np.done + 1, np.localPort, ip2str(seenAddr).c_str(), seenPort);
+                np.done++;
+                NatProbeClose();
+                np.finished = np.done >= NAT_PROBE_COUNT;
+                return np.finished;
+            }
+            if (n >= 0) {
+                // Read and let go: not the server's answer. detail: the probe's port.
+                InetDropLog(InetDropDir::RX, InetDropRule::SIG_NOT_SERVER_ANSWER, from.sin_addr.s_addr, from.sin_port, np.localPort, n);
+            }
+            if (now - np.sentAt > std::chrono::seconds(3)) {
+                // Some servers may only answer a signed-in user's ping.
+                NOTICE_LOG(Log::Signaling, "NAT measurement: no answer to a ping from another socket (local port %d), after %d answered", np.localPort, np.done);
+                NatProbeClose();
+                np.finished = true;
+                return true;
+            }
+            return false;
+        }
+
+        const std::vector<u8> ping = npAuthServer ? npAuthServer->SignalingProbe() : std::vector<u8>();
+        if (ping.empty()) {
+            NOTICE_LOG(Log::Signaling, "NAT measurement: this server has no ping that goes unrecorded. Not measured.");
+            np.finished = true;
+            return true;
+        }
+        const u32 bindAddr = InetHostBindAddress(0);
+        if (bindAddr == 0) {
+            return false;
+        }
+        const SOCKET sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (sock == INVALID_SOCKET) {
+            np.finished = true;
+            return true;
+        }
+        sockaddr_in local{};
+        local.sin_family = AF_INET;
+        local.sin_addr.s_addr = bindAddr;
+        socklen_t localLen = sizeof(local);
+        if (bind(sock, reinterpret_cast<const sockaddr *>(&local), sizeof(local)) != 0 || getsockname(sock, reinterpret_cast<sockaddr *>(&local), &localLen) != 0) {
+            closesocket(sock);
+            np.finished = true;
+            return true;
+        }
+        changeBlockingMode(sock, 1);
+        if (sendto(sock, reinterpret_cast<const char *>(ping.data()), (int)ping.size(), 0, reinterpret_cast<const sockaddr *>(server), sizeof(*server)) != (int)ping.size()) {
+            closesocket(sock);
+            np.finished = true;
+            return true;
+        }
+        np.sock = sock;
+        np.localPort = ntohs(local.sin_port);
+        np.sentAt = now;
+        return false;
+    }
+    }  // namespace
+
     SIGAgent::~SIGAgent() {
-        if (P2P_SUBSET_SOCK)
-            P2P_SUBSET_SOCK->shutdown(SHUT_RDWR);
-        if (UPNP_SUBSET_SOCK)
-            UPNP_SUBSET_SOCK->shutdown(SHUT_RDWR);
+        NatProbeReset();
+        for (auto& [conn_id, si] : sig_peers) {
+            ClosePair(si);
+        }
+        DrainClosing();
+        CloseAgentSocket(signaling_sock_);
+        CloseAgentSocket(server_sock_);
+        // What np_matching2 does on the way out: forget the peers and the key (ioctl
+        // 0x200050c8) and put the mapped port back to 3658 (FUN_0002b178). Not when a newer
+        // agent has taken the registry over.
+        u8 registered[INET_PEER_KEY_SIZE];
+        g_inetPeers.GetOwnKey(registered);
+        if (memcmp(registered, local_key_, sizeof(registered)) == 0) {
+            g_inetPeers.Flush();
+            g_inetPeers.SetGlobalMappedPort(htons(SCE_SIGN_PORT));
+        }
         if (sigWakeEvent >= 0) {
             const HLEModule *mod = GetHLEModuleByName("ThreadManForUser");
             if (mod) {
@@ -744,27 +895,50 @@ namespace net {
     }
 
     SIGAgent::SIGAgent() {
-        auto p2p_sock = g_socketManager.GetP2PSocket();
         INFO_LOG(Log::Signaling, "Signaling: local addr from netconfig: %s", ip2str(netInfo.localAddr.load()).c_str());
-        UPNP_SUBSET_SOCK = CreateSignalingSocket(0, SUBSET_SERVER, PSP_NET_INET_AF_INET, PSP_NET_INET_SOCK_CONN_DGRAM, PSP_NET_INET_IPPROTO_UNSPEC);
-        P2P_SUBSET_SOCK = CreateSignalingSocket(0, SUBSET_SIGNALING, PSP_NET_INET_AF_INET, PSP_NET_INET_SOCK_CONN_DGRAM, PSP_NET_INET_IPPROTO_UNSPEC);
 
-        if (p2p_sock == INVALID_SOCKET || !UPNP_SUBSET_SOCK || !P2P_SUBSET_SOCK) {
+        // The key a PSP hands its kernel for decrypting what peers send it (ioctl 0x802450c9,
+        // InitializeSignalingEcho FUN_00025588). It goes out in every offer, and a peer's
+        // socket with option 0x1000 or 0x2000 encrypts and signs with it (InetCrypto).
+        for (int i = 0; i < 16; i++) {
+            local_key_[i] = (u8)(rand() & 0xFF);
+        }
+        g_inetPeers.Flush();
+        g_inetPeers.SetOwnKey(local_key_);
+
+        // SceNpSignalingEcho_thread (FUN_0002b178) first takes a type-2 socket for the real
+        // port and tells the kernel that port is what 3658 is mapped to (ioctl 0x800250cf),
+        // then opens the type-6 socket on INADDR_ANY:3658 vport 0xFFFE. Here the real port is
+        // the one behind the port table's 3658 entry, and the type-2 socket is the server's:
+        // connected to it, so plain UDP from anyone else on that port is not taken by it.
+        STUN_addr = npAuthServer ? npAuthServer->SignalingServer() : nullptr;
+        if (STUN_addr) {
+            server_sock_ = OpenAgentSocket(PSP_NET_INET_SOCK_DGRAM, SCE_SIGN_PORT, 0);
+            if (server_sock_) {
+                const sockaddr_in *server = reinterpret_cast<const sockaddr_in *>(STUN_addr->ai_addr);
+                SceNetInetSockaddrIn name{};
+                name.sin_len = sizeof(name);
+                name.sin_family = PSP_NET_INET_AF_INET;
+                name.sin_port = server->sin_port;
+                name.sin_addr = server->sin_addr.s_addr;
+                if (server_sock_->connect(reinterpret_cast<SceNetInetSockaddr *>(&name), sizeof(name)) < 0) {
+                    ERROR_LOG(Log::Signaling, "Unable to connect the keep-alive socket to %s:%d", ip2str(server->sin_addr).c_str(), ntohs(server->sin_port));
+                    CloseAgentSocket(server_sock_);
+                }
+            }
+        }
+        const u16 realPort = g_inetPorts.RealPort(SCE_SIGN_PORT);
+        g_inetPeers.SetGlobalMappedPort(htons(realPort != 0 ? realPort : SCE_SIGN_PORT));
+        signaling_sock_ = OpenAgentSocket(PSP_NET_INET_SOCK_CONN_DGRAM, SCE_SIGN_PORT, SIGNALING_VPORT);
+
+        if (!signaling_sock_ || (STUN_addr && !server_sock_)) {
             ERROR_LOG(Log::Signaling, "Could not initialize Signaling Sockets.");
             _dbg_assert_msg_(false, "Could not initialize Signaling Sockets.");
             return;
         }
 
-        // The key a PSP hands its kernel for decrypting what peers send it (ioctl 0x802450c9).
-        // It goes out in every offer; nothing is encrypted with it here.
-        for (int i = 0; i < 16; i++) {
-            local_key_[i] = (u8)(rand() & 0xFF);
-        }
         next_txid_ = (u32)(rand() & 0xFFFF);
         next_wire_id_ = (u16)(rand() & 0xFFFF);
-
-        // The server we signed in to says where its keep-alive goes.
-        STUN_addr = npAuthServer ? npAuthServer->SignalingServer() : nullptr;
 
         initialized = true;
     }
@@ -779,64 +953,29 @@ namespace net {
 
     // Process all all of the server's messages, and then process NAT messages
     int SIGAgent::NATKeepAlive() {
-	    // WARN_LOG(Log::Signaling, "UNTESTED %s()", __FUNCTION__);
-        timeval tv{};
-        tv.tv_sec = 1;      // timeout 1s
-        tv.tv_usec = 0;
-        fd_set readfds;
-        FD_ZERO(&readfds);
-        FD_SET(UPNP_SUBSET_SOCK->sock, &readfds);
-        // int ready = UPNP_SUBSET_SOCK->select(&readfds, nullptr, nullptr, &tv);
-        // if (!ready)
-        //     return 0;
-
-        while(true) {
+        // The server's answers are plain UDP: they do not start with 0xFF, so the type-6 demux
+        // passes on them and they reach the type-2 socket (pspnet_inet FUN_0001c900).
+        while (server_sock_) {
             u8 buf[1500];
             SceNetInetSockaddr src{};
             socklen_t slen = sizeof(src);
-            if (!UPNP_SUBSET_SOCK->has_pending_data())
-                break;
-            int n = UPNP_SUBSET_SOCK->Recv_Unrealiable(reinterpret_cast<char*>(buf), sizeof(buf), 0,
-                &src, &slen);
+            const int n = server_sock_->recvfrom(reinterpret_cast<char*>(buf), sizeof(buf), 0, &src, &slen);
             if (n < 0) {
-                int errorCode = 0;
-#if PPSSPP_PLATFORM(WINDOWS)
-                errorCode = WSAGetLastError();
-                if (errorCode == WSAEWOULDBLOCK) {
-                    // Ran out of messages, move on and process them
-                    break;
-                }
-#else
-                errorCode = errno;
-                if (errorCode == EAGAIN || errorCode == EWOULDBLOCK) {
-                    // Ran out of messages, move on and process them
-                    break;
-                }
-#endif
-                ERROR_LOG(Log::sceNet, "Error recvfrom on IPv4 P2P socket: returned %d, error code %d", n, errorCode);
-                // hleCall(ThreadManForUser, int, sceKernelDelayThread, 100000);
+                // Ran out of messages, move on and process them
+                break;
+            }
+            DEBUG_HEXLOG(Log::Signaling, "recv_loop::server", reinterpret_cast<const char*>(buf), n, 386);
+            if ((size_t)n < SERVER_HEADER_SIZE || buf[0] != 0 || buf[1] != 0 || buf[2] != 0) {
+                VERBOSE_LOG(Log::Signaling, "%d bytes from the server that are not a keep-alive answer", n);
                 continue;
             }
-
-            // UPDATE: vport was moved to SocketManager, and stripped in recvfrom
-            //const u16 vport_le = *reinterpret_cast<const u16_le*>(&buf[0]);
-            // const u8 subset = buf[0];
-            // const auto data_size = n - VPORT_0_HEADER_SIZE;
-            std::vector<u8> data;
-            std::copy(std::begin(buf), std::begin(buf) + n, std::back_inserter(data));
-
-            SockAddrIN4 saddr{};
-            memcpy(saddr.addr.sa_data, src.sa_data, sizeof(src.sa_data));
-            auto header = "recv_loop::UPnP " + ip2str(saddr.in.sin_addr) + ":" + std::to_string(SCE_INTERNAL_PORT) + "{1}";
-            DEBUG_HEXLOG(Log::Signaling, header.c_str(), reinterpret_cast<const char*>(buf), n, 386);
+            std::vector<u8> data(buf + SERVER_HEADER_SIZE, buf + n);
             // push_back to rpcn_msgs
             {
                 std::lock_guard lock(rpcn_mtx_);
                 rpcn_msgs.push_back(std::move(data));
             }
             rpcn_msg_cv.notify_all();
-            // if (SceNetUpnpThreadID)
-                // __KernelResumeThreadFromWait(SceNetUpnpThreadID, 0);
         }
         // Process all NAT messages
         auto wait_us = ProcessNATResponses().count();
@@ -874,20 +1013,6 @@ namespace net {
                     {
                         std::lock_guard<std::mutex> lock(sig_mutex);
                         netInfo.publicAddr.store(new_addr_sig);
-                        auto local_ip = netInfo.localAddr.load();
-
-                        if (new_addr_sig == local_ip) // Direct Connection
-                            netInfo.natType.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE1);
-                        else if (new_port_sig == SCE_SIGN_PORT) // Direct Port
-                            netInfo.natType.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2);
-                        // The server has no way of telling a type 2 from a type 3
-                        else
-                            netInfo.natType.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE3);
-
-                        // Upgrade a Type 3 to a Type 2 when we can test the router's NAT type support
-                        // if (nat_type.load() < SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2)
-                        //    nat_type.store(SCE_NP_SIGNALING_NETINFO_NAT_STATUS_TYPE2);
-
                     }
 
                     auto n = GetI18NCategory(I18NCat::NETWORKING);
@@ -916,6 +1041,9 @@ namespace net {
                 }
 
                 last_pong_time_ipv4 = std::chrono::steady_clock::now();
+                if (new_addr_sig != old_addr_sig || new_port_sig != old_port_sig) {
+                    Reclassify();
+                }
             }
             else
             {
@@ -923,6 +1051,15 @@ namespace net {
             }
         }
 
+        if (STUN_addr && NatProbeTick(reinterpret_cast<const sockaddr_in *>(STUN_addr->ai_addr), netInfo.publicPort.load())) {
+            Reclassify();
+        }
+
+        // This ping is the server's: it learns each player's UDP address from it and hands
+        // that to the others, and its round trip is the signal strength the game shows. A PSP
+        // has nothing like it (it asks STUN once per network connection, then once per
+        // connection start, and the 10 s pings between peers keep the mapping), so it is
+        // not to be re-timed to the firmware's STUN.
         const std::chrono::nanoseconds time_since_last_ipv4_ping = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_ping_time_ipv4);
         const std::chrono::nanoseconds time_since_last_ipv4_pong = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_pong_time_ipv4);
         // Send a packet every 5 seconds and then every 500 ms until reply is received
@@ -994,6 +1131,63 @@ namespace net {
         }*/
     }
 
+    u16 SIGAgent::MainRealPort() {
+        const u16 realPort = g_inetPorts.RealPort(SCE_SIGN_PORT);
+        return realPort != 0 ? realPort : SCE_SIGN_PORT;
+    }
+
+    // Our NAT type and how its ports step (pspnet_upnp.prx 0x30b4, 0x6ca8), from what one
+    // server address and the peers can show: NpSigNat::Classify has the rule. Runs when the
+    // server's view of the main port changes, when the fresh-socket measurement ends, and
+    // when a peer's pong says something new. Signaling threads only.
+    void SIGAgent::Reclassify() {
+        NpSigNat::Observations obs;
+        obs.localAddr = netInfo.localAddr.load();
+        obs.realPort = MainRealPort();
+        obs.publicAddr = netInfo.publicAddr.load();
+        obs.publicPort = netInfo.publicPort.load();
+        obs.upnpMapped = netInfo.upnpStatus.load() == SCE_NP_SIGNALING_NETINFO_UPNP_STATUS_VALID;
+        NatProbeFill(&obs);
+        obs.peers = nat_evidence_;
+        const NpSigNat::Classification c = NpSigNat::Classify(obs);
+        const bool changed = c.status != nat_.status || c.natType != nat_.natType || c.basis != nat_.basis || c.preserved != nat_.preserved || c.delta != nat_.delta || c.usePair != nat_.usePair;
+        nat_ = c;
+        if (c.status == 0) {
+            return;
+        }
+        netInfo.natMappingType.store(c.mappingType);
+        netInfo.natPreserved.store(c.preserved);
+        netInfo.natDelta.store(c.delta);
+        netInfo.natType.store(c.natType);
+        if (!changed) {
+            return;
+        }
+        NOTICE_LOG(Log::Signaling, "NAT type %d: %s (server sees port %d as %s:%d)", c.natType, NpSigNat::BasisText(c.basis), obs.realPort, ip2str(obs.publicAddr).c_str(), obs.publicPort);
+        if (obs.sampleCount == 0) {
+            if (c.natType == 3) {
+                NOTICE_LOG(Log::Signaling, "NAT: no second socket could be measured, so connections use the signaling port alone");
+            }
+            return;
+        }
+        std::string steps;
+        for (int i = 0; i < c.stepCount; i++) {
+            steps += StringFromFormat("%s%+d", i ? ", " : "", c.steps[i]);
+        }
+        if (c.preserved) {
+            NOTICE_LOG(Log::Signaling, "NAT: new sockets keep their own port");
+        } else if (c.deltaPlausible) {
+            NOTICE_LOG(Log::Signaling, "NAT: new sockets get ports in even steps (%s): the next port can be predicted, step %+d", steps.c_str(), c.delta);
+        } else if (c.stepCount == 0) {
+            NOTICE_LOG(Log::Signaling, "NAT: one new socket measured, no step to predict from");
+        } else {
+            // The firmware has one sample and uses it whatever it is; so do we.
+            NOTICE_LOG(Log::Signaling, "NAT: new sockets get ports with no pattern (steps %s): looks random. A predicted port (step %+d) is unlikely to be right", steps.c_str(), c.delta);
+        }
+        if (c.usePair) {
+            NOTICE_LOG(Log::Signaling, "NAT: each connection gets a socket pair on a port of its own");
+        }
+    }
+
     bool SIGAgent::send_upnp_packet(const std::vector<u8>& data, sockaddr_in* dest) {
         INFO_LOG(Log::Signaling, "send_upnp_packet(size: %d, ip: %s, port: %d)", data.size(), ip2str(dest->sin_addr).c_str(), ntohs(dest->sin_port));
         
@@ -1004,40 +1198,30 @@ namespace net {
         return true;
     }
 
-    // Send data on the raw P2P socket, not the CONN_DGRAM sockets
+    // The keep-alive, from the type-2 socket: the server sees the mapping of the port the
+    // players' datagrams come from.
     bool SIGAgent::sendto(const std::vector<u8>& data, sockaddr_in dest) {
-
-        INFO_LOG(Log::Signaling, "Sending packet(%d bytes) to %s:%d", data.size(), ip2str(dest.sin_addr).c_str(), ntohs(dest.sin_port));
-
-        std::string datahex;
         DEBUG_HEXLOG(Log::Signaling, "SIGAgent::sendto", reinterpret_cast<const char*>(data.data()), data.size(), 386);
-        SOCKET p2p_sock = g_socketManager.GetP2PSocket();
-        if (p2p_sock == INVALID_SOCKET) {
+        if (!server_sock_) {
             ERROR_LOG(Log::sceNet, "Socket not found");
             return false;
         }
-        // Never send from or to nowhere. A zero destination is the server saying it doesn't know
-        // that peer's address; a zero local address or port means our own side isn't up.
+        // Never send from or to nowhere. A zero local address means our own side isn't up.
         if (dest.sin_addr.s_addr == 0 || dest.sin_port == 0) {
             ERROR_LOG(Log::Signaling, "Not sending: destination %s:%d is not set", ip2str(dest.sin_addr).c_str(), ntohs(dest.sin_port));
             return false;
         }
-        sockaddr_in local{};
-        socklen_t local_len = sizeof(local);
-        if (netInfo.localAddr.load() == 0 || getsockname(p2p_sock, reinterpret_cast<sockaddr*>(&local), &local_len) != 0 || local.sin_port == 0) {
-            ERROR_LOG(Log::Signaling, "Not sending: no local address or port (%s:%d)", ip2str(netInfo.localAddr.load()).c_str(), ntohs(local.sin_port));
+        if (netInfo.localAddr.load() == 0) {
+            ERROR_LOG(Log::Signaling, "Not sending: no local address");
             return false;
         }
-        int ret = ::sendto(p2p_sock, reinterpret_cast<const char*>(data.data()), data.size(), 0, reinterpret_cast<const sockaddr*>(&dest), sizeof(dest));
-        if (ret < 0)
-        {
-            int errorCode = 0;
-    #if PPSSPP_PLATFORM(WINDOWS)
-            errorCode = WSAGetLastError();
-    #else
-            errorCode = errno;
-    #endif
-            ERROR_LOG(Log::sceNet, "SendTo Failed: %d", errorCode);
+        if (server_sock_->pcb.peerAddr != dest.sin_addr.s_addr || server_sock_->pcb.peerPort != dest.sin_port) {
+            ERROR_LOG(Log::Signaling, "Not sending: %s:%d is not the server the keep-alive socket is connected to", ip2str(dest.sin_addr).c_str(), ntohs(dest.sin_port));
+            return false;
+        }
+        const int ret = server_sock_->send(reinterpret_cast<const char*>(data.data()), (int)data.size(), 0);
+        if (ret < 0) {
+            ERROR_LOG(Log::sceNet, "SendTo Failed: %d", (int)socket_errno);
             return false;
         }
         DEBUG_LOG(Log::sceNet, "Sent %i bytes", ret);
@@ -1208,25 +1392,25 @@ namespace net {
         SendRelayTo(si->room_id, si->member_id, BuildRelay(msg));
     }
 
-    void SIGAgent::SendPacket(const std::vector<u8> &payload, u32 addr, u16 port) {
-        if (addr == 0 || port == 0)
+    // FUN_0002c0fc's packets leave through sceNetInetSendto on a type-6 socket (FUN_0002bff8
+    // names which: the main one or a connection's own), to the peer's address and port with
+    // FF FE in bytes 8-9: vport 0xFFFE.
+    void SIGAgent::SendPacket(InetSocket *from, const std::vector<u8> &payload, u32 addr, u16 port) {
+        if (addr == 0 || port == 0 || !from) {
             return;
-        std::vector<u8> packet(VPORT_HEADER_SIZE + payload.size());
-        VPORT_HEADER header{};
-        header.dest = 0;
-        header.flags = SUBSET_SIGNALING;
-        memcpy(packet.data(), &header, VPORT_HEADER_SIZE);
-        memcpy(packet.data() + VPORT_HEADER_SIZE, payload.data(), payload.size());
-
-        sockaddr_in dest{};
-        dest.sin_family = AF_INET;
-        dest.sin_addr.s_addr = addr;
+        }
+        SceNetInetSockaddrIn dest{};
+        dest.sin_len = sizeof(dest);
+        dest.sin_family = PSP_NET_INET_AF_INET;
+        dest.sin_addr = addr;
         dest.sin_port = htons(port);
-        if (!sendto(packet, dest))
+        dest.sin_vport = htons(SIGNALING_VPORT);
+        if (from->sendto(reinterpret_cast<const char*>(payload.data()), (int)payload.size(), 0, reinterpret_cast<const SceNetInetSockaddr *>(&dest), sizeof(dest)) < 0) {
             ERROR_LOG(Log::Signaling, "Failed to send a signaling packet to %s:%d", ip2str(addr).c_str(), port);
+        }
     }
 
-    void SIGAgent::SendPing(std::shared_ptr<SceSignalingPeer>& si, u32 addr, u16 port) {
+    void SIGAgent::SendPing(std::shared_ptr<SceSignalingPeer>& si, InetSocket *from, u32 addr, u16 port) {
         NpSigPacket pkt;
         pkt.type = SIG_PACKET_PING;
         pkt.from = self_npid_;
@@ -1234,58 +1418,247 @@ namespace net {
         pkt.srcId = si->wire_id;
         pkt.dstId = si->peer_wire_id;
         pkt.timestamp = NowUs();
-        SendPacket(BuildPacket(pkt), addr, port);
+        SendPacket(from, BuildPacket(pkt), addr, port);
     }
 
-    // The addresses we can be reached on (FUN_00023ac4). A PSP learns its outside address from
-    // Sony's STUN server; ours is what the matching server's keep-alive answer says.
-    std::vector<NpSigCandidate> SIGAgent::LocalCandidates() {
+    // The addresses we can be reached on, in wire order (FUN_00023ac4; the rule is
+    // NpSigNat::BuildOwnCandidates). A PSP learns its outside address from Sony's STUN server;
+    // ours is what the matching server's keep-alive answer says.
+    std::vector<NpSigCandidate> SIGAgent::LocalCandidates(const SceSignalingPeer &si) {
+        NpSigNat::OwnCandidateInput in;
+        in.localAddr = netInfo.localAddr.load();
+        in.realPort = MainRealPort();
+        in.mappedAddr = netInfo.publicAddr.load();
+        // Without a server there is no measurement to wait for: the address is what it is.
+        in.stunDone = nat_.status == 2 || in.mappedAddr != 0;
+        in.direct = nat_.direct;
+        in.upnpMapped = netInfo.upnpStatus.load() == SCE_NP_SIGNALING_NETINFO_UPNP_STATUS_VALID;
+        // The gateway's external address (netinfo +0x26) is not known here, so a UPnP
+        // mapping behind a second NAT offers no type-4 address.
+        in.upnpAddr = 0;
+        // The firmware's global mapping (mgr+0x48) is a STUN answer at most 30 s old. Here the
+        // keep-alive answer is it, and FUN_00023ef4's wait for a fresh one is state 3.
+        in.globalAddr = in.mappedAddr;
+        in.globalPort = netInfo.publicPort.load();
+        in.globalValid = in.globalAddr != 0 && in.globalPort != 0 && !(si.flags & SIG_FLAG_GLOBAL_STALE);
+        in.hasPair = si.pair_sock != nullptr;
+        in.pairPort = si.pair_port;
+        in.pairMappedAddr = si.pair_mapped_addr;
+        in.pairMappedPort = si.pair_mapped_port;
+        in.delta = nat_.delta;
+
         std::vector<NpSigCandidate> list;
-        auto add = [&](u32 type, u32 addr, u16 port) {
-            if (addr == 0 || port == 0)
-                return;
-            for (const NpSigCandidate &have : list) {
-                if (have.addr == addr && have.port == port)
-                    return;
-            }
+        for (const NpSigNat::OwnCandidate &own : NpSigNat::BuildOwnCandidates(in)) {
             NpSigCandidate cand;
-            cand.type = type;
-            cand.addr = addr;
-            cand.port = port;
+            cand.type = own.type;
+            cand.addr = own.addr;
+            cand.port = own.port;
             list.push_back(cand);
-        };
-
-        u16 localPort = SCE_SIGN_PORT;
-        sockaddr_in local{};
-        socklen_t localLen = sizeof(local);
-        const SOCKET p2p_sock = g_socketManager.GetP2PSocket();
-        if (p2p_sock != INVALID_SOCKET && getsockname(p2p_sock, reinterpret_cast<sockaddr*>(&local), &localLen) == 0 && local.sin_port != 0)
-            localPort = ntohs(local.sin_port);
-
-        add(SIG_CAND_LOCAL, netInfo.localAddr.load(), localPort);
-        add(SIG_CAND_MAPPED, netInfo.publicAddr.load(), netInfo.publicPort.load());
-        if (netInfo.upnpStatus.load() == SCE_NP_SIGNALING_NETINFO_UPNP_STATUS_VALID)
-            add(SIG_CAND_UPNP, netInfo.publicAddr.load(), localPort);
+        }
         return list;
     }
 
-    // State 1 -> 5 (FUN_00023ef4, FUN_00023ac4).
-    void SIGAgent::Begin(std::shared_ptr<SceSignalingPeer>& si) {
-        if (si->state != SIG_STATE_NEW && si->state != SIG_STATE_NAT_WAIT)
+    // FUN_00027f2c: a type-2 socket on a port the system picks, and a type-6 socket on that
+    // port, vport 0xFFFE. The firmware binds both to INADDR_ANY; here every host socket sits
+    // on the network configuration's address (InetPortTable::Open), which for a console with
+    // one address is the same thing. Emu thread.
+    bool SIGAgent::OpenPair(std::shared_ptr<SceSignalingPeer>& si) {
+        if (si->pair_sock) {
+            return true;
+        }
+        InetSocket *dgram = OpenAgentSocket(PSP_NET_INET_SOCK_DGRAM, 0, 0);
+        if (!dgram) {
+            return false;
+        }
+        const u16 port = g_inetPorts.RealPort(dgram->hostPort);
+        InetSocket *sock = port != 0 ? OpenAgentSocket(PSP_NET_INET_SOCK_CONN_DGRAM, port, SIGNALING_VPORT) : nullptr;
+        if (!sock) {
+            CloseAgentSocket(dgram);
+            return false;
+        }
+        si->pair_dgram = dgram;
+        si->pair_sock = sock;
+        si->pair_port = port;
+        si->pair_mapped_addr = 0;
+        si->pair_mapped_port = 0;
+        return true;
+    }
+
+    // FUN_000280c0. The sockets themselves are closed by DrainClosing.
+    void SIGAgent::ClosePair(std::shared_ptr<SceSignalingPeer>& si) {
+        if (si->pair_dgram) {
+            closing_.push_back(si->pair_dgram);
+        }
+        if (si->pair_sock) {
+            closing_.push_back(si->pair_sock);
+        }
+        si->pair_dgram = nullptr;
+        si->pair_sock = nullptr;
+        si->pair_port = 0;
+        si->pair_mapped_addr = 0;
+        si->pair_mapped_port = 0;
+    }
+
+    // Emu thread. What is still queued on a socket goes with it, and is said to.
+    void SIGAgent::DrainClosing() {
+        std::vector<InetSocket *> closing;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mtx_);
+            closing.swap(closing_);
+        }
+        for (InetSocket *inetSocket : closing) {
+            if (inetSocket->state != SocketState::Unused) {
+                for (;;) {
+                    u8 buf[SIG_RECV_BUFFER_SIZE];
+                    SceNetInetSockaddr src{};
+                    socklen_t slen = sizeof(src);
+                    const int n = inetSocket->recvfrom(reinterpret_cast<char*>(buf), sizeof(buf), 0, &src, &slen);
+                    if (n < 0) {
+                        break;
+                    }
+                    SockAddrIN4 saddr{};
+                    memcpy(saddr.addr.sa_data, src.sa_data, sizeof(src.sa_data));
+                    InetDropLog(InetDropDir::RX, InetDropRule::SIG_SOCKET_GONE, saddr.in.sin_addr.s_addr, saddr.in.sin_port, inetSocket->hostPort, n);
+                }
+            }
+            CloseAgentSocket(inetSocket);
+        }
+    }
+
+    // sceNetStun_6CA54FC9's one binding request from the pair's type-2 socket, as far as one
+    // server address goes: the server's ping, sent as nobody so the address it has for us
+    // stays the main port's. Retried on the STUN schedule by RunTimers.
+    void SIGAgent::SendObservation(std::shared_ptr<SceSignalingPeer>& si) {
+        const u64 now = NowUs();
+        const u64 wait = std::min(STUN_FIRST_WAIT_US << si->stun_sends, STUN_MAX_WAIT_US);
+        si->stun_sends++;
+        si->next_tick = now + wait;
+        const std::vector<u8> ping = npAuthServer ? npAuthServer->SignalingProbe() : std::vector<u8>();
+        if (ping.empty() || !STUN_addr || !si->pair_dgram) {
             return;
+        }
+        const sockaddr_in *server = reinterpret_cast<const sockaddr_in *>(STUN_addr->ai_addr);
+        SceNetInetSockaddrIn dest{};
+        dest.sin_len = sizeof(dest);
+        dest.sin_family = PSP_NET_INET_AF_INET;
+        dest.sin_addr = server->sin_addr.s_addr;
+        dest.sin_port = server->sin_port;
+        if (si->pair_dgram->sendto(reinterpret_cast<const char*>(ping.data()), (int)ping.size(), 0, reinterpret_cast<const SceNetInetSockaddr *>(&dest), sizeof(dest)) < 0) {
+            ERROR_LOG(Log::Signaling, "Failed to ask the server about port %d", si->pair_port);
+        }
+    }
+
+    void SIGAgent::ReleaseStunSlot(std::shared_ptr<SceSignalingPeer>& si) {
+        if (!(si->flags & SIG_FLAG_STUN_SLOT)) {
+            return;
+        }
+        si->flags &= ~SIG_FLAG_STUN_SLOT;
+        if (stun_slot_ == si->conn_id) {
+            stun_slot_ = 0;
+        }
+    }
+
+    // States 1 to 4 (FUN_00023ef4): what has to be known before the offer can go.
+    void SIGAgent::Begin(std::shared_ptr<SceSignalingPeer>& si) {
+        if (si->state != SIG_STATE_NEW && si->state != SIG_STATE_NAT_WAIT && si->state != SIG_STATE_GLOBAL_WAIT) {
+            return;
+        }
+        const u64 now = NowUs();
         if (si->state == SIG_STATE_NEW)
-            si->budget_deadline = NowUs() + SETUP_BUDGET_US;
-        // FUN_00023ef4: with no NAT status yet the connection sits in state 2 and looks again
-        // every 100 ms, out of the same budget. A peer's offer is kept meanwhile (FUN_000230ac)
-        // and ours follows when the status is in. A player the server never answers offers
-        // nothing to anyone, and each of their connections times out on its own.
-        if (npAuthServer && npAuthServer->NeedsServer() && netInfo.natType.load() == SCE_NP_SIGNALING_NETINFO_NAT_STATUS_UNKNOWN) {
+            si->budget_deadline = now + SETUP_BUDGET_US;
+        const bool server = npAuthServer && npAuthServer->NeedsServer();
+        // With no NAT status yet the connection sits in state 2 and looks again every 100 ms,
+        // out of the same budget. A peer's offer is kept meanwhile (FUN_000230ac) and ours
+        // follows when the status is in. A player the server never answers offers nothing to
+        // anyone, and each of their connections times out on its own.
+        if (server && netInfo.natType.load() == SCE_NP_SIGNALING_NETINFO_NAT_STATUS_UNKNOWN) {
             if (si->state == SIG_STATE_NEW)
                 INFO_LOG(Log::Signaling, "No NAT type yet");
             si->state = SIG_STATE_NAT_WAIT;
-            si->next_tick = NowUs() + NAT_WAIT_INTERVAL_US;
+            si->next_tick = now + NAT_WAIT_INTERVAL_US;
             return;
         }
+
+        if (server && nat_.usePair) {
+            // Our own NAT is type 3, whatever the peer's is.
+            if (nat_.preserved) {
+                // The NAT keeps a socket's port: the pair's port is its outside port, and
+                // nobody has to be asked.
+                if (OpenPair(si)) {
+                    INFO_LOG(Log::Signaling, "%s: socket pair on port %d, which the NAT keeps", si->npid.ToString().c_str(), si->pair_port);
+                }
+            } else {
+                if (stun_slot_ != 0 && stun_slot_ != si->conn_id) {
+                    // Another connection is between its answer and its first ping.
+                    si->state = SIG_STATE_NAT_WAIT;
+                    si->next_tick = now + NAT_WAIT_INTERVAL_US;
+                    return;
+                }
+                if (OpenPair(si)) {
+                    stun_slot_ = si->conn_id;
+                    si->flags |= SIG_FLAG_STUN_PENDING | SIG_FLAG_STUN_SLOT;
+                    si->state = SIG_STATE_STUN_WAIT;
+                    si->stun_sends = 0;
+                    SendObservation(si);
+                    return;
+                }
+                // The firmware goes on into state 4 here with nothing asked (its STUN call
+                // failed on the missing socket), which only the budget ends. Offer without.
+            }
+        } else if (server && last_pong_time_ipv4 != std::chrono::steady_clock::time_point() &&
+            std::chrono::steady_clock::now() - last_pong_time_ipv4 > std::chrono::microseconds(GLOBAL_MAPPING_LIFE_US)) {
+            // Type 1 or 2 with a mapping of the main port older than 30 s: the firmware asks
+            // STUN again and waits in state 3 (message 7 or 8 ends it). Here the keep-alive
+            // is already asking, every 500 ms.
+            if (si->state != SIG_STATE_GLOBAL_WAIT) {
+                si->state = SIG_STATE_GLOBAL_WAIT;
+                si->deadline = now + STUN_TRANSACTION_US;
+                si->next_tick = now + NAT_WAIT_INTERVAL_US;
+                return;
+            }
+            if (now < si->deadline) {
+                si->next_tick = now + NAT_WAIT_INTERVAL_US;
+                return;
+            }
+            // Message 8: the offer goes without a type-3 address.
+            WARN_LOG(Log::Signaling, "The server has not said where it sees us for over 30 s: offering %s no outside address", si->npid.ToString().c_str());
+            si->flags |= SIG_FLAG_GLOBAL_STALE;
+        }
+        SendOffer(si);
+    }
+
+    // The server's answer about a connection's pair (message 0x1e, FUN_00022d40), or with
+    // port 0 the lack of one (0x1f).
+    void SIGAgent::HandleObserved(u32 conn_id, u32 addr, u16 port) {
+        auto it = sig_peers.find(conn_id);
+        if (it == sig_peers.end()) {
+            return;
+        }
+        auto& si = it->second;
+        if (!(si->flags & SIG_FLAG_STUN_PENDING)) {
+            return;
+        }
+        si->flags &= ~SIG_FLAG_STUN_PENDING;
+        if (port != 0) {
+            si->pair_mapped_addr = addr;
+            si->pair_mapped_port = port;
+            const u16 predicted = NpSigNat::PredictedPort(port, nat_.delta);
+            INFO_LOG(Log::Signaling, "%s: socket pair on port %d, server sees it as %s:%d; predicting port %d for the peer (step %+d%s)", si->npid.ToString().c_str(), si->pair_port,
+                ip2str(addr).c_str(), port, predicted, nat_.delta, nat_.deltaPlausible ? "" : ", unlikely to be right: the NAT's ports show no pattern");
+            if (addr != netInfo.publicAddr.load()) {
+                NOTICE_LOG(Log::Signaling, "%s: the NAT gave this socket another address (%s) than the signaling port's (%s)", si->npid.ToString().c_str(), ip2str(addr).c_str(), ip2str(netInfo.publicAddr.load()).c_str());
+            }
+        } else {
+            WARN_LOG(Log::Signaling, "%s: the server did not say where it sees port %d; offering without the socket pair", si->npid.ToString().c_str(), si->pair_port);
+            ClosePair(si);
+        }
+        if (si->state == SIG_STATE_STUN_WAIT) {
+            SendOffer(si);
+        }
+    }
+
+    // State 5 (FUN_00023ac4).
+    void SIGAgent::SendOffer(std::shared_ptr<SceSignalingPeer>& si) {
         // A new id for every attempt, as the firmware's new record would have, so a peer can
         // tell we started over. Never 0: that means "not known yet".
         next_wire_id_ = next_wire_id_ == 0xFFFF ? 1 : next_wire_id_ + 1;
@@ -1294,13 +1667,19 @@ namespace net {
         NpSigRelay msg;
         msg.cmd = SIG_CMD_OFFER;
         msg.natType = (u16)netInfo.natType.load();
-        msg.candidates = LocalCandidates();
+        msg.candidates = LocalCandidates(*si);
         if (msg.candidates.empty()) {
             ERROR_LOG(Log::Signaling, "No address of our own to offer %s", si->npid.ToString().c_str());
             Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_TIMEOUT);
             return;
         }
-        INFO_LOG(Log::Signaling, "OFFER -> %s (%d addresses)", si->npid.ToString().c_str(), (int)msg.candidates.size());
+        std::string list;
+        const u16 predicted = si->pair_mapped_port != 0 ? NpSigNat::PredictedPort(si->pair_mapped_port, nat_.delta) : 0;
+        for (const NpSigCandidate &cand : msg.candidates) {
+            const bool guess = cand.type == SIG_CAND_MAPPED && predicted != 0 && cand.port == predicted && cand.port != si->pair_mapped_port;
+            list += StringFromFormat("%s%s:%d (%d%s)", list.empty() ? "" : ", ", ip2str(cand.addr).c_str(), cand.port, cand.type, guess ? ", predicted" : "");
+        }
+        INFO_LOG(Log::Signaling, "OFFER -> %s (%d addresses, NAT type %d): %s", si->npid.ToString().c_str(), (int)msg.candidates.size(), msg.natType, list.c_str());
         si->state = SIG_STATE_OFFER_SENT;
         SendRelay(si, msg);
     }
@@ -1327,6 +1706,9 @@ namespace net {
             si->port = cand.port;
             si->mapped_addr = cand.mappedAddr;
             si->mapped_port = cand.mappedPort;
+            // conn+0x130 / +0x134: the socket this address answered through.
+            si->sock = cand.sock;
+            si->local_port = cand.localPort;
         }
         si->rtt = cand.rtt;
         si->deadline = now + LIVENESS_US;
@@ -1343,11 +1725,19 @@ namespace net {
         si->established_room_id = si->room_id;
         si->established_member_id = si->member_id;
 
-        // Where a PSP registers the peer with its kernel (ioctl 0x802450cb), we tell
-        // sceNetInet's session table.
-        RegisterSessionPeer(si->addr, htons(si->port));
+        if (!si->sock) {
+            si->sock = signaling_sock_;
+            si->local_port = MainRealPort();
+        }
+        // Where a PSP registers the peer with its kernel (ioctl 0x802450cb, FUN_00023944): the
+        // address and port the connection settled on, the key from the peer's offer, and as
+        // mapped port the real port of the socket that reached it (conn+0x134): the main one,
+        // or the pair's. From here the game's datagrams and stream segments for this peer
+        // leave from that port, and what the peer sends to it arrives as if on 3658
+        // (pspnet_inet FUN_0001dadc, FUN_0001df34, FUN_0001d47c).
+        g_inetPeers.QueueAdd(si->addr, htons(si->port), si->peer_key, htons(si->local_port));
 
-        NOTICE_LOG(Log::Signaling, "Established with %s at %s:%d", si->npid.ToString().c_str(), ip2str(si->addr).c_str(), si->port);
+        NOTICE_LOG(Log::Signaling, "Established with %s at %s:%d, local port %d", si->npid.ToString().c_str(), ip2str(si->addr).c_str(), si->port, si->local_port);
         notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_Established, SCE_NP_MATCHING2_OKAY);
 
         if (!(si->flags & SIG_FLAG_SENT_ACTIVATE)) {
@@ -1372,8 +1762,12 @@ namespace net {
             SendRelay(si, msg);
         }
         if (si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_ACTIVE) {
-            UnregisterSessionPeer(si->addr, htons(si->port));
+            // ioctl 0x802450cc. One reference less; at none the entry goes.
+            g_inetPeers.QueueRemove(si->addr, htons(si->port), si->peer_key);
         }
+        // FUN_000278f8 gives the slot back and closes the pair (FUN_000280c0).
+        ReleaseStunSlot(si);
+        ClosePair(si);
         const bool told = si->conn_status != SCE_NP_SIGNALING_CONN_STATUS_INACTIVE;
         NOTICE_LOG(Log::Signaling, "Connection to %s is over (state %d): %08x", si->npid.ToString().c_str(), si->state, error_code);
         // A handshake that never finished is no fault in the session the game has: the other
@@ -1409,6 +1803,10 @@ namespace net {
         si->next_tick = 0;
         si->addr = 0;
         si->port = 0;
+        si->sock = nullptr;
+        si->local_port = 0;
+        si->stun_sends = 0;
+        si->nat_noted = false;
 
         if (told)
             notifySignalingHandler(si->room_id, si->member_id, si->conn_status, SCE_NP_MATCHING2_SIGNALING_EVENT_Dead, error_code);
@@ -1486,7 +1884,23 @@ namespace net {
                 WARN_LOG(Log::Signaling, "OFFER from %s for a connection we don't have (%04x/%04x)", npid.ToString().c_str(), msg.srcId, msg.dstId);
                 return;
             }
-            INFO_LOG(Log::Signaling, "OFFER <- %s (%d addresses)", npid.ToString().c_str(), (int)msg.candidates.size());
+            {
+                std::string list;
+                for (const NpSigCandidate &cand : msg.candidates) {
+                    list += StringFromFormat("%s%s:%d (%d)", list.empty() ? "" : ", ", ip2str(cand.addr).c_str(), cand.port, cand.type);
+                }
+                INFO_LOG(Log::Signaling, "OFFER <- %s (%d addresses, NAT type %d): %s", npid.ToString().c_str(), (int)msg.candidates.size(), msg.natType, list.c_str());
+            }
+            si->peer_wire_revision = msg.hasWireRevision ? msg.wireRevision : 0;
+            if (msg.hasWireRevision && msg.wireRevision != InetFrame::WIRE_REVISION) {
+                // Its datagrams and ours cannot be read by each other. Without this the two
+                // would probe each other in vain until the setup budget ran out.
+                ERROR_LOG(Log::Signaling, "OFFER from %s says wire revision %u, ours is %u: ending the connection", npid.ToString().c_str(), msg.wireRevision, InetFrame::WIRE_REVISION);
+                auto n = GetI18NCategory(I18NCat::NETWORKING);
+                g_OSD.Show(OSDType::MESSAGE_ERROR, std::string(n->T("SH: Player is on an incompatible PPSSPP version")) + std::string(" [") + npid.ToString() + std::string("]"), 0.0f, "sigwirerev");
+                Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_MYSELF);
+                return;
+            }
             // FUN_000230ac.
             si->peer_wire_id = msg.srcId;
             memcpy(si->peer_key, msg.key, 16);
@@ -1494,6 +1908,7 @@ namespace net {
                 si->nat_type = (u8)msg.natType;
             si->candidates = msg.candidates;
             si->flags |= SIG_FLAG_PEER_OFFER;
+            // In states 2 to 4 it is only kept (flag 0x02).
             if (si->state == SIG_STATE_NEW)
                 Begin(si);
             else if (si->state == SIG_STATE_OFFER_ACKED)
@@ -1516,6 +1931,23 @@ namespace net {
                 si->mapped_port = cand.port;
                 si->addr = cand.mappedAddr;
                 si->port = cand.mappedPort;
+            }
+            // The socket for the peer's address is the one we pinged it from. Failing that,
+            // the main one, or the pair when the peer picked a type-3 address.
+            si->sock = nullptr;
+            for (const NpSigCandidate &own : si->candidates) {
+                if (own.addr == si->addr && own.port == si->port && own.sock) {
+                    si->sock = own.sock;
+                    si->local_port = own.localPort;
+                }
+            }
+            if (!si->sock) {
+                si->sock = signaling_sock_;
+                si->local_port = MainRealPort();
+                if (si->pair_sock && cand.type == SIG_CAND_MAPPED) {
+                    si->sock = si->pair_sock;
+                    si->local_port = si->pair_port;
+                }
             }
             si->flags |= SIG_FLAG_PEER_CHOICE;
             if (si->state == SIG_STATE_CHOICE_ACKED)
@@ -1548,24 +1980,91 @@ namespace net {
         }
     }
 
-    // A ping or a pong off the wire (FUN_0002c888, FUN_0002baa0, FUN_0002bcd4).
+    // What a peer's first pong on an address says about our NAT: where it saw the socket our
+    // ping left from, against where the server saw that socket. Once per peer in the log.
+    void SIGAgent::NoteSeen(std::shared_ptr<SceSignalingPeer>& si, const NpSigCandidate &cand) {
+        const bool viaPair = si->pair_sock && cand.sock == si->pair_sock;
+        const u32 localAddr = netInfo.localAddr.load();
+        u32 serverAddr = netInfo.publicAddr.load();
+        u16 serverPort = netInfo.publicPort.load();
+        if (viaPair) {
+            // A pair on a NAT that keeps ports was never asked about: its port is the answer.
+            serverAddr = si->pair_mapped_addr != 0 ? si->pair_mapped_addr : serverAddr;
+            serverPort = si->pair_mapped_port != 0 ? si->pair_mapped_port : si->pair_port;
+        }
+        const NpSigNat::PeerEvidence seen = NpSigNat::CompareSeen(localAddr, serverAddr, serverPort, cand.mappedAddr, cand.mappedPort);
+        if (seen == NpSigNat::PeerEvidence::NONE) {
+            return;
+        }
+        if (!si->nat_noted) {
+            si->nat_noted = true;
+            const std::string who = si->npid.ToString();
+            if (viaPair && si->pair_mapped_port != 0) {
+                const u16 predicted = NpSigNat::PredictedPort(si->pair_mapped_port, nat_.delta);
+                if (seen == NpSigNat::PeerEvidence::SAME) {
+                    NOTICE_LOG(Log::Signaling, "NAT kept port %d for %s: it does not map per destination", serverPort, who.c_str());
+                } else if (cand.mappedAddr == serverAddr && cand.mappedPort == predicted) {
+                    NOTICE_LOG(Log::Signaling, "Port prediction was right: server sees port %d, %s sees %d (step %+d)", serverPort, who.c_str(), cand.mappedPort, nat_.delta);
+                } else {
+                    NOTICE_LOG(Log::Signaling, "Port prediction missed: server sees %s:%d, predicted port %d, %s sees %s:%d", ip2str(serverAddr).c_str(), serverPort, predicted, who.c_str(), ip2str(cand.mappedAddr).c_str(), cand.mappedPort);
+                }
+            } else if (seen == NpSigNat::PeerEvidence::DIFFERENT) {
+                NOTICE_LOG(Log::Signaling, "NAT maps per destination: server sees %s:%d, %s sees %s:%d", ip2str(serverAddr).c_str(), serverPort, who.c_str(), ip2str(cand.mappedAddr).c_str(), cand.mappedPort);
+            } else {
+                INFO_LOG(Log::Signaling, "NAT gives %s the port the server sees (%d)", who.c_str(), serverPort);
+            }
+        }
+        const NpSigNat::PeerEvidence merged = NpSigNat::MergeEvidence(nat_evidence_, seen);
+        if (merged != nat_evidence_) {
+            nat_evidence_ = merged;
+            Reclassify();
+        }
+    }
+
+    // A ping or a pong off the wire (FUN_0002c888, FUN_0002baa0, FUN_0002bcd4). Each drop is a
+    // peer that still thinks it has a connection we don't have (any more): it will time out a
+    // minute later, so say why its packets go unanswered.
     void SIGAgent::HandlePacket(const UdpPacket &udp) {
+        const u32 dropAddr = udp.addr;
+        const u16 dropPort = htons(udp.port);
+        const int dropLen = (int)udp.data.size();
         NpSigPacket pkt;
         if (!ParsePacket(udp.data.data(), udp.data.size(), &pkt)) {
             // Most likely a build from before this protocol. See COMPATIBILITY above.
             VERBOSE_LOG(Log::Signaling, "Dropping %d bytes from %s:%d that are not a signaling packet", (int)udp.data.size(), ip2str(udp.addr).c_str(), udp.port);
+            InetDropLog(InetDropDir::RX, InetDropRule::SIG_MALFORMED, dropAddr, dropPort, 0, dropLen);
             return;
         }
-        if (!SameNpId(pkt.to, self_npid_))
+        const char *kind = pkt.type == SIG_PACKET_PING ? "PING" : pkt.type == SIG_PACKET_PONG ? "PONG" : "packet";
+        if (!SameNpId(pkt.to, self_npid_)) {
+            DEBUG_LOG(Log::Signaling, "Dropping %s from %s (%s:%d): addressed to %s, not us", kind, pkt.from.ToString().c_str(), ip2str(udp.addr).c_str(), udp.port, pkt.to.ToString().c_str());
+            InetDropLog(InetDropDir::RX, InetDropRule::SIG_NOT_FOR_US, dropAddr, dropPort, pkt.type, dropLen);
             return;
+        }
         auto it = npid_to_conn_id.find(pkt.from.ToString());
-        if (it == npid_to_conn_id.end())
+        if (it == npid_to_conn_id.end()) {
+            DEBUG_LOG(Log::Signaling, "Dropping %s from %s (%s:%d): no connection to that peer", kind, pkt.from.ToString().c_str(), ip2str(udp.addr).c_str(), udp.port);
+            InetDropLog(InetDropDir::RX, InetDropRule::SIG_NO_CONNECTION, dropAddr, dropPort, pkt.type, dropLen);
             return;
+        }
         auto& si = sig_peers.at(it->second);
-        if (pkt.srcId != si->peer_wire_id || pkt.dstId != si->wire_id)
+        if (pkt.srcId != si->peer_wire_id || pkt.dstId != si->wire_id) {
+            DEBUG_LOG(Log::Signaling, "Dropping %s from %s: connection ids %04x/%04x, ours are %04x/%04x (state %d)", kind, si->npid.ToString().c_str(), pkt.srcId, pkt.dstId, si->peer_wire_id, si->wire_id, si->state);
+            InetDropLog(InetDropDir::RX, InetDropRule::SIG_CONNECTION_IDS, dropAddr, dropPort, si->state, dropLen);
             return;
-        if (si->state < SIG_STATE_PROBING || si->state > SIG_STATE_ESTABLISHED)
+        }
+        if (si->state < SIG_STATE_PROBING || si->state > SIG_STATE_ESTABLISHED) {
+            DEBUG_LOG(Log::Signaling, "Dropping %s from %s: connection is in state %d", kind, si->npid.ToString().c_str(), si->state);
+            InetDropLog(InetDropDir::RX, InetDropRule::SIG_STATE, dropAddr, dropPort, si->state, dropLen);
             return;
+        }
+        // The socket it came in on is answered from and remembered. A pair's socket that has
+        // been closed since (another connection's, or this one's before it started over) is
+        // neither.
+        if (udp.sock != signaling_sock_ && udp.sock != si->pair_sock) {
+            InetDropLog(InetDropDir::RX, InetDropRule::SIG_SOCKET_GONE, dropAddr, dropPort, si->state, dropLen);
+            return;
+        }
         const u64 now = NowUs();
         si->time_last_msg_recvd = std::chrono::steady_clock::now();
 
@@ -1575,12 +2074,16 @@ namespace net {
                 for (const NpSigCandidate &cand : si->candidates)
                     known = known || (cand.addr == udp.addr && cand.port == udp.port);
                 if (!known) {
+                    // FUN_0002baa0: a type-2 address, at the head of the list, reached
+                    // through the socket its ping arrived on.
                     NpSigCandidate cand;
                     cand.type = SIG_CAND_LEARNED;
                     cand.addr = udp.addr;
                     cand.port = udp.port;
-                    si->candidates.push_back(cand);
-                    INFO_LOG(Log::Signaling, "PING from %s on an address it didn't offer: %s:%d", si->npid.ToString().c_str(), ip2str(udp.addr).c_str(), udp.port);
+                    cand.sock = udp.sock;
+                    cand.localPort = udp.sock == si->pair_sock ? si->pair_port : MainRealPort();
+                    si->candidates.insert(si->candidates.begin(), cand);
+                    INFO_LOG(Log::Signaling, "PING from %s on an address it didn't offer: %s:%d (to our port %d)", si->npid.ToString().c_str(), ip2str(udp.addr).c_str(), udp.port, cand.localPort);
                 }
             }
             NpSigPacket pong;
@@ -1592,7 +2095,8 @@ namespace net {
             pong.timestamp = pkt.timestamp;
             pong.seenAddr = udp.addr;
             pong.seenPort = udp.port;
-            SendPacket(BuildPacket(pong), udp.addr, udp.port);
+            // Out of the socket the ping arrived on.
+            SendPacket(udp.sock, BuildPacket(pong), udp.addr, udp.port);
             return;
         }
         if (pkt.type != SIG_PACKET_PONG)
@@ -1606,6 +2110,9 @@ namespace net {
                 si->rtt_counters++;
                 si->rtt = rtt;
                 si->deadline = now + LIVENESS_US;
+            } else {
+                DEBUG_LOG(Log::Signaling, "Ignoring PONG from %s: it came from %s:%d, the connection uses %s:%d", si->npid.ToString().c_str(), ip2str(udp.addr).c_str(), udp.port, ip2str(si->addr).c_str(), si->port);
+                InetDropLog(InetDropDir::RX, InetDropRule::SIG_PONG_OTHER_ADDRESS, dropAddr, dropPort, si->state, dropLen);
             }
             return;
         }
@@ -1620,6 +2127,11 @@ namespace net {
             cand.mappedAddr = pkt.seenAddr;
             cand.mappedPort = pkt.seenPort;
             cand.rtt = rtt;
+            INFO_LOG(Log::Signaling, "PONG <- %s %s:%d (type %d): it sees us as %s:%d", si->npid.ToString().c_str(), ip2str(cand.addr).c_str(), cand.port, cand.type, ip2str(cand.mappedAddr).c_str(), cand.mappedPort);
+            {
+                const NpSigCandidate seen = cand;
+                NoteSeen(si, seen);
+            }
             // Nothing of a worse type is worth waiting on. If a better one might still answer,
             // it gets a second to.
             bool better = false;
@@ -1637,6 +2149,8 @@ namespace net {
             }
             return;
         }
+        // A pong from an address that was never pinged.
+        InetDropLog(InetDropDir::RX, InetDropRule::SIG_PONG_OTHER_ADDRESS, dropAddr, dropPort, si->state, dropLen);
     }
 
     // What a connection has coming by the clock (FUN_0002b690, FUN_000236fc).
@@ -1646,12 +2160,23 @@ namespace net {
             if (si->state == SIG_STATE_DEAD || si->state == SIG_STATE_NEW)
                 continue;
             if (si->state < SIG_STATE_ESTABLISHED && si->budget_deadline != 0 && now >= si->budget_deadline) {
-                ERROR_LOG(Log::Signaling, "No connection to %s within the setup budget (state %d)", si->npid.ToString().c_str(), si->state);
+                // A peer that named no wire revision is a PSP or a build from before 2.0, and the
+                // latter cannot read our datagrams.
+                ERROR_LOG(Log::Signaling, "No connection to %s within the setup budget (state %d)%s", si->npid.ToString().c_str(), si->state,
+                    (si->flags & SIG_FLAG_PEER_OFFER) && si->peer_wire_revision == 0 ? "; its offer named no wire revision (a PSP, or a PPSSPP older than 2.0)" : "");
                 Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_TIMEOUT);
                 continue;
             }
-            if (si->state == SIG_STATE_NAT_WAIT && now >= si->next_tick) {
+            if ((si->state == SIG_STATE_NAT_WAIT || si->state == SIG_STATE_GLOBAL_WAIT) && now >= si->next_tick) {
                 Begin(si);
+                continue;
+            }
+            if (si->state == SIG_STATE_STUN_WAIT && now >= si->next_tick) {
+                if (si->stun_sends < STUN_SENDS) {
+                    SendObservation(si);
+                } else {
+                    HandleObserved(conn_id, 0, 0);
+                }
                 continue;
             }
             if (si->state < SIG_STATE_PROBING || now < si->next_tick)
@@ -1665,21 +2190,38 @@ namespace net {
                             best = &cand;
                     }
                     if (!best) {
-                        ERROR_LOG(Log::Signaling, "None of %s's %d addresses answered", si->npid.ToString().c_str(), (int)si->candidates.size());
+                        ERROR_LOG(Log::Signaling, "None of %s's %d addresses answered%s", si->npid.ToString().c_str(), (int)si->candidates.size(),
+                            si->peer_wire_revision == 0 ? "; its offer named no wire revision (a PSP, or a PPSSPP older than 2.0)" : "");
                         Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_PEER_UNREACHABLE);
                     } else {
                         const NpSigCandidate chosen = *best;
                         Select(si, chosen);
                     }
+                    ReleaseStunSlot(si);
                     continue;
                 }
                 for (NpSigCandidate &cand : si->candidates) {
                     if (cand.disabled)
                         continue;
+                    if (!cand.sock) {
+                        // On first use: the main socket, or for a type-3 address the
+                        // connection's own when it has one. So the first new destination the
+                        // pair's port talks to is the peer, at the address it was told last
+                        // and so pings first: the predicted one.
+                        cand.sock = signaling_sock_;
+                        cand.localPort = MainRealPort();
+                        if (si->pair_sock && cand.type == SIG_CAND_MAPPED) {
+                            cand.sock = si->pair_sock;
+                            cand.localPort = si->pair_port;
+                        }
+                        INFO_LOG(Log::Signaling, "PING -> %s %s:%d (type %d) from port %d", si->npid.ToString().c_str(), ip2str(cand.addr).c_str(), cand.port, cand.type, cand.localPort);
+                    }
                     cand.probes++;
-                    SendPing(si, cand.addr, cand.port);
+                    SendPing(si, cand.sock, cand.addr, cand.port);
                 }
                 si->next_tick = now + PROBE_INTERVAL_US;
+                // The pair has sent its first ping: the next connection may ask about its own.
+                ReleaseStunSlot(si);
                 continue;
             }
 
@@ -1689,7 +2231,9 @@ namespace net {
                 Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_TIMEOUT);
                 continue;
             }
-            SendPing(si, si->addr, si->port);
+            // From the socket the connection settled on (conn+0x130), which keeps that
+            // port's mapping alive.
+            SendPing(si, si->sock ? si->sock : signaling_sock_, si->addr, si->port);
             si->next_tick = now + PING_INTERVAL_US;
         }
     }
@@ -1707,10 +2251,12 @@ namespace net {
                 continue;
             if (si->state < SIG_STATE_ESTABLISHED && si->budget_deadline != 0 && now >= si->budget_deadline)
                 return true;
-            if (si->state >= SIG_STATE_PROBING && now >= si->next_tick)
+            // States 2 to 4 poll, 7 to 10 ping.
+            if ((si->state >= SIG_STATE_PROBING || si->state < SIG_STATE_OFFER_SENT) && now >= si->next_tick) {
                 return true;
+            }
         }
-        return false;
+        return !closing_.empty();
     }
 
     // The firmware's SceNpSignalingMain: every change to a connection happens here.
@@ -1737,12 +2283,16 @@ namespace net {
                 case Command::Relay:
                     HandleRelay(command.relay);
                     break;
+                case Command::Observed:
+                    HandleObserved(command.conn_id, command.addr, command.port);
+                    break;
                 }
             }
             for (const UdpPacket &packet : packets)
                 HandlePacket(packet);
             RunTimers();
         }
+        DrainClosing();
 
         if (sigWakeEvent >= 0)
             hleCall(ThreadManForUser, int, sceKernelWaitEventFlag, sigWakeEvent, 1u,
@@ -1754,35 +2304,82 @@ namespace net {
 
     // The firmware's SceNpSignalingEcho: the UDP side, and what wakes the main thread.
     int SIGAgent::EchoThreadTick(BlockAllocator* signaling_memory) {
-        while (P2P_SUBSET_SOCK && P2P_SUBSET_SOCK->has_pending_data()) {
-            u8 buf[1500];
-            SceNetInetSockaddr src{};
-            socklen_t slen = sizeof(src);
-            int n = P2P_SUBSET_SOCK->Recv_Unrealiable(reinterpret_cast<char*>(buf), sizeof(buf), 0, &src, &slen);
-            if (n <= 0)
-                break;
-            SockAddrIN4 saddr{};
-            memcpy(saddr.addr.sa_data, src.sa_data, sizeof(src.sa_data));
-            DEBUG_HEXLOG(Log::Signaling, ("recv_loop::SIGN " + ip2str(saddr.in.sin_addr)).c_str(), reinterpret_cast<const char*>(buf), n, 386);
-
-            // One read can hold several of a peer's datagrams end to end (dequeue_packet gives a
-            // caller as many whole ones as fit), so they are taken apart again here. A pong and
-            // a ping sent in the same instant arrive that way, and the ping used to be lost
-            // behind the pong: the peer then heard nothing for a minute and ended the connection.
-            const u64 arrived = NowUs();
-            std::lock_guard<std::mutex> lock(inbox_mtx_);
-            for (int at = 0; at < n; ) {
-                const size_t size = buf[at] == SIG_PACKET_BANDWIDTH ? SIG_BANDWIDTH_PACKET_SIZE : SIG_PACKET_SIZE;
-                const size_t left = (size_t)(n - at);
-                UdpPacket packet;
-                packet.addr = saddr.in.sin_addr.s_addr;
-                packet.port = ntohs(saddr.in.sin_port);
-                packet.time = arrived;
-                packet.data.assign(buf + at, buf + at + std::min(size, left));
-                udp_.push_back(std::move(packet));
-                at += (int)std::min(size, left);
+        // FUN_0002c4bc reads the main type-6 socket and every connection's own (the list at
+        // mgr+0xc0), and each packet is handed on with the socket it arrived on.
+        struct Pair {
+            u32 conn_id;
+            InetSocket *dgram;
+            InetSocket *sock;
+            bool asked;
+        };
+        std::vector<Pair> pairs;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mtx_);
+            for (auto const& [conn_id, si] : sig_peers) {
+                if (si->pair_sock) {
+                    pairs.push_back({ conn_id, si->pair_dgram, si->pair_sock, (si->flags & SIG_FLAG_STUN_PENDING) != 0 });
+                }
             }
         }
+        // FUN_0002c888: one recvfrom is one datagram. A bandwidth probe (type 3, 0x458 bytes)
+        // fits the buffer and is parsed and ignored further on.
+        auto readSocket = [&](InetSocket *from) {
+            while (from) {
+                u8 buf[SIG_RECV_BUFFER_SIZE];
+                SceNetInetSockaddr src{};
+                socklen_t slen = sizeof(src);
+                const int n = from->recvfrom(reinterpret_cast<char*>(buf), sizeof(buf), 0, &src, &slen);
+                if (n < 0) {
+                    break;
+                }
+                SockAddrIN4 saddr{};
+                memcpy(saddr.addr.sa_data, src.sa_data, sizeof(src.sa_data));
+                DEBUG_HEXLOG(Log::Signaling, ("recv_loop::SIGN " + ip2str(saddr.in.sin_addr)).c_str(), reinterpret_cast<const char*>(buf), n, 386);
+
+                UdpPacket packet;
+                packet.sock = from;
+                packet.addr = saddr.in.sin_addr.s_addr;
+                packet.port = ntohs(saddr.in.sin_port);
+                packet.time = NowUs();
+                packet.data.assign(buf, buf + n);
+                std::lock_guard<std::mutex> lock(inbox_mtx_);
+                udp_.push_back(std::move(packet));
+            }
+        };
+        readSocket(signaling_sock_);
+        const sockaddr_in *server = STUN_addr ? reinterpret_cast<const sockaddr_in *>(STUN_addr->ai_addr) : nullptr;
+        for (const Pair &pair : pairs) {
+            readSocket(pair.sock);
+            // The pair's type-2 socket gets what the type-6 demux passed on: the server's
+            // answer, which does not start with 0xFF (pspnet_inet FUN_0001c5cc's order).
+            for (;;) {
+                u8 buf[1500];
+                SceNetInetSockaddr src{};
+                socklen_t slen = sizeof(src);
+                const int n = pair.dgram->recvfrom(reinterpret_cast<char*>(buf), sizeof(buf), 0, &src, &slen);
+                if (n < 0) {
+                    break;
+                }
+                SockAddrIN4 saddr{};
+                memcpy(saddr.addr.sa_data, src.sa_data, sizeof(src.sa_data));
+                u32 seenAddr = 0;
+                u16 seenPort = 0;
+                // The firmware takes a STUN answer by its address alone (pspnet_upnp 0x76c0).
+                if (pair.asked && server && saddr.in.sin_addr.s_addr == server->sin_addr.s_addr && (size_t)n > SERVER_HEADER_SIZE && buf[0] == 0 && buf[1] == 0 && buf[2] == 0 &&
+                    npAuthServer && npAuthServer->SignalingPong(std::vector<u8>(buf + SERVER_HEADER_SIZE, buf + n), &seenAddr, &seenPort) && seenPort != 0) {
+                    Command command;
+                    command.type = Command::Observed;
+                    command.conn_id = pair.conn_id;
+                    command.addr = seenAddr;
+                    command.port = seenPort;
+                    Post(std::move(command));
+                    continue;
+                }
+                // detail: the pair's port.
+                InetDropLog(InetDropDir::RX, InetDropRule::SIG_NOT_SERVER_ANSWER, saddr.in.sin_addr.s_addr, saddr.in.sin_port, pair.dgram->hostPort, n);
+            }
+        }
+        DrainClosing();
 
         if (sigWakeEvent >= 0 && WorkPending())
             hleCall(ThreadManForUser, int, sceKernelSetEventFlag, sigWakeEvent, 1);

@@ -431,6 +431,14 @@ add_library(Core STATIC
 	HLE/NetInetConstants.h
 	HLE/SocketManager.cpp
 	HLE/SocketManager.h
+	HLE/InetPort.cpp
+	HLE/InetConnDgram.cpp
+	HLE/InetStream.cpp
+	HLE/InetPort.h
+	HLE/InetConnDgram.h
+	HLE/InetStream.h
+	HLE/InetPeerRegistry.cpp
+	HLE/InetPeerRegistry.h
 	HLE/sceAtrac.cpp
 	HLE/sceAtrac.h
 	HLE/sceAudio.cpp
@@ -722,6 +730,20 @@ add_library(Core STATIC
 	Net/NPAgent.cpp
 	Net/InfraServerList.h
 	Net/InfraServerList.cpp
+	Net/InetDropLog.h
+	Net/InetDropLog.cpp
+	Net/InetCrypto.h
+	Net/InetCrypto.cpp
+	Net/NpSigNat.h
+	Net/NpSigNat.cpp
+	Net/InetFrame.h
+	Net/InetFrame.cpp
+	Net/tcp/TcpEngine.h
+	Net/tcp/TcpEngine.cpp
+	Net/tcp/TcpVar.h
+	Net/tcp/TcpInput.cpp
+	Net/tcp/TcpOutput.cpp
+	Net/tcp/TcpSubr.cpp
 	Net/NPAgents/RPCN.h
 	Net/NPAgents/RPCN.cpp
 	Net/NPAgents/RPCNHelpers.h

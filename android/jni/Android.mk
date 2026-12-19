@@ -437,7 +437,7 @@ include $(BUILD_STATIC_LIBRARY)
 # Next up, Core, GPU, and other core parts shared by headless.
 include $(CLEAR_VARS)
 include $(LOCAL_PATH)/Locals.mk
-LOCAL_WHOLE_STATIC_LIBRARIES += ppsspp_common libchdr lua pugixml mbedtls flatbuffers
+LOCAL_WHOLE_STATIC_LIBRARIES += ppsspp_common libchdr lua pugixml mbedtls
 
 ifeq ($(TARGET_ARCH_ABI),x86_64)
 ARCH_FILES := \
@@ -712,6 +712,10 @@ EXEC_AND_LIB_FILES := \
   $(SRC)/Core/HLE/KUBridge.cpp \
   $(SRC)/Core/HLE/NetInetConstants.cpp \
   $(SRC)/Core/HLE/SocketManager.cpp \
+  $(SRC)/Core/HLE/InetPort.cpp \
+  $(SRC)/Core/HLE/InetConnDgram.cpp \
+  $(SRC)/Core/HLE/InetStream.cpp \
+  $(SRC)/Core/HLE/InetPeerRegistry.cpp \
   $(SRC)/Core/HLE/Plugins.cpp \
   $(SRC)/Core/HLE/sceAdler.cpp \
   $(SRC)/Core/HLE/sceAtrac.cpp \
@@ -836,6 +840,14 @@ EXEC_AND_LIB_FILES := \
   $(SRC)/Core/Net/Buffer.cpp \
   $(SRC)/Core/Net/NPAgent.cpp \
   $(SRC)/Core/Net/InfraServerList.cpp \
+  $(SRC)/Core/Net/InetDropLog.cpp \
+  $(SRC)/Core/Net/InetCrypto.cpp \
+  $(SRC)/Core/Net/NpSigNat.cpp \
+  $(SRC)/Core/Net/InetFrame.cpp \
+  $(SRC)/Core/Net/tcp/TcpEngine.cpp \
+  $(SRC)/Core/Net/tcp/TcpInput.cpp \
+  $(SRC)/Core/Net/tcp/TcpOutput.cpp \
+  $(SRC)/Core/Net/tcp/TcpSubr.cpp \
   $(SRC)/Core/Net/NPAgents/PSN.cpp \
   $(SRC)/Core/Net/NPAgents/FakePSN.cpp \
   $(SRC)/Core/Net/NPAgents/RPCN.cpp \
@@ -971,26 +983,9 @@ LOCAL_CFLAGS += -w
 LOCAL_SRC_FILES := $(MBEDTLS_FILES)
 include $(BUILD_STATIC_LIBRARY)
 
-# Google Flatbuffers
 include $(CLEAR_VARS)
 include $(LOCAL_PATH)/Locals.mk
-LOCAL_C_INCLUDES := $(LOCAL_PATH)/../../ext/flatbuffers/include $(LOCAL_C_INCLUDES)
-
-FLATBUFFERS_FILES := \
-  $(SRC)/ext/flatbuffers/src/idl_parser.cpp \
-  $(SRC)/ext/flatbuffers/src/idl_gen_text.cpp \
-  $(SRC)/ext/flatbuffers/src/reflection.cpp \
-  $(SRC)/ext/flatbuffers/src/util.cpp \
-  $(SRC)/ext/flatbuffers/src/idl_gen_fbs.cpp \
-  $(SRC)/ext/flatbuffers/src/code_generators.cpp
-
-LOCAL_MODULE := flatbuffers
-LOCAL_SRC_FILES := $(FLATBUFFERS_FILES)
-include $(BUILD_STATIC_LIBRARY)
-
-include $(CLEAR_VARS)
-include $(LOCAL_PATH)/Locals.mk
-LOCAL_STATIC_LIBRARIES += ppsspp_common ppsspp_core libarmips libzstd mbedtls flatbuffers
+LOCAL_STATIC_LIBRARIES += ppsspp_common ppsspp_core libarmips libzstd mbedtls
 
 # These are the files just for ppsspp_jni
 LOCAL_MODULE := ppsspp_jni
@@ -1019,6 +1014,7 @@ LOCAL_SRC_FILES := \
   $(SRC)/UI/TabbedDialogScreen.cpp \
   $(SRC)/UI/AdhocServerScreen.cpp \
   $(SRC)/UI/InfraServerScreen.cpp \
+  $(SRC)/UI/NetConnectionsScreen.cpp \
   $(SRC)/UI/SimpleDialogScreen.cpp \
   $(SRC)/UI/MemStickScreen.cpp \
   $(SRC)/UI/IAPScreen.cpp \
@@ -1066,7 +1062,7 @@ endif
 ifeq ($(HEADLESS),1)
   include $(CLEAR_VARS)
   include $(LOCAL_PATH)/Locals.mk
-  LOCAL_STATIC_LIBRARIES += ppsspp_common ppsspp_core libarmips libzstd mbedtls flatbuffers
+  LOCAL_STATIC_LIBRARIES += ppsspp_common ppsspp_core libarmips libzstd mbedtls
 
   # Android 5.0 requires PIE for executables.  Only supported on 4.1+, but this is testing anyway.
   LOCAL_CFLAGS += -fPIE
@@ -1088,7 +1084,7 @@ endif
 ifeq ($(UNITTEST),1)
   include $(CLEAR_VARS)
   include $(LOCAL_PATH)/Locals.mk
-  LOCAL_STATIC_LIBRARIES += ppsspp_common ppsspp_core libarmips libzstd mbedtls flatbuffers
+  LOCAL_STATIC_LIBRARIES += ppsspp_common ppsspp_core libarmips libzstd mbedtls
 
   # Android 5.0 requires PIE for executables.  Only supported on 4.1+, but this is testing anyway.
   LOCAL_CFLAGS += -fPIE
@@ -1116,6 +1112,10 @@ ifeq ($(UNITTEST),1)
     $(SRC)/unittest/TestVFS.cpp \
     $(SRC)/unittest/TestDemangle.cpp \
     $(SRC)/unittest/TestLzrc.cpp \
+    $(SRC)/unittest/TestInetCrypto.cpp \
+    $(SRC)/unittest/TestInetFrame.cpp \
+    $(SRC)/unittest/TestInetTcp.cpp \
+    $(SRC)/unittest/TestNpSigNat.cpp \
     $(SRC)/unittest/TestMpegCsc.cpp \
     $(SRC)/unittest/TestZipSlip.cpp \
     $(SRC)/unittest/UnitTest.cpp

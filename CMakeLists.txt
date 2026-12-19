@@ -590,11 +590,6 @@ set(ENABLE_PROGRAMS OFF CACHE BOOL "Build Mbed TLS programs." FORCE)
 add_subdirectory(ext/mbedtls-build)
 include_directories(ext/mbedtls/include)
 
-# flatbuffers is used header-only (generated-schema runtime API). Building the
-# submodule's own CMake drags in the flatc compiler, whose install() rules fail
-# on iOS (MACOSX_BUNDLE without BUNDLE DESTINATION) - so just take the headers.
-include_directories(ext/flatbuffers/include)
-
 # nanopb: the protobuf runtime RPCN 29 and later needs. Three C files, built into Core.
 include_directories(ext/nanopb)
 # Lists and strings in a decoded message are allocated.
@@ -1301,6 +1296,7 @@ set(NativeAssets
 	assets/compat.ini
 	assets/adhoc-servers.json
 	assets/infra-dns.json
+	assets/dns-servers.json
 	assets/gamecontrollerdb.txt
 	assets/langregion.ini
 	assets/ppge_atlas.zim
@@ -1396,6 +1392,10 @@ if(UNITTEST)
 		unittest/TestVFS.cpp
 		unittest/TestZipSlip.cpp
 		unittest/TestLzrc.cpp
+		unittest/TestInetCrypto.cpp
+		unittest/TestInetFrame.cpp
+		unittest/TestInetTcp.cpp
+		unittest/TestNpSigNat.cpp
 		unittest/TestMpegCsc.cpp
 		unittest/TestDemangle.cpp
 		unittest/TestTextureReplacer.cpp

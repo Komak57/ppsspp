@@ -25,7 +25,6 @@ LOCAL_C_INCLUDES := \
   $(LOCAL_PATH)/../../ext/cpu_features/include \
   $(LOCAL_PATH)/../../ext/rcheevos/include \
   $(LOCAL_PATH)/../../ext/mbedtls/include \
-  $(LOCAL_PATH)/../../ext/flatbuffers/include \
   $(LOCAL_PATH)/../../ext/nanopb \
   $(LOCAL_PATH)
 

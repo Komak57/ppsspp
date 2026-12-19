@@ -75,6 +75,10 @@ bool RequestManager::MakeSystemRequest(SystemRequestType type, RequesterToken to
 	std::string p2(param2);
 	// TODO: Convert to string_view
 	if (!System_MakeRequest(type, requestId, p1, p2, param3, param4)) {
+		// No text input dialog on this platform (Linux and macOS SDL, for two): PPSSPP's own.
+		if (type == SystemRequestType::INPUT_TEXT_MODAL && inputBoxFallback_ && inputBoxFallback_(requestId, p1, p2, param3 != 0)) {
+			return true;
+		}
 		if (callback || failedCallback) {
 			std::lock_guard<std::mutex> guard(callbackMutex_);
 			callbackMap_.erase(requestId);

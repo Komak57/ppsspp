@@ -154,15 +154,15 @@ void PSPNetconfDialog::UpdateNoWlan() {
 // The Select Connection screen, laid out to match the OFW netconf dialog:
 // transparent background (the game stays visible behind it), centered heading,
 // left-aligned rows at x=180 starting y=105 with 23px spacing, [New Connection]
-// first, and a thin focus outline hugging the selected entry's text. The row
-// list is the net config list generated from host adapters at sceNetApctlInit.
+// first, and a thin focus outline hugging the selected entry's text. The rows
+// are the saved connections (see NetApctlGenerateConfigs).
 void PSPNetconfDialog::UpdateSelectConnection() {
 	auto di = GetI18NCategory(I18NCat::DIALOG);
 	const int confCount = NetApctlConfCount();
 	const int rowCount = confCount + 1;  // row 0 = [New Connection]
 
 	if (selectedRow_ < 0) {
-		// Initial focus: the session's last-used connection, like the OFW
+		// Initial focus: the last connection that succeeded, like the OFW
 		// (which highlighted latest_id), else the first real config.
 		const int latest = NetApctlGetLatestConf();
 		selectedRow_ = (latest >= 1 && latest <= confCount) ? latest : (confCount >= 1 ? 1 : 0);
@@ -225,13 +225,12 @@ void PSPNetconfDialog::UpdateSelectConnection() {
 			selectedRow_++;
 	} else if (IsButtonPressed(okButtonFlag)) {
 		if (selectedRow_ == 0) {
-			// [New Connection]: on OFW this opens the connection wizard. Our
-			// configs come from the host, so the closest analog is a rescan for
-			// newly available adapters.
+			// [New Connection]: on OFW this opens the connection wizard. Until
+			// that exists, re-read the saved connections and re-link their adapters.
 			NetApctlGenerateConfigs();
 		} else {
+			// The latest config is set once the connection reaches "got IP".
 			chosenConfId_ = selectedRow_;
-			NetApctlSetLatestConf(chosenConfId_);
 			StartFade(true);
 			Transition(NetconfStage::APNET_CONNECT);
 		}
@@ -254,7 +253,7 @@ void PSPNetconfDialog::UpdateApnetConnect(u64 now) {
 
 	if (state == PSP_NET_APCTL_STATE_DISCONNECTED && connResult < 0) {
 		// Connect with the config chosen on the Select Connection screen (or
-		// the session's latest for NETCONF_CONNECT_APNET_LAST).
+		// the latest for NETCONF_CONNECT_APNET_LAST with auto-connect).
 		connResult = hleCall(sceNetApctl, int, sceNetApctlConnect, chosenConfId_);
 	}
 
@@ -461,15 +460,27 @@ int PSPNetconfDialog::Update(int animSpeed) {
 		case NETCONF_CONNECT_APNET_LAST:
 			if (!g_Config.bEnableWlan) {
 				Transition(NetconfStage::NO_WLAN);
-			} else if (request.netAction == NETCONF_CONNECT_APNET_LAST && NetApctlGetLatestConf() > 0) {
-				// "Connect to the last-used config": silent once something has
-				// actually been picked this session; until then there is no
-				// meaningful "last", so the picker shows.
-				chosenConfId_ = NetApctlGetLatestConf();
-				Transition(NetconfStage::APNET_CONNECT);
-			} else {
-				Transition(NetconfStage::SELECT_CONNECTION);
+				break;
 			}
+			// Pick up connections edited since sceNetApctlInit, and the adapters' current state.
+			NetApctlGenerateConfigs();
+			if (request.netAction == NETCONF_CONNECT_APNET_LAST && g_Config.bNetAutoConnect && NetApctlGetLatestConf() > 0) {
+				// "Connect to the last-used config" without the picker, unless the
+				// latest config has a connection problem: that turns auto-connect
+				// off (any later successful connection turns it back on).
+				const NetApctlConfig *conf = NetApctlGetConf(NetApctlGetLatestConf());
+				const char *problem = conf ? NetApctlConfProblem(*conf) : nullptr;
+				if (conf && !problem) {
+					chosenConfId_ = NetApctlGetLatestConf();
+					Transition(NetconfStage::APNET_CONNECT);
+					break;
+				}
+				if (problem) {
+					WARN_LOG(Log::sceNet, "Netconf: auto-connect to '%s' skipped (%s)", conf->cnf_name.c_str(), problem);
+					NetApctlSetAutoConnect(false, problem);
+				}
+			}
+			Transition(NetconfStage::SELECT_CONNECTION);
 			break;
 		case NETCONF_CONNECT_ADHOC:
 		case NETCONF_CREATE_ADHOC:

@@ -174,6 +174,7 @@ namespace np2 {
 	struct SearchJoinRoomGUIRequest;
 	struct MatchingSearchJoinRoomInfo;
 	struct RoomMemberDataExternal;
+	struct GetRoomMemberDataExternalListResponse;
 
 	struct SignalingAddr {
 		const np2_structs_SignalingAddr* m;
@@ -1299,6 +1300,16 @@ namespace np2 {
 		uint32_t role() const { return m->has_role ? m->role.value : 0; }
 	};
 
+	struct GetRoomMemberDataExternalListResponse {
+		const np2_structs_GetRoomMemberDataExternalListResponse* m;
+		bool present;
+		GetRoomMemberDataExternalListResponse(const np2_structs_GetRoomMemberDataExternalListResponse* p = nullptr) : m(p ? p : &Empty()), present(p != nullptr) {}
+		static const np2_structs_GetRoomMemberDataExternalListResponse& Empty() { static const np2_structs_GetRoomMemberDataExternalListResponse empty{}; return empty; }
+		explicit operator bool() const { return present; }
+		const GetRoomMemberDataExternalListResponse* operator->() const { return this; }
+		inline List<RoomMemberDataExternal, np2_structs_RoomMemberDataExternal> members() const;
+	};
+
 	inline SignalingAddr MatchingSignalingInfo::addr() const { return { m->has_addr ? &m->addr : nullptr }; }
 	inline SignalingAddr Matching2SignalingInfo::addr() const { return { m->has_addr ? &m->addr : nullptr }; }
 	inline BinAttr RoomMemberBinAttrInternal::data() const { return { m->has_data ? &m->data : nullptr }; }
@@ -1380,6 +1391,7 @@ namespace np2 {
 	inline MatchingRoomStatus MatchingSearchJoinRoomInfo::room() const { return { m->has_room ? &m->room : nullptr }; }
 	inline List<MatchingAttr, np2_structs_MatchingAttr> MatchingSearchJoinRoomInfo::attr() const { return { m->attr, m->attr_count }; }
 	inline UserInfo RoomMemberDataExternal::userInfo() const { return { m->has_userInfo ? &m->userInfo : nullptr }; }
+	inline List<RoomMemberDataExternal, np2_structs_RoomMemberDataExternal> GetRoomMemberDataExternalListResponse::members() const { return { m->members, m->members_count }; }
 
 	// A decoded message and the view of it. The memory decoding allocated goes with it.
 	template <typename View, typename Raw>
@@ -3182,6 +3194,19 @@ namespace np2 {
 		void add_joinDate(uint64_t joinDate) { m->joinDate = joinDate; }
 		void add_role(uint32_t role) { m->has_role = true; m->role.value = role; }
 		Ref<np2_structs_RoomMemberDataExternal> Finish() { return { m }; }
+	};
+
+	template <> struct Fields<np2_structs_GetRoomMemberDataExternalListResponse> { static const pb_msgdesc_t* get() { return np2_structs_GetRoomMemberDataExternalListResponse_fields; } };
+	inline Ref<np2_structs_GetRoomMemberDataExternalListResponse> CreateGetRoomMemberDataExternalListResponse(Builder& b, Vec<np2_structs_RoomMemberDataExternal> members = 0) {
+		np2_structs_GetRoomMemberDataExternalListResponse* m = b.New<np2_structs_GetRoomMemberDataExternalListResponse>();
+		m->members = members.p; m->members_count = members.n;
+		return { m };
+	}
+	struct GetRoomMemberDataExternalListResponseBuilder {
+		np2_structs_GetRoomMemberDataExternalListResponse* m;
+		explicit GetRoomMemberDataExternalListResponseBuilder(Builder& b) : m(b.New<np2_structs_GetRoomMemberDataExternalListResponse>()) {  }
+		void add_members(Vec<np2_structs_RoomMemberDataExternal> members) { m->members = members.p; m->members_count = members.n; }
+		Ref<np2_structs_GetRoomMemberDataExternalListResponse> Finish() { return { m }; }
 	};
 
 }

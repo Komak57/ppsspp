@@ -122,6 +122,19 @@ struct NpUserInfoList {
 	std::vector<NpUserInfoEntry> users;
 };
 
+// GetRoomMemberDataExternalList: who is in a room, as anyone may ask (np_matching2.prx 0x5a80,
+// wire command 0x1206). No member id and no attributes, only who, since when, and their role.
+struct NpRoomMemberDataExternal {
+	NpUserInfo userInfo;
+	u64 joinDate = 0;
+	// SCE_NP_MATCHING2_ROLE_MEMBER or SCE_NP_MATCHING2_ROLE_OWNER.
+	u8 role = 0;
+};
+
+struct NpRoomMemberDataExternalList {
+	std::vector<NpRoomMemberDataExternal> members;
+};
+
 // What each notification carries. The comment names the NpNotificationType (sceNp2.h)
 // it goes with.
 
@@ -211,6 +224,7 @@ void NpPrint(const NpRoomMemberDataInternalUpdateInfo &info);
 void NpPrint(const NpRoomMessageInfo &info);
 void NpPrint(const NpRoomMessageSend &send);
 void NpPrint(const NpUserInfoList &list);
+void NpPrint(const NpRoomMemberDataExternalList &list);
 
 // Zeroed PSP memory for `count` of T.
 template <typename T>
@@ -245,6 +259,11 @@ public:
 	// 0 if the room is not known.
 	SceNpMatching2RoomMemberId GetOwnerId(SceNpMatching2RoomId roomId);
 
+	// The room's signaling options as the server gave them. Kept until the room is removed.
+	void SetSignalingOptions(SceNpMatching2RoomId roomId, const SceNpMatching2SignalingOptions &options);
+	// False if the room is not known or the server gave none for it.
+	bool GetSignalingOptions(SceNpMatching2RoomId roomId, SceNpMatching2SignalingOptions *options);
+
 	// Buffer the password
 	void SetPassword(SceNpMatching2SessionPassword password);
 	// Save the buffered password
@@ -273,6 +292,8 @@ public:
 	static void CopyUserInfo(const NpUserInfo &h, SceNpUserInfo2 *sce, bool includeOnlineName, bool includeAvatarUrl);
 	// The response to GetUserInfoList, as an address in the game's memory.
 	static u32 CopyUserInfoList(const NpUserInfoList &h, bool includeOnlineName, bool includeAvatarUrl);
+	// The response to GetRoomMemberDataExternalList, as an address in the game's memory.
+	static u32 CopyRoomMemberDataExternalList(const NpRoomMemberDataExternalList &h, bool includeOnlineName, bool includeAvatarUrl);
 	// `room` is the room this member is listed in, or invalid for a member on its own. In a room
 	// the member's group points into the room's group array.
 	static void CopyRoomMember(const NpRoomMemberDataInternal &h, PSPPointer<SceNpMatching2RoomDataInternal> room, PSPPointer<SceNpMatching2RoomMemberDataInternal> sce, bool includeOnlineName, bool includeAvatarUrl);
@@ -292,6 +313,8 @@ private:
 		NpRoomDataInternal data;
 		bool hasPassword = false;
 		SceNpMatching2SessionPassword password{};
+		bool hasSignalingOptions = false;
+		SceNpMatching2SignalingOptions signalingOptions{};
 	};
 
 	NpRoomMemberDataInternal *FindMember(Room &room, SceNpMatching2RoomMemberId memberId);

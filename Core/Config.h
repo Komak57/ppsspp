@@ -64,6 +64,31 @@ private:
 	std::map<std::string, PlayTime, std::less<>> tracker_;
 };
 
+// A saved PSP infrastructure connection: the record the OFW keeps under
+// /CONFIG/NETWORK/INFRASTRUCTURE/<n> (see devtools/psp_ofw_netparam_apctl.md).
+// Field names follow those registry keys, as NetApctlConfig's do.
+struct NetConnectionConfig {
+	std::string adapter;  // Host adapter (NetApctlConfig::adapterId), empty = Auto. Stands in for the OFW "device".
+	std::string cnf_name;
+	std::string ssid;
+	int auth_proto = 0;  // 0 = none, 1/2 = WEP, 3/4 = WPA-PSK (3 = TKIP, 4 = AES)
+	std::string wep_key;
+	std::string wpa_key;
+	int how_to_set_ip = 0;  // 0 = DHCP, 1 = static
+	std::string ip_address;
+	std::string netmask;
+	std::string default_route;
+	int dns_flag = 0;  // 1 = manual DNS; set when either DNS field is filled in.
+	std::string primary_dns;
+	std::string secondary_dns;
+	int http_proxy_flag = 0;
+	std::string http_proxy_server;
+	int http_proxy_port = 0;
+};
+
+// The PSP's network settings hold at most 10 connections.
+constexpr int MAX_NET_CONNECTIONS = 10;
+
 struct ConfigSetting;
 
 struct ConfigSectionMeta {
@@ -601,6 +626,9 @@ public:
 	std::string proInfraServer;
 	std::vector<std::string> vCustomInfraServerList;  // User-added servers; public list comes from Core/Net/InfraServerList.
 	std::string sInfraServerListUrl;
+	std::vector<NetConnectionConfig> vNetConnections;  // Saved PSP connections, in [NetConnectionN] sections.
+	int iNetConfigLatest;  // 1-based id of the last connection that reached "got IP" (OFW latest_id), 0 = none.
+	bool bNetAutoConnect;  // Netconf's "connect with the last-used config" skips the picker.
 
 	std::string sInfraNpId;
 	std::string sInfraPassword;

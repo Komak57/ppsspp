@@ -23,10 +23,24 @@
 #define PPSSPP_HAS_IFADDRS 1
 #include <ifaddrs.h>
 #include <net/if.h>
+#elif defined(__ANDROID__)
+// We build against API 21, so the declarations are missing, but bionic has had
+// getifaddrs since API 24: look it up at runtime.
+#define PPSSPP_HAS_IFADDRS 1
+#define PPSSPP_IFADDRS_DLSYM 1
+#include <dlfcn.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #endif
 #endif
 
+#include <algorithm>
+
 #include "Common/Log.h"
+#include "Common/StringUtils.h"
+#include "Common/File/FileUtil.h"
+#include "Common/File/Path.h"
+#include "Core/Config.h"
 #include "Core/HLE/proAdhoc.h"   // getLocalIp for the fallback config
 #include "Core/HLE/sceNet.h"     // defaultNetConfigName / defaultNetSSID
 #include "Core/HLE/sceNetApctl.h"
@@ -54,7 +68,7 @@ static void EnumerateHostAdapters(std::vector<NetApctlConfig> *out) {
 	ULONG bufLen = 16 * 1024;
 	std::vector<u8> buffer(bufLen);
 	PIP_ADAPTER_ADDRESSES addresses = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data());
-	ULONG flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+	ULONG flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
 	ULONG ret = GetAdaptersAddresses(AF_INET, flags, nullptr, addresses, &bufLen);
 	if (ret == ERROR_BUFFER_OVERFLOW) {
 		buffer.resize(bufLen);
@@ -82,6 +96,16 @@ static void EnumerateHostAdapters(std::vector<NetApctlConfig> *out) {
 				aa->FirstGatewayAddress->Address.lpSockaddr->sa_family == AF_INET) {
 				conf.rawGateway = reinterpret_cast<sockaddr_in *>(aa->FirstGatewayAddress->Address.lpSockaddr)->sin_addr.s_addr;
 			}
+			for (PIP_ADAPTER_DNS_SERVER_ADDRESS dns = aa->FirstDnsServerAddress; dns; dns = dns->Next) {
+				if (!dns->Address.lpSockaddr || dns->Address.lpSockaddr->sa_family != AF_INET)
+					continue;
+				char str[INET_ADDRSTRLEN]{};
+				inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in *>(dns->Address.lpSockaddr)->sin_addr, str, sizeof(str));
+				if (conf.hostPrimaryDns.empty())
+					conf.hostPrimaryDns = str;
+				else if (conf.hostSecondaryDns.empty())
+					conf.hostSecondaryDns = str;
+			}
 			if (conf.rawIp != 0)
 				out->push_back(std::move(conf));
 			break;  // first IPv4 unicast address per adapter is enough
@@ -89,7 +113,18 @@ static void EnumerateHostAdapters(std::vector<NetApctlConfig> *out) {
 	}
 #elif defined(PPSSPP_HAS_IFADDRS)
 	struct ifaddrs *ifAddrStruct = nullptr;
-	if (getifaddrs(&ifAddrStruct) != 0 || !ifAddrStruct)
+#ifdef PPSSPP_IFADDRS_DLSYM
+	typedef int (*GetIfAddrsFunc)(struct ifaddrs **);
+	typedef void (*FreeIfAddrsFunc)(struct ifaddrs *);
+	static const GetIfAddrsFunc getifaddrsFunc = (GetIfAddrsFunc)dlsym(RTLD_DEFAULT, "getifaddrs");
+	static const FreeIfAddrsFunc freeifaddrsFunc = (FreeIfAddrsFunc)dlsym(RTLD_DEFAULT, "freeifaddrs");
+	if (!getifaddrsFunc || !freeifaddrsFunc)
+		return;  // Older than Android 7: the fallback config carries us.
+#else
+	int (*getifaddrsFunc)(struct ifaddrs **) = &getifaddrs;
+	void (*freeifaddrsFunc)(struct ifaddrs *) = &freeifaddrs;
+#endif
+	if (getifaddrsFunc(&ifAddrStruct) != 0 || !ifAddrStruct)
 		return;
 
 	for (struct ifaddrs *ifa = ifAddrStruct; ifa; ifa = ifa->ifa_next) {
@@ -107,15 +142,87 @@ static void EnumerateHostAdapters(std::vector<NetApctlConfig> *out) {
 		if (conf.rawIp != 0 && !conf.adapterId.empty())
 			out->push_back(std::move(conf));
 	}
-	freeifaddrs(ifAddrStruct);
+	freeifaddrsFunc(ifAddrStruct);
+
+	// DNS servers are system-wide here: the first two IPv4 nameservers.
+	std::string resolvConf;
+	std::string dns[2];
+	if (File::ReadSysTextFileToString(Path("/etc/resolv.conf"), &resolvConf)) {
+		std::vector<std::string> lines;
+		SplitString(resolvConf, '\n', lines, true);
+		int count = 0;
+		for (const std::string &line : lines) {
+			std::vector<std::string> parts;
+			SplitString(line, ' ', parts, true);
+			in_addr addr;
+			if (count < 2 && parts.size() >= 2 && parts[0] == "nameserver" && inet_pton(AF_INET, parts[1].c_str(), &addr) == 1)
+				dns[count++] = parts[1];
+		}
+	}
+	for (NetApctlConfig &conf : *out) {
+		conf.hostPrimaryDns = dns[0];
+		conf.hostSecondaryDns = dns[1];
+	}
 #else
 	// No adapter enumeration on this platform - the fallback config carries us.
 #endif
 }
 
-void NetApctlGenerateConfigs() {
+// The local address the host would use to reach the Internet: the source address its routing
+// picks for an outside destination. Connecting a UDP socket sends nothing; it only makes the
+// host choose the route. 0 when the host has no route.
+static u32 HostDefaultRouteAddress() {
+	const SOCKET sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (sock == INVALID_SOCKET) {
+		return 0;
+	}
+	sockaddr_in outside{};
+	outside.sin_family = AF_INET;
+	outside.sin_port = htons(53);
+	inet_pton(AF_INET, "8.8.8.8", &outside.sin_addr);
+	u32 addr = 0;
+	if (connect(sock, (const sockaddr *)&outside, sizeof(outside)) == 0) {
+		sockaddr_in name{};
+		socklen_t nameLen = sizeof(name);
+		if (getsockname(sock, (sockaddr *)&name, &nameLen) == 0) {
+			addr = name.sin_addr.s_addr;
+		}
+	}
+	closesocket(sock);
+	if ((ntohl(addr) >> 24) == 127) {
+		addr = 0;
+	}
+	return addr;
+}
+
+std::vector<NetApctlConfig> NetApctlEnumerateHostConfigs() {
 	std::vector<NetApctlConfig> configs;
 	EnumerateHostAdapters(&configs);
+
+	// Auto is the first entry, so the first entry has to be the adapter the host really sends
+	// Internet traffic through. The order adapters are listed in says nothing about that: a
+	// phone lists a VPN app's tunnel (tun0) beside Wi-Fi, and on mobile data its real interface
+	// may not be listed at all. Ask the host's routing, and make an entry for its answer if no
+	// listed adapter has that address.
+	const u32 routeAddr = HostDefaultRouteAddress();
+	if (routeAddr != 0) {
+		auto iter = std::find_if(configs.begin(), configs.end(), [&](const NetApctlConfig &conf) { return conf.rawIp == routeAddr; });
+		if (iter == configs.end()) {
+			NetApctlConfig conf;
+			conf.cnf_name = "Default route";
+			conf.adapterId = "default-route";
+			conf.rawIp = routeAddr;
+			conf.rawNetmask = htonl(0xFFFFFF00u);  // unknown, as for the legacy fallback below
+			if (!configs.empty()) {
+				conf.hostPrimaryDns = configs[0].hostPrimaryDns;
+				conf.hostSecondaryDns = configs[0].hostSecondaryDns;
+			}
+			INFO_LOG(Log::sceNet, "No listed adapter has the host's route address %s: adding it as 'Default route'", ip2str(routeAddr).c_str());
+			configs.insert(configs.begin(), std::move(conf));
+		} else if (iter != configs.begin()) {
+			std::rotate(configs.begin(), iter, iter + 1);
+		}
+	}
 
 	if (configs.empty()) {
 		// No usable adapter found (or no enumeration on this platform): a single
@@ -151,11 +258,87 @@ void NetApctlGenerateConfigs() {
 		// primary_dns/secondary_dns stay empty: resolved from AutoDNS/config at
 		// read time, since the infra json may not have arrived yet at Init.
 
-		INFO_LOG(Log::sceNet, "Net config %d: '%s' (adapter '%s', ip %s, mask %s, gw %s)",
+		DEBUG_LOG(Log::sceNet, "Host adapter %d: '%s' (adapter '%s', ip %s, mask %s, gw %s)",
 			(int)i + 1, conf.cnf_name.c_str(), conf.adapterId.c_str(),
 			conf.ip_address.c_str(), conf.netmask.c_str(), conf.default_route.c_str());
 	}
+	return configs;
+}
 
+void NetApctlGenerateConfigs() {
+	const std::vector<NetApctlConfig> host = NetApctlEnumerateHostConfigs();  // never empty
+	std::vector<NetApctlConfig> configs;
+	if (g_Config.vNetConnections.empty()) {
+		// Nothing saved: one unsaved entry from the Auto pick, so games can still connect.
+		configs.push_back(host[0]);
+	}
+	for (const NetConnectionConfig &saved : g_Config.vNetConnections) {
+		// A saved connection is fixed when it is made, as on a PSP: its address, mask and
+		// router are the ones stored in it, never re-read from the host. The host is only asked
+		// which adapter has that address now. If none does (another place, another network),
+		// the connection is not usable until it is edited or a new one is made.
+		u32 savedIp = 0, savedMask = 0, savedGateway = 0;
+		const bool hasAddress = inet_pton(AF_INET, saved.ip_address.c_str(), &savedIp) == 1 && savedIp != 0;
+		inet_pton(AF_INET, saved.netmask.c_str(), &savedMask);
+		inet_pton(AF_INET, saved.default_route.c_str(), &savedGateway);
+
+		const NetApctlConfig *pick = &host[0];
+		bool missing = false;
+		if (hasAddress) {
+			auto iter = std::find_if(host.begin(), host.end(), [&](const NetApctlConfig &conf) { return conf.rawIp == savedIp; });
+			if (iter != host.end()) {
+				pick = &*iter;
+			} else {
+				missing = true;
+				WARN_LOG(Log::sceNet, "Net config '%s': this device has no adapter with its address %s", saved.cnf_name.c_str(), saved.ip_address.c_str());
+			}
+		} else {
+			// Saved by a build that left the address to the adapter. Taken from it this once.
+			if (!saved.adapter.empty()) {
+				auto iter = std::find_if(host.begin(), host.end(), [&](const NetApctlConfig &conf) { return conf.adapterId == saved.adapter; });
+				if (iter != host.end()) {
+					pick = &*iter;
+				} else {
+					missing = true;
+				}
+			}
+			WARN_LOG(Log::sceNet, "Net config '%s' has no address saved: using adapter '%s' for now. Edit it to fix its address.", saved.cnf_name.c_str(), pick->adapterId.c_str());
+		}
+		NetApctlConfig conf = *pick;
+		conf.hostMissing = missing;
+		if (hasAddress) {
+			conf.rawIp = savedIp;
+			conf.rawNetmask = savedMask;
+			conf.rawGateway = savedGateway;
+			conf.ip_address = saved.ip_address;
+			conf.netmask = saved.netmask;
+			conf.default_route = saved.default_route;
+		}
+		// What the game is told about how the address was set (DHCP or fixed). It changes
+		// nothing here.
+		conf.how_to_set_ip = saved.how_to_set_ip == 1 ? 1 : 0;
+		conf.cnf_name = saved.cnf_name;
+		conf.ssid = saved.ssid;
+		if (conf.ssid.length() >= APCTL_SSID_MAXLEN)
+			conf.ssid.resize(APCTL_SSID_MAXLEN - 1);
+		conf.auth_proto = saved.auth_proto;
+		conf.wep_key = saved.wep_key;
+		conf.wpa_key = saved.wpa_key;
+		// Empty keeps the automatic DNS (resolved at read time).
+		conf.primary_dns = saved.primary_dns;
+		conf.secondary_dns = saved.secondary_dns;
+		conf.http_proxy_flag = saved.http_proxy_flag;
+		conf.http_proxy_server = saved.http_proxy_server;
+		conf.http_proxy_port = saved.http_proxy_port;
+		configs.push_back(std::move(conf));
+	}
+
+	for (size_t i = 0; i < configs.size(); i++) {
+		const NetApctlConfig &conf = configs[i];
+		INFO_LOG(Log::sceNet, "Net config %d: '%s' (adapter '%s', ip %s, mask %s, gw %s, dns '%s'/'%s')",
+			(int)i + 1, conf.cnf_name.c_str(), conf.adapterId.c_str(), conf.ip_address.c_str(), conf.netmask.c_str(),
+			conf.default_route.c_str(), conf.primary_dns.c_str(), conf.secondary_dns.c_str());
+	}
 	g_apctlConfigs = std::move(configs);
 }
 
@@ -163,21 +346,40 @@ int NetApctlConfCount() {
 	return (int)g_apctlConfigs.size();
 }
 
-// Session-only "last used" (the OFW kept latest_id in the registry).
-static int g_apctlLatestConf = 0;
-
 const NetApctlConfig *NetApctlGetConf(int confId) {
-	if (confId == 0)
-		confId = g_apctlLatestConf > 0 ? g_apctlLatestConf : 1;  // "latest"
+	if (confId == 0) {
+		// "latest", else the first.
+		const int latest = NetApctlGetLatestConf();
+		confId = latest >= 1 && latest <= (int)g_apctlConfigs.size() ? latest : 1;
+	}
 	if (confId < 1 || confId > (int)g_apctlConfigs.size())
 		return nullptr;
 	return &g_apctlConfigs[confId - 1];
 }
 
 void NetApctlSetLatestConf(int confId) {
-	g_apctlLatestConf = confId;
+	if (g_Config.iNetConfigLatest != confId) {
+		g_Config.iNetConfigLatest = confId;
+		g_Config.Save("NetApctlSetLatestConf");
+	}
 }
 
 int NetApctlGetLatestConf() {
-	return g_apctlLatestConf;
+	return g_Config.iNetConfigLatest;
+}
+
+void NetApctlSetAutoConnect(bool on, const char *reason) {
+	if (g_Config.bNetAutoConnect != on) {
+		INFO_LOG(Log::sceNet, "Netconf auto-connect %s: %s", on ? "on" : "off", reason);
+		g_Config.bNetAutoConnect = on;
+		g_Config.Save("NetApctlSetAutoConnect");
+	}
+}
+
+const char *NetApctlConfProblem(const NetApctlConfig &conf) {
+	if (conf.hostMissing)
+		return "adapter missing";
+	if (conf.rawIp == 0)
+		return "no IPv4 address";
+	return nullptr;
 }

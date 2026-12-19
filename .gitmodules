@@ -65,9 +65,6 @@
 [submodule "ext/mbedtls"]
 	path = ext/mbedtls
 	url = https://github.com/Mbed-TLS/mbedtls.git
-[submodule "ext/flatbuffers"]
-	path = ext/flatbuffers
-	url = https://github.com/google/flatbuffers.git
 [submodule "ext/freetype"]
 	path = ext/freetype
 	url = https://github.com/hrydgard/freetype.git

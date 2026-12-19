@@ -1,5 +1,4 @@
-// Everything PPSSPP does with an RPCN server: the sign-in connection, the matching
-// requests that share it, and the notifications the server pushes.
+// A copy of RPCN.cpp that is taken to the next RPCN protocol version first.
 
 #include "Core/Net/NPAgent.h"
 #include "Common/Thread/ThreadUtil.h"
@@ -37,7 +36,18 @@ using namespace std::literals::chrono_literals;
 
 namespace net {
 	// The wire room as the cache keeps it. Defined with the notifications.
-	static NpRoomDataInternal ToHost(const RoomDataInternal* w);
+	static NpRoomDataInternal ToHost(np2::RoomDataInternal w);
+	static NpUserInfo ToHost(np2::UserInfo w);
+
+	// A room's signaling options, which the server sends back with the room from protocol 30
+	// (rpcn room_manager.rs, to_OptParam): what the creator asked for, or nothing at all.
+	static SceNpMatching2SignalingOptions ToHost(np2::OptParam w) {
+		SceNpMatching2SignalingOptions options{};
+		options.type = (SceNpMatching2SignalingType)w.type();
+		options.flag = (SceNpMatching2SignalingFlag)w.flag();
+		options.hubMemberId = (SceNpMatching2RoomMemberId)w.hubMemberId();
+		return options;
+	}
 
 	// FIXME: Populate with actual connection credentials for RPCN
 	RPCN::Matching::Matching(std::string host, int port, RPCN::Auth* session) : session_(session), shared_(session != nullptr) {
@@ -164,7 +174,7 @@ namespace net {
 			if (cancelled)
 				return;
 			if (ret <= 0) {
-				ERROR_LOG(Log::sceNet, "RPCN connection lost");
+				ERROR_LOG(Log::sceNet, "RPCN matching connection lost (read returned %d, connected=%d)", ret, (int)connected);
 				Disconnect();
 				return;
 			}
@@ -237,6 +247,7 @@ namespace net {
 					case CommandType::SetRoomDataInternal: SetRoomDataInternal_Reply(ctxId, reqId, buf); break;
 					case CommandType::SetRoomDataExternal: SetRoomDataExternal_Reply(ctxId, reqId, buf); break;
 					case CommandType::GetRoomDataExternalList: GetRoomDataExternalList_Reply(ctxId, reqId, buf); break;
+					case CommandType::GetRoomMemberDataExternalList: GetRoomMemberDataExternalList_Reply(ctxId, reqId, buf); break;
 					case CommandType::SetRoomMemberDataInternal: SetRoomMemberDataInternal_Reply(ctxId, reqId, buf); break;
 					case CommandType::GetRoomMemberDataInternal: GetRoomMemberDataInternal_Reply(ctxId, reqId, buf); break;
 					case CommandType::SendRoomMessage: SendRoomMessage_Reply(ctxId, reqId, buf); break;
@@ -905,8 +916,8 @@ namespace net {
 		}
 		resp.stream = new vec_stream(resp.data, 1);
 
-		const auto* sigAddr = resp.stream->get_flatbuffer<SignalingAddr>();
-		if (resp.stream->is_error() || !sigAddr->ip()) {
+		const auto sigAddr = PB_DECODE(SignalingAddr, resp.stream->get_rawdata());
+		if (resp.stream->is_error() || !sigAddr || !sigAddr->ip()) {
 			ERROR_LOG(Log::Matching, "Malformed RequestSignalingInfo_Reply");
 			return SCE_NP_MATCHING2_SIGNALING_ERROR_PARSER_FAILED;
 		}
@@ -932,11 +943,11 @@ namespace net {
 	}
 	int RPCN::Matching::SearchRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2SearchRoomRequest> req) {
 
-		flatbuffers::FlatBufferBuilder builder(1024);
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<IntSearchFilter>>> final_intfilter_vec;
+		np2::Builder builder;
+		np2::Vec<np2_structs_IntSearchFilter> final_intfilter_vec;
 		if (req->intFilterNum && req->intFilter.IsValid())
 		{
-			std::vector<flatbuffers::Offset<IntSearchFilter>> davec{};
+			std::vector<np2::Ref<np2_structs_IntSearchFilter>> davec{};
 			for (u32 i = 0; i < req->intFilterNum; i++)
 			{
 				auto int_attr = CreateIntAttr(builder, req->intFilter[i].attr.id, req->intFilter[i].attr.num);
@@ -945,10 +956,10 @@ namespace net {
 			}
 			final_intfilter_vec = builder.CreateVector(davec);
 		}
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<BinSearchFilter>>> final_binfilter_vec;
+		np2::Vec<np2_structs_BinSearchFilter> final_binfilter_vec;
 		if (req->binFilterNum && req->binFilter.IsValid())
 		{
-			std::vector<flatbuffers::Offset<BinSearchFilter>> davec;
+			std::vector<np2::Ref<np2_structs_BinSearchFilter>> davec;
 			for (u32 i = 0; i < req->binFilterNum; i++)
 			{
 				auto bin_attr = CreateBinAttr(builder, req->binFilter[i].attr.id, builder.CreateVector(Memory::GetPointerUnchecked(req->binFilter[i].attr.ptr.ptr), req->binFilter[i].attr.size));
@@ -958,7 +969,7 @@ namespace net {
 			final_binfilter_vec = builder.CreateVector(davec);
 		}
 
-		flatbuffers::Offset<flatbuffers::Vector<u16>> attrid_vec;
+		np2::Vec<np2_structs_uint16> attrid_vec;
 		if (req->attrIdNum && req->attrId.IsValid())
 		{
 			std::vector<u16> attr_ids;
@@ -968,7 +979,7 @@ namespace net {
 			}
 			attrid_vec = builder.CreateVector(attr_ids);
 		}
-		SearchRoomRequestBuilder s_req(builder);
+		np2::SearchRoomRequestBuilder s_req(builder);
 		s_req.add_option(req->option);
 		s_req.add_worldId(req->worldId);
 		s_req.add_lobbyId(req->lobbyId);
@@ -988,7 +999,7 @@ namespace net {
 
 		// Wrap and send the packet
 		Packet packet;
-		packet.AddCommId(&builder, this->GetCommHeader().data());
+		packet.AddCommId(builder.Serialize(), this->GetCommHeader().data());
 
 		//auto reqId = generate_uid();
 		packet.Pack(CommandType::SearchRoom, generate_uid(ctxId, reqId));
@@ -1012,8 +1023,8 @@ namespace net {
 		// NPAgent::Recv('01 1000 28000000 0100000000000000 00 14000000 0C000000 00000600 08000400 06000000 01000000')
 
 		//auto stream = new vec_stream(resp.data);
-		auto roomResp = resp.stream->get_flatbuffer<SearchRoomResponse>();
-		if (resp.stream->is_error()) {
+		auto roomResp = PB_DECODE(SearchRoomResponse, resp.stream->get_rawdata());
+		if (resp.stream->is_error() || !roomResp) {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SearchRoom, SCE_NP_MATCHING2_SIGNALING_ERROR_PARSER_FAILED, 0);
 		}
 		//roomResp = _resp;
@@ -1037,12 +1048,12 @@ namespace net {
 	}
 	int RPCN::Matching::CreateJoinRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2CreateJoinRoomRequest> req) {
 
-		flatbuffers::FlatBufferBuilder builder(4096);
+		np2::Builder builder;
 
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<IntAttr>>> final_searchintattrexternal_vec;
+		np2::Vec<np2_structs_IntAttr> final_searchintattrexternal_vec;
 		if (req->roomSearchableIntAttrExternalNum && req->roomSearchableIntAttrExternal.IsValid())
 		{
-			std::vector<flatbuffers::Offset<IntAttr>> davec;
+			std::vector<np2::Ref<np2_structs_IntAttr>> davec;
 			for (u32 i = 0; i < req->roomSearchableIntAttrExternalNum; i++)
 			{
 				auto bin = CreateIntAttr(builder, req->roomSearchableIntAttrExternal[i].id, req->roomSearchableIntAttrExternal[i].num);
@@ -1053,15 +1064,15 @@ namespace net {
 
 		// WWE SmackDown vs. RAW 2009 passes roomBinAttrExternal in roomSearchableBinAttrExternal so we parse based on attribute ids
 
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<BinAttr>>> final_binattrinternal_vec;
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<BinAttr>>> final_searchbinattrexternal_vec;
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<BinAttr>>> final_binattrexternal_vec;
+		np2::Vec<np2_structs_BinAttr> final_binattrinternal_vec;
+		np2::Vec<np2_structs_BinAttr> final_searchbinattrexternal_vec;
+		np2::Vec<np2_structs_BinAttr> final_binattrexternal_vec;
 
-		std::vector<flatbuffers::Offset<BinAttr>> davec_binattrinternal;
-		std::vector<flatbuffers::Offset<BinAttr>> davec_searchable_binattrexternal;
-		std::vector<flatbuffers::Offset<BinAttr>> davec_binattrexternal;
+		std::vector<np2::Ref<np2_structs_BinAttr>> davec_binattrinternal;
+		std::vector<np2::Ref<np2_structs_BinAttr>> davec_searchable_binattrexternal;
+		std::vector<np2::Ref<np2_structs_BinAttr>> davec_binattrexternal;
 
-		auto put_binattr = [&](SceNpMatching2AttributeId id, flatbuffers::Offset<BinAttr> bin)
+		auto put_binattr = [&](SceNpMatching2AttributeId id, np2::Ref<np2_structs_BinAttr> bin)
 		{
 			switch (id)
 			{
@@ -1124,7 +1135,7 @@ namespace net {
 		if (!davec_binattrexternal.empty())
 			final_binattrexternal_vec = builder.CreateVector(davec_binattrexternal);
 
-		flatbuffers::Offset<flatbuffers::Vector<u8>> final_roompassword;
+		np2::BytesRef final_roompassword;
 		// The room keeps whatever password the game gives, private slots or not. A joiner that
 		// sends a password is turned away unless it matches the room's, and a room with none
 		// matches nothing: White Knight Chronicles sends eight zero bytes both to create and to
@@ -1135,10 +1146,10 @@ namespace net {
 			auto default_pwd = new u8[SCE_NP_MATCHING2_SESSION_PASSWORD_SIZE]{ 0x50, 0x77, 0x4E, 0x61, 0x4E, 0x00, 0x00, 0x00 };
 			final_roompassword = builder.CreateVector(default_pwd, 8);
 		}
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<GroupConfig>>> final_groupconfigs_vec;
+		np2::Vec<np2_structs_GroupConfig> final_groupconfigs_vec;
 		if (req->groupConfigNum && req->groupConfig.IsValid())
 		{
-			std::vector<flatbuffers::Offset<GroupConfig>> davec;
+			std::vector<np2::Ref<np2_structs_GroupConfig>> davec;
 			for (u32 i = 0; i < req->groupConfigNum; i++)
 			{
 				auto bin = CreateGroupConfig(builder, req->groupConfig[i].slotNum, req->groupConfig[i].withLabel ? builder.CreateVector(req->groupConfig[i].label.data, 8) : 0, req->groupConfig[i].withPassword);
@@ -1146,10 +1157,10 @@ namespace net {
 			}
 			final_groupconfigs_vec = builder.CreateVector(davec);
 		}
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<flatbuffers::String>>> final_allowedusers_vec;
+		np2::Vec<char*> final_allowedusers_vec;
 		if (req->allowedUserNum && req->allowedUser.IsValid())
 		{
-			std::vector<flatbuffers::Offset<flatbuffers::String>> davec;
+			std::vector<np2::StrRef> davec;
 			for (u32 i = 0; i < req->allowedUserNum; i++)
 			{
 				// Some games just give us garbage, make sure npid is valid before passing
@@ -1165,10 +1176,10 @@ namespace net {
 			}
 			final_allowedusers_vec = builder.CreateVector(davec);
 		}
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<flatbuffers::String>>> final_blockedusers_vec;
+		np2::Vec<char*> final_blockedusers_vec;
 		if (req->blockedUserNum && req->blockedUser.IsValid())
 		{
-			std::vector<flatbuffers::Offset<flatbuffers::String>> davec;
+			std::vector<np2::StrRef> davec;
 			for (u32 i = 0; i < req->blockedUserNum; i++)
 			{
 				if (!np::is_valid_npid(req->blockedUser[i]))
@@ -1182,15 +1193,15 @@ namespace net {
 			}
 			final_blockedusers_vec = builder.CreateVector(davec);
 		}
-		flatbuffers::Offset<flatbuffers::Vector<u8>> final_grouplabel;
+		np2::BytesRef final_grouplabel;
 		if (req->joinRoomGroupLabel.IsValid())
 			final_grouplabel = builder.CreateVector(req->joinRoomGroupLabel->data, 8);
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<BinAttr>>> final_memberbinattrinternal_vec;
+		np2::Vec<np2_structs_BinAttr> final_memberbinattrinternal_vec;
 
 		NOTICE_LOG(Log::Matching, "Compiling %d memberBinAttrs from structured request", req->roomMemberBinAttrInternalNum);
 		if (req->roomMemberBinAttrInternalNum && req->roomMemberBinAttrInternal.IsValid())
 		{
-			std::vector<flatbuffers::Offset<BinAttr>> davec;
+			std::vector<np2::Ref<np2_structs_BinAttr>> davec;
 			for (u32 i = 0; i < req->roomMemberBinAttrInternalNum; i++)
 			{
 				auto binAttr = req->roomMemberBinAttrInternal + i;
@@ -1200,7 +1211,7 @@ namespace net {
 			}
 			final_memberbinattrinternal_vec = builder.CreateVector(davec);
 		}
-		flatbuffers::Offset<OptParam> final_optparam;
+		np2::Ref<np2_structs_OptParam> final_optparam;
 		if (req->sigOptions.IsValid())
 			final_optparam = CreateOptParam(builder, req->sigOptions->type, req->sigOptions->flag, req->sigOptions->hubMemberId);
 		u64 final_passwordSlotMask = 0;
@@ -1214,7 +1225,7 @@ namespace net {
 
 		// Wrap and send the packet
 		Packet packet;
-		packet.AddCommId(&builder, this->GetCommHeader().data());
+		packet.AddCommId(builder.Serialize(), this->GetCommHeader().data());
 
 		packet.Pack(CommandType::CreateRoom, generate_uid(ctxId, reqId));
 
@@ -1255,10 +1266,12 @@ namespace net {
 		// 01 0D00 84010000 0100000000000000 00 700100002000000000001A00280026002000000018000000140010000E000000080004001A000000240000000000008400001000780000000C00000008000000000000000100000000000001020000003800000004000000DAFFFFFF000010000C000000E9118EA058FCE20068FFFFFF00005800040000000000000000000A0014000C00060008000A000000000010000C000000E9118EA058FCE20098FFFFFF000057000400000000000000010000001800000014001C000800140006000000000005000C001000140000000002100058000000000000800C000000FC118EA058FCE200010000000C00000008001000080004000800000014000000FC118EA058FCE20008000C00060008000800000000005900040000000000000000000A001000040008000C000A00000030000000240000000400000015000000687474703A2F2F44756D6D7941766174617255726C00000003000000666F78001000000052504353335F5A53675363633444377800000000
 
 		//auto stream = new vec_stream(resp.data);
-		auto roomData = resp.stream->get_flatbuffer<RoomDataInternal>();
-		if (resp.stream->is_error()) {
+		// The room comes wrapped, with the signaling options the server settled on beside it.
+		auto createResp = PB_DECODE(CreateRoomResponse, resp.stream->get_rawdata());
+		if (resp.stream->is_error() || !createResp || !createResp->internal()) {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_CreateJoinRoom, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0);
 		}
+		const auto roomData = createResp->internal();
 		
 		u32 respSize = sizeof(SceNpMatching2CreateJoinRoomResponse);
 		auto respData = PSPPointer<SceNpMatching2CreateJoinRoomResponse>::Create(np_memory.Alloc(respSize));
@@ -1273,6 +1286,9 @@ namespace net {
 		//rooms.push_back(roomData);
 		npServer->cache.AddRoom(ToHost(roomData));
 		npServer->cache.SavePassword(respData->roomDataInternal->roomId);
+		if (const auto optParam = createResp->opt_param()) {
+			npServer->cache.SetSignalingOptions(respData->roomDataInternal->roomId, ToHost(optParam));
+		}
 
 		int ret = notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_CreateJoinRoom, SCE_NP_MATCHING2_OKAY, respData.ptr);
 		// Force a join-room event
@@ -1296,18 +1312,18 @@ namespace net {
 		return ret;
 	}
 	int RPCN::Matching::JoinRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2JoinRoomRequest> req) {
-		flatbuffers::FlatBufferBuilder builder(1024);
+		np2::Builder builder;
 
-		flatbuffers::Offset<flatbuffers::Vector<u8>> final_roompassword;
+		np2::BytesRef final_roompassword;
 		if (req->roomPassword.IsValid())
 			final_roompassword = builder.CreateVector(req->roomPassword->data, 8);
-		flatbuffers::Offset<flatbuffers::Vector<u8>> final_grouplabel;
+		np2::BytesRef final_grouplabel;
 		if (req->joinRoomGroupLabel.IsValid())
 			final_grouplabel = builder.CreateVector(req->joinRoomGroupLabel->data, 8);
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<BinAttr>>> final_memberbinattrinternal_vec;
+		np2::Vec<np2_structs_BinAttr> final_memberbinattrinternal_vec;
 		if (req->roomMemberBinAttrInternalNum && req->roomMemberBinAttrInternal.IsValid())
 		{
-			std::vector<flatbuffers::Offset<BinAttr>> davec;
+			std::vector<np2::Ref<np2_structs_BinAttr>> davec;
 			for (u32 i = 0; i < req->roomMemberBinAttrInternalNum; i++)
 			{
 				auto bin = CreateBinAttr(builder, req->roomMemberBinAttrInternal[i].id, builder.CreateVector(Memory::GetPointerUnchecked(req->roomMemberBinAttrInternal[i].ptr.ptr), req->roomMemberBinAttrInternal[i].size));
@@ -1315,14 +1331,23 @@ namespace net {
 			}
 			final_memberbinattrinternal_vec = builder.CreateVector(davec);
 		}
-		flatbuffers::Offset<PresenceOptionData> final_optdata = CreatePresenceOptionData(builder, builder.CreateVector(req->optData.data, 16), req->optData.length);
+		np2::Ref<np2_structs_PresenceOptionData> final_optdata = CreatePresenceOptionData(builder, builder.CreateVector(req->optData.data, 16), req->optData.length);
 
-		auto req_finished = CreateJoinRoomRequest(builder, req->roomId, final_roompassword, final_grouplabel, final_memberbinattrinternal_vec, final_optdata, req->teamId);
+		// Built field by field: np2::CreateJoinRoomRequest is also the view of the message
+		// CreateJoinRoom sends, and MSVC resolves an unqualified call to the wrong one.
+		np2::JoinRoomRequestBuilder req_builder(builder);
+		req_builder.add_roomId(req->roomId);
+		req_builder.add_roomPassword(final_roompassword);
+		req_builder.add_joinRoomGroupLabel(final_grouplabel);
+		req_builder.add_roomMemberBinAttrInternal(final_memberbinattrinternal_vec);
+		req_builder.add_optData(final_optdata);
+		req_builder.add_teamId(req->teamId);
+		auto req_finished = req_builder.Finish();
 		builder.Finish(req_finished);
 
 		// Wrap and send the packet
 		Packet packet;
-		packet.AddCommId(&builder, this->GetCommHeader().data());
+		packet.AddCommId(builder.Serialize(), this->GetCommHeader().data());
 
 		packet.Pack(CommandType::JoinRoom, generate_uid(ctxId, reqId));
 
@@ -1367,8 +1392,8 @@ namespace net {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_JoinRoom, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND, 0); // "Context not Found"
 
 		//auto stream = new vec_stream(_resp.data);
-		auto joinRoomResp = resp.stream->get_flatbuffer<JoinRoomResponse>();
-		if (resp.stream->is_error()) {
+		auto joinRoomResp = PB_DECODE(JoinRoomResponse, resp.stream->get_rawdata());
+		if (resp.stream->is_error() || !joinRoomResp) {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_JoinRoom, SCE_NP_MATCHING2_SIGNALING_ERROR_PARSER_FAILED, 0);
 		}
 		u32 sizeof_room_resp = sizeof(SceNpMatching2JoinRoomResponse);
@@ -1384,6 +1409,9 @@ namespace net {
 		print_SceNpMatching2RoomDataInternal(room_resp->roomDataInternal);
 		// Cache room_info
 		npServer->cache.AddRoom(ToHost(joinRoomResp->room_data()));
+		if (const auto optParam = joinRoomResp->opt_param()) {
+			npServer->cache.SetSignalingOptions(joinRoomResp->room_data()->roomId(), ToHost(optParam));
+		}
 
 		// RPCS3 triggers this in sceNpSignalingActivateConnection
 		//sigServer->init_sig(*npId, room_resp->roomDataInternal->roomId, room_resp->roomDataInternal->memberList.me->memberId);
@@ -1393,13 +1421,13 @@ namespace net {
 		// Members the server sent no address for.
 		std::vector<u32> unreachable;
 		// We initiate signaling if necessary
-		if (const auto* signaling_data = joinRoomResp->signaling_data())
+		if (const auto signaling_data = joinRoomResp->signaling_data())
 		{
 			const SceNpMatching2RoomId room_id = joinRoomResp->room_data()->roomId();
 
 			for (unsigned int i = 0; i < signaling_data->size(); i++)
 			{
-				const auto* signaling_info = signaling_data->Get(i);
+				const auto signaling_info = signaling_data->Get(i);
 				//ensure(signaling_info->addr());
 
 				const u32 addr_p2p = RPCNHelpers::RegisterIp(signaling_info->addr()->ip());
@@ -1434,14 +1462,14 @@ namespace net {
 		return result;
 	}
 	int RPCN::Matching::LeaveRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2LeaveRoomRequest> req) {
-		flatbuffers::FlatBufferBuilder builder(1024);
-		flatbuffers::Offset<PresenceOptionData> final_optdata = CreatePresenceOptionData(builder, builder.CreateVector(req->optData.data, 16), req->optData.length);
+		np2::Builder builder;
+		np2::Ref<np2_structs_PresenceOptionData> final_optdata = CreatePresenceOptionData(builder, builder.CreateVector(req->optData.data, 16), req->optData.length);
 		auto req_finished = CreateLeaveRoomRequest(builder, req->roomId, final_optdata);
 		builder.Finish(req_finished);
 
 		// Wrap and send the packet
 		Packet packet;
-		packet.AddCommId(&builder, this->GetCommHeader().data());
+		packet.AddCommId(builder.Serialize(), this->GetCommHeader().data());
 
 		packet.Pack(CommandType::LeaveRoom, generate_uid(ctxId, reqId));
 
@@ -1496,9 +1524,9 @@ namespace net {
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_LeaveRoom, SCE_NP_MATCHING2_OKAY, 0);
 	}
 	int RPCN::Matching::GetRoomDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomDataInternalRequest* req) {
-		flatbuffers::FlatBufferBuilder builder(1024);
+		np2::Builder builder;
 
-		flatbuffers::Offset<flatbuffers::Vector<u16>> final_attr_ids_vec;
+		np2::Vec<np2_structs_uint16> final_attr_ids_vec;
 		if (req->attrIdNum && req->attrId.IsValid())
 		{
 			std::vector<u16> attr_ids;
@@ -1514,7 +1542,7 @@ namespace net {
 
 		// Wrap and send the packet
 		Packet packet;
-		packet.AddCommId(&builder, this->GetCommHeader().data());
+		packet.AddCommId(builder.Serialize(), this->GetCommHeader().data());
 
 		packet.Pack(CommandType::GetRoomDataInternal, generate_uid(ctxId, reqId));
 
@@ -1548,8 +1576,8 @@ namespace net {
 		if (_context == ctx.end())
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND, 0); // "Context not Found"
 
-		auto roomDataInternal = resp.stream->get_flatbuffer<RoomDataInternal>();
-		if (resp.stream->is_error())
+		auto roomDataInternal = PB_DECODE(RoomDataInternal, resp.stream->get_rawdata());
+		if (resp.stream->is_error() || !roomDataInternal)
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0);
 
 		u32 alloc = sizeof(SceNpMatching2GetRoomDataInternalResponse);
@@ -1565,7 +1593,7 @@ namespace net {
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataInternal, SCE_NP_MATCHING2_OKAY, room_resp.ptr);
 	}
 	int RPCN::Matching::SendRoomMessage(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpRoomMessageSend& send) {
-		flatbuffers::FlatBufferBuilder builder(1024);
+		np2::Builder builder;
 
 		// RPCN has one kind of room message and nothing to say what one is for, so chat and
 		// signaling messages carry a marker: a last entry in dst below 16, which is never a
@@ -1581,7 +1609,7 @@ namespace net {
 
 		// Wrap and send the packet
 		Packet packet;
-		packet.AddCommId(&builder, this->GetCommHeader().data());
+		packet.AddCommId(builder.Serialize(), this->GetCommHeader().data());
 
 		packet.Pack(CommandType::SendRoomMessage, generate_uid(ctxId, reqId));
 
@@ -1605,11 +1633,11 @@ namespace net {
 		return __NpMatching2RoomMessageSent(ctxId, reqId, error);
 	}
 	int RPCN::Matching::SetRoomDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomDataInternalRequest* req) {
-		flatbuffers::FlatBufferBuilder builder(1024);
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<BinAttr>>> final_binattrinternal_vec;
+		np2::Builder builder;
+		np2::Vec<np2_structs_BinAttr> final_binattrinternal_vec;
 		if (req->roomBinAttrInternalNum && req->roomBinAttrInternal.IsValid())
 		{
-			std::vector<flatbuffers::Offset<BinAttr>> davec;
+			std::vector<np2::Ref<np2_structs_BinAttr>> davec;
 			for (u32 i = 0; i < req->roomBinAttrInternalNum; i++)
 			{
 				auto binAttr = req->roomBinAttrInternal + i;
@@ -1618,10 +1646,10 @@ namespace net {
 			}
 			final_binattrinternal_vec = builder.CreateVector(davec);
 		}
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<RoomGroupPasswordConfig>>> final_grouppasswordconfig_vec;
+		np2::Vec<np2_structs_RoomGroupPasswordConfig> final_grouppasswordconfig_vec;
 		if (req->passwordConfigNum && req->passwordConfig.IsValid())
 		{
-			std::vector<flatbuffers::Offset<RoomGroupPasswordConfig>> davec;
+			std::vector<np2::Ref<np2_structs_RoomGroupPasswordConfig>> davec;
 			for (u32 i = 0; i < req->passwordConfigNum; i++)
 			{
 				auto pwConfig = req->passwordConfig + i;
@@ -1631,14 +1659,14 @@ namespace net {
 			final_grouppasswordconfig_vec = builder.CreateVector(davec);
 		}
 
-		flatbuffers::Offset<flatbuffers::Vector<uint64_t>> final_passwordSlotMask;
+		np2::Vec<uint64_t> final_passwordSlotMask;
 		if (req->passwordSlotMask.IsValid())
 		{
 			const uint64_t value = *req->passwordSlotMask;
 			final_passwordSlotMask = builder.CreateVector(&value, 1);
 		}
 
-		flatbuffers::Offset<flatbuffers::Vector<u16>> final_ownerprivilege_vec;
+		np2::Vec<np2_structs_uint16> final_ownerprivilege_vec;
 		if (req->ownerPrivilegeRankNum && req->ownerPrivilegeRank.IsValid())
 		{
 			std::vector<u16> priv_ranks;
@@ -1655,7 +1683,7 @@ namespace net {
 
 		// Wrap and send the packet
 		Packet packet;
-		packet.AddCommId(&builder, this->GetCommHeader().data());
+		packet.AddCommId(builder.Serialize(), this->GetCommHeader().data());
 
 		packet.Pack(CommandType::SetRoomDataInternal, generate_uid(ctxId, reqId));
 
@@ -1683,11 +1711,11 @@ namespace net {
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SetRoomDataInternal, SCE_NP_MATCHING2_OKAY, 0);
 	}
 	int RPCN::Matching::SetRoomDataExternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomDataExternalRequest* req) {
-		flatbuffers::FlatBufferBuilder builder(1024);
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<IntAttr>>> final_searchintattrexternal_vec;
+		np2::Builder builder;
+		np2::Vec<np2_structs_IntAttr> final_searchintattrexternal_vec;
 		if (req->roomSearchableIntAttrExternalNum && req->roomSearchableIntAttrExternal.IsValid())
 		{
-			std::vector<flatbuffers::Offset<IntAttr>> davec;
+			std::vector<np2::Ref<np2_structs_IntAttr>> davec;
 			for (u32 i = 0; i < req->roomSearchableIntAttrExternalNum; i++)
 			{
 				auto intAttr = req->roomSearchableIntAttrExternal + i;
@@ -1697,13 +1725,13 @@ namespace net {
 			final_searchintattrexternal_vec = builder.CreateVector(davec);
 		}
 
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<BinAttr>>> final_searchbinattrexternal_vec;
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<BinAttr>>> final_binattrexternal_vec;
+		np2::Vec<np2_structs_BinAttr> final_searchbinattrexternal_vec;
+		np2::Vec<np2_structs_BinAttr> final_binattrexternal_vec;
 
-		std::vector<flatbuffers::Offset<BinAttr>> davec_searchable_binattrexternal;
-		std::vector<flatbuffers::Offset<BinAttr>> davec_binattrexternal;
+		std::vector<np2::Ref<np2_structs_BinAttr>> davec_searchable_binattrexternal;
+		std::vector<np2::Ref<np2_structs_BinAttr>> davec_binattrexternal;
 
-		auto put_binattr = [&](SceNpMatching2AttributeId id, flatbuffers::Offset<BinAttr> bin)
+		auto put_binattr = [&](SceNpMatching2AttributeId id, np2::Ref<np2_structs_BinAttr> bin)
 		{
 			switch (id)
 			{
@@ -1751,7 +1779,7 @@ namespace net {
 
 		// Wrap and send the packet
 		Packet packet;
-		packet.AddCommId(&builder, this->GetCommHeader().data());
+		packet.AddCommId(builder.Serialize(), this->GetCommHeader().data());
 
 		packet.Pack(CommandType::SetRoomDataExternal, generate_uid(ctxId, reqId));
 
@@ -1794,11 +1822,11 @@ namespace net {
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SetRoomDataExternal, SCE_NP_MATCHING2_OKAY, 0);
 	}
 	int RPCN::Matching::SetRoomMemberDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetRoomMemberDataInternalRequest* req) {
-		flatbuffers::FlatBufferBuilder builder(1024);
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<BinAttr>>> final_binattrinternal_vec;
+		np2::Builder builder;
+		np2::Vec<np2_structs_BinAttr> final_binattrinternal_vec;
 		if (req->roomMemberBinAttrInternalNum && req->roomMemberBinAttrInternal.IsValid())
 		{
-			std::vector<flatbuffers::Offset<BinAttr>> davec;
+			std::vector<np2::Ref<np2_structs_BinAttr>> davec;
 			for (u32 i = 0; i < req->roomMemberBinAttrInternalNum; i++)
 			{
 				auto bin = CreateBinAttr(builder, req->roomMemberBinAttrInternal[i].id, builder.CreateVector(Memory::GetPointerUnchecked(req->roomMemberBinAttrInternal[i].ptr.ptr), req->roomMemberBinAttrInternal[i].size));
@@ -1812,7 +1840,7 @@ namespace net {
 
 		// Wrap and send the packet
 		Packet packet;
-		packet.AddCommId(&builder, this->GetCommHeader().data());
+		packet.AddCommId(builder.Serialize(), this->GetCommHeader().data());
 
 		packet.Pack(CommandType::SetRoomMemberDataInternal, generate_uid(ctxId, reqId));
 
@@ -1842,8 +1870,8 @@ namespace net {
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_SetRoomMemberDataInternal, SCE_NP_MATCHING2_OKAY, 0);
 	}
 	int RPCN::Matching::GetRoomMemberDataInternal(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomMemberDataInternalRequest* req) {
-		flatbuffers::FlatBufferBuilder builder(1024);
-		flatbuffers::Offset<flatbuffers::Vector<u16>> final_attrid_vec;
+		np2::Builder builder;
+		np2::Vec<np2_structs_uint16> final_attrid_vec;
 		if (req->attrIdNum && req->attrId.IsValid())
 		{
 			std::vector<u16> attrid_vec;
@@ -1859,7 +1887,7 @@ namespace net {
 
 		// Wrap and send the packet
 		Packet packet;
-		packet.AddCommId(&builder, this->GetCommHeader().data());
+		packet.AddCommId(builder.Serialize(), this->GetCommHeader().data());
 
 		packet.Pack(CommandType::GetRoomMemberDataInternal, generate_uid(ctxId, reqId));
 
@@ -1890,9 +1918,9 @@ namespace net {
 		if (_context == ctx.end())
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND, 0); // "Context not Found"
 
-		const auto* resp_data = resp.stream->get_flatbuffer<RoomMemberDataInternal>();
+		const auto resp_data = PB_DECODE(RoomMemberDataInternal, resp.stream->get_rawdata());
 
-		if (resp.stream->is_error())
+		if (resp.stream->is_error() || !resp_data)
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0);
 
 		u32 alloc = sizeof(SceNpMatching2GetRoomMemberDataInternalResponse);
@@ -1906,12 +1934,15 @@ namespace net {
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal, SCE_NP_MATCHING2_OKAY, mdata_resp.ptr);
 	}
 	int RPCN::Matching::SetUserInfo(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2SetUserInfoRequest* req) {
-		flatbuffers::FlatBufferBuilder builder(1024);
-		flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<BinAttr>>> final_memberbinattr_vec;
+		np2::Builder builder;
+		np2::Vec<np2_structs_BinAttr> final_memberbinattr_vec;
 		if (req->userBinAttrNum && req->userBinAttr.IsValid())
 		{
-			std::vector<flatbuffers::Offset<BinAttr>> davec;
-			for (u32 i = 0; i < req->userBinAttrNum; i++)
+			std::vector<np2::Ref<np2_structs_BinAttr>> davec;
+			// Only the first is sent, as the firmware does (np_matching2.prx 0x13024 writes one
+			// attribute, tag 0x5f). The server drops the connection over a second one
+			// (rpcn cmd_session.rs req_set_userinfo).
+			for (u32 i = 0; i < req->userBinAttrNum && i < 1; i++)
 			{
 				auto bin = CreateBinAttr(builder, req->userBinAttr[i].id, builder.CreateVector(Memory::GetPointerUnchecked(req->userBinAttr[i].ptr.ptr), req->userBinAttr[i].size));
 				davec.push_back(bin);
@@ -1924,7 +1955,7 @@ namespace net {
 
 		// Wrap and send the packet
 		Packet packet;
-		packet.AddCommId(&builder, this->GetCommHeader().data());
+		packet.AddCommId(builder.Serialize(), this->GetCommHeader().data());
 
 		packet.Pack(CommandType::SetUserInfo, generate_uid(ctxId, reqId));
 
@@ -1999,7 +2030,7 @@ namespace net {
 	}
 	int RPCN::Matching::GetRoomDataExternalList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomDataExternalListRequest* req) {
 
-		flatbuffers::FlatBufferBuilder builder(1024);
+		np2::Builder builder;
 		std::vector<uint64_t> roomIds;
 		for (u32 i = 0; i < req->roomIdNum && req->roomId.IsValid(); i++)
 		{
@@ -2011,12 +2042,12 @@ namespace net {
 			attrIds.push_back(req->attrId[i]);
 		}
 
-		auto req_finished = CreateGetRoomDataExternalListRequestDirect(builder, &roomIds, &attrIds);
+		auto req_finished = CreateGetRoomDataExternalListRequest(builder, builder.CreateVector(roomIds), builder.CreateVector(attrIds));
 		builder.Finish(req_finished);
 
 		// Wrap and send the packet
 		Packet packet;
-		packet.AddCommId(&builder, this->GetCommHeader().data());
+		packet.AddCommId(builder.Serialize(), this->GetCommHeader().data());
 
 		packet.Pack(CommandType::GetRoomDataExternalList, generate_uid(ctxId, reqId));
 
@@ -2051,8 +2082,8 @@ namespace net {
 		if (_context == ctx.end())
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataExternalList, SCE_NP_MATCHING2_ERROR_CONTEXT_NOT_FOUND, 0); // "Context not Found"
 
-		auto roomDataExternal = resp.stream->get_flatbuffer<GetRoomDataExternalListResponse>();
-		if (resp.stream->is_error())
+		auto roomDataExternal = PB_DECODE(GetRoomDataExternalListResponse, resp.stream->get_rawdata());
+		if (resp.stream->is_error() || !roomDataExternal)
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataExternalList, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0); // "Malformed Response"
 
 		u32 alloc = sizeof(SceNpMatching2GetRoomDataExternalListResponse);
@@ -2061,6 +2092,63 @@ namespace net {
 		print_SceNpMatching2GetRoomDataExternalListResponse(getRoomDataExtListResponse);
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomDataExternalList, SCE_NP_MATCHING2_OKAY, getRoomDataExtListResponse.ptr);
+	}
+	// rpcn cmd_room.rs req_get_room_member_data_external_list (protocol 31 on): the communication
+	// id and the room id as a bare u64, no message around it. The firmware sends the world and the
+	// room number, and the ids of the user attributes its context was created to want
+	// (np_matching2.prx 0x8774: tags 0x29, 0x3d, then 0xc and 0xd); RPCN always sends the name and
+	// avatar, and what the game is shown of them is decided when the reply is written out.
+	int RPCN::Matching::GetRoomMemberDataExternalList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2RoomId roomId) {
+		Packet packet = Packet();
+		packet.Write(this->GetCommHeader());
+		packet.Write((u64)roomId);
+
+		packet.Pack(CommandType::GetRoomMemberDataExternalList, generate_uid(ctxId, reqId));
+
+		INFO_LOG(Log::Matching, "Getting RoomMemberDataExternalList for Room #%016llx", (unsigned long long)roomId);
+
+		bool flushed = Send(&packet, 5.0, &cancelled);
+		if (!flushed) {
+			ERROR_LOG(Log::Matching, "Unable to Send");
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataExternalList, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, 0);
+		}
+
+		return SCE_NP_MATCHING2_OKAY;
+	}
+	// rpcn room_manager.rs get_room_member_data_external_list: RoomMissing, or everyone in the
+	// room in no particular order (it walks a hash map), the owner marked by role.
+	int RPCN::Matching::GetRoomMemberDataExternalList_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+		switch ((ErrorType)resp.error) {
+		case ErrorType::NoError:
+			break;
+		case ErrorType::RoomMissing:
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataExternalList, SCE_NP_MATCHING2_SERVER_ERROR_NO_SUCH_ROOM, 0);
+		case ErrorType::Unsupported:
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataExternalList, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, 0);
+		default:
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataExternalList, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0);
+		}
+
+		const auto members = PB_DECODE(GetRoomMemberDataExternalListResponse, resp.stream->get_rawdata());
+		if (resp.stream->is_error() || !members) {
+			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataExternalList, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0);
+		}
+
+		NpRoomMemberDataExternalList list;
+		for (u32 i = 0; i < members->members()->size(); i++) {
+			const auto member = members->members()->Get(i);
+			NpRoomMemberDataExternal h;
+			h.userInfo = ToHost(member->userInfo());
+			h.joinDate = member->joinDate();
+			h.role = (u8)member->role();
+			list.members.push_back(h);
+		}
+		NpPrint(list);
+
+		const auto context = ctx.find(ctxId);
+		const bool name = context != ctx.end() && context->second->include_onlinename;
+		const bool avatar = context != ctx.end() && context->second->include_avatarurl;
+		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataExternalList, SCE_NP_MATCHING2_OKAY, NpMatching2Cache::CopyRoomMemberDataExternalList(list, name, avatar));
 	}
 }
 
@@ -2207,7 +2295,7 @@ namespace net {
 				return;
 			if (ret <= 0) {
 				// Also how the server ends things after creating an account.
-				NOTICE_LOG(Log::sceNet, "RPCN auth connection lost");
+				NOTICE_LOG(Log::sceNet, "RPCN auth connection lost (read returned %d, connected=%d)", ret, (int)connected);
 				Disconnect();
 				return;
 			}
@@ -2243,7 +2331,7 @@ namespace net {
 			if (attached_) {
 				// Notifications, and replies to requests that are not ours, are the matching agent's.
 				const PacketType type = (PacketType)header.request;
-				const bool ours = pending.find(header.uid) != pending.end() || pendingTickets.find(header.uid) != pendingTickets.end();
+				const bool ours = pending.find(header.uid) != pending.end() || pendingTickets.find(header.uid) != pendingTickets.end() || pendingTss.find(header.uid) != pendingTss.end();
 				if (type == PacketType::Notification || (type == PacketType::Reply && !ours)) {
 					const bool ok = attached_->Dispatch(buf);
 					lock.unlock();
@@ -2278,6 +2366,7 @@ namespace net {
 				case CommandType::ResetPassword: retval = ResetPassword_Reply(ctxId, reqId, buf); break;
 				case CommandType::GetNetworkTime: retval = GetNetworkTime_Reply(ctxId, reqId, buf); break;
 				case CommandType::RequestTicket: retval = RequestTicket_Reply(header.uid, buf); break;
+				case CommandType::GetTss: retval = GetTss_Reply(header.uid, buf); break;
 				default: break;
 				}
 
@@ -2386,6 +2475,19 @@ namespace net {
 		memcpy(&netPort, &msg[4], sizeof(netPort));
 		*port = ntohs(netPort);
 		return true;
+	}
+
+	// The ping with user id 0. RPCN answers any well-formed ping and records the address only
+	// under a signed-in user's id (udp_server.rs), so this one moves nobody's.
+	std::vector<u8> RPCN::Auth::SignalingProbe() {
+		const u32 localAddr = netInfo.localAddr.load();
+		if (localAddr == INADDR_ANY) {
+			return {};
+		}
+		std::vector<u8> ping(13);
+		ping[0] = 1;
+		memcpy(&ping[9], &localAddr, sizeof(localAddr));
+		return ping;
 	}
 
 	// RPCN is one server and one login: the matching agent shares this connection.
@@ -2979,6 +3081,77 @@ namespace net {
 		return error == (u8)ErrorType::NoError;
 	}
 
+	// RPCN GetTss (rpcn cmd_misc.rs, get_tss): the 12-character communication id, the slot as
+	// an s32 and a timestamp as a u64, both little-endian. The server keeps the file as
+	// tss_data/<communication id>-<slot>.tss, and with a timestamp of 0 sends it whatever its
+	// age. The reply is the error byte, the file's time as a u64 LE, and the file as a u32 LE
+	// length + bytes. NotFound (no such file) has no payload.
+	bool RPCN::Auth::GetTss(const SceNpCommunicationId& commId, int slot, NpTssCallback cb) {
+		// Before login the server answers any other command by closing the connection, and
+		// it does the same for a negative slot.
+		if (!connected || !loggedIn || !cb || slot < 0) {
+			return false;
+		}
+		if (strnlen(commId.data, COMMUNICATION_ID_COMID_COMPONENT_SIZE) != COMMUNICATION_ID_COMID_COMPONENT_SIZE || commId.num > 99) {
+			ERROR_LOG(Log::sceNet, "GetTss: not a communication id");
+			return false;
+		}
+		char id[COMMUNICATION_ID_SIZE + 1];
+		snprintf(id, sizeof(id), "%.9s_%02d", commId.data, commId.num);
+
+		Packet packet = Packet();
+		packet.Write(std::vector<u8>(id, id + COMMUNICATION_ID_SIZE));
+		// Packet::Write(u32) and (u64) are big-endian, these are not.
+		for (int i = 0; i < 4; i++) {
+			packet.Write((u8)((u32)slot >> (8 * i)));
+		}
+		for (int i = 0; i < 8; i++) {
+			packet.Write((u8)0);
+		}
+
+		const u64 uid = generate_uid();
+		packet.Pack(CommandType::GetTss, uid);
+		{
+			std::lock_guard<std::mutex> lock(buffer_mutex);
+			pendingTss[uid] = std::move(cb);
+		}
+
+		INFO_LOG(Log::sceNet, "Sending Title Small Storage request for '%s', slot %d", id, slot);
+
+		if (!Send(&packet, 5.0, &cancelled)) {
+			ERROR_LOG(Log::sceNet, "Unable to send the Title Small Storage request");
+			std::lock_guard<std::mutex> lock(buffer_mutex);
+			// If the reply somehow got in first, the callback already ran.
+			return pendingTss.erase(uid) == 0;
+		}
+		return true;
+	}
+	// Called from read_loop with buffer_mutex held.
+	bool RPCN::Auth::GetTss_Reply(u64 uid, RPCNResponse resp) {
+		auto it = pendingTss.find(uid);
+		if (it == pendingTss.end()) {
+			return false;
+		}
+		NpTssCallback cb = std::move(it->second);
+		pendingTss.erase(it);
+
+		int error = resp.error;
+		std::vector<u8> data;
+		if (error == (u8)ErrorType::NoError) {
+			vec_stream stream(resp.data, 1);
+			stream.get<u64>();  // when the file last changed
+			data = stream.get_rawdata();
+			if (stream.is_error()) {
+				ERROR_LOG(Log::sceNet, "Malformed reply to GetTss command");
+				error = (u8)ErrorType::Malformed;
+				data.clear();
+			}
+		}
+		INFO_LOG(Log::sceNet, "Title Small Storage reply: error %d, %d bytes", error, (int)data.size());
+		cb(error, std::move(data));
+		return error == (u8)ErrorType::NoError;
+	}
+
 	u64 RPCN::Auth::GetNetworkTime(std::optional<NpCallback> cb) {
 		Packet packet = Packet();
 
@@ -3197,7 +3370,7 @@ namespace net {
 // Notifications from the server.
 namespace net {
 	// The wire structures, as the host-side ones sceNpSignaling takes.
-	static NpBinAttr ToHost(const BinAttr* w) {
+	static NpBinAttr ToHost(np2::BinAttr w) {
 		NpBinAttr h;
 		if (w) {
 			h.id = w->id();
@@ -3208,11 +3381,11 @@ namespace net {
 		return h;
 	}
 
-	static NpRoomGroup ToHost(const RoomGroup* w) {
+	static NpRoomGroup ToHost(np2::RoomGroup w) {
 		NpRoomGroup h;
 		h.groupId = w->groupId();
 		h.withPassword = w->withPassword();
-		h.withLabel = w->label() != nullptr;
+		h.withLabel = w->label() ? true : false;
 		if (w->label()) {
 			memcpy(h.label.data, w->label()->data(), std::min<size_t>(sizeof(h.label.data), w->label()->size()));
 		}
@@ -3221,7 +3394,7 @@ namespace net {
 		return h;
 	}
 
-	static NpUserInfo ToHost(const UserInfo* w) {
+	static NpUserInfo ToHost(np2::UserInfo w) {
 		NpUserInfo h;
 		if (!w) {
 			return h;
@@ -3240,7 +3413,7 @@ namespace net {
 		return h;
 	}
 
-	static SceNpMatching2PresenceOptionData ToHost(const PresenceOptionData* w) {
+	static SceNpMatching2PresenceOptionData ToHost(np2::PresenceOptionData w) {
 		SceNpMatching2PresenceOptionData h{};
 		if (w && w->data()) {
 			h.length = w->data()->size();
@@ -3249,7 +3422,7 @@ namespace net {
 		return h;
 	}
 
-	static NpRoomMemberDataInternal ToHost(const RoomMemberDataInternal* w) {
+	static NpRoomMemberDataInternal ToHost(np2::RoomMemberDataInternal w) {
 		NpRoomMemberDataInternal h;
 		h.userInfo = ToHost(w->userInfo());
 		h.joinDate = w->joinDate();
@@ -3261,8 +3434,8 @@ namespace net {
 		}
 		h.natType = w->natType();
 		h.flagAttr = w->flagAttr();
-		if (const auto* attrs = w->roomMemberBinAttrInternal()) {
-			for (flatbuffers::uoffset_t i = 0; i < attrs->size(); i++) {
+		if (const auto attrs = w->roomMemberBinAttrInternal()) {
+			for (u32 i = 0; i < attrs->size(); i++) {
 				NpRoomMemberBinAttrInternal attr;
 				attr.updateDate = attrs->Get(i)->updateDate();
 				attr.data = ToHost(attrs->Get(i)->data());
@@ -3272,7 +3445,7 @@ namespace net {
 		return h;
 	}
 
-	static NpRoomDataInternal ToHost(const RoomDataInternal* w) {
+	static NpRoomDataInternal ToHost(np2::RoomDataInternal w) {
 		NpRoomDataInternal h;
 		h.serverId = w->serverId();
 		h.worldId = w->worldId();
@@ -3280,20 +3453,20 @@ namespace net {
 		h.roomId = w->roomId();
 		h.passwordSlotMask = w->passwordSlotMask();
 		h.maxSlot = w->maxSlot();
-		if (const auto* members = w->memberList()) {
-			for (flatbuffers::uoffset_t i = 0; i < members->size(); i++) {
+		if (const auto members = w->memberList()) {
+			for (u32 i = 0; i < members->size(); i++) {
 				h.members.push_back(ToHost(members->Get(i)));
 			}
 		}
 		h.ownerId = w->ownerId();
-		if (const auto* groups = w->roomGroup()) {
-			for (flatbuffers::uoffset_t i = 0; i < groups->size(); i++) {
+		if (const auto groups = w->roomGroup()) {
+			for (u32 i = 0; i < groups->size(); i++) {
 				h.roomGroup.push_back(ToHost(groups->Get(i)));
 			}
 		}
 		h.flagAttr = NpReportedRoomFlagAttr(w->flagAttr());
-		if (const auto* attrs = w->roomBinAttrInternal()) {
-			for (flatbuffers::uoffset_t i = 0; i < attrs->size(); i++) {
+		if (const auto attrs = w->roomBinAttrInternal()) {
+			for (u32 i = 0; i < attrs->size(); i++) {
 				NpRoomBinAttrInternal attr;
 				attr.updateDate = attrs->Get(i)->updateDate();
 				attr.updateMemberId = attrs->Get(i)->updateMemberId();
@@ -3309,8 +3482,8 @@ namespace net {
 		case NotificationType::UserJoinedRoom:
 		{
 			WARN_LOG(Log::Signaling, "NOTI UserJoinedRoom");
-			auto notification = resp.stream->get_flatbuffer<NotificationUserJoinedRoom>();
-			if (resp.stream->is_error() || !notification->update_info() || !notification->update_info()->roomMemberDataInternal()) {
+			auto notification = PB_DECODE(NotificationUserJoinedRoom, resp.stream->get_rawdata());
+			if (resp.stream->is_error() || !notification || !notification->update_info() || !notification->update_info()->roomMemberDataInternal()) {
 				ERROR_LOG(Log::Signaling, "NOTI Malformed UserJoinedRoom notification");
 				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
 			}
@@ -3333,7 +3506,7 @@ namespace net {
 			NpPrint(info);
 
 			// We initiate signaling if necessary
-			if (const auto* peer = notification->signaling()) {
+			if (const auto peer = notification->signaling()) {
 				const u32 addr_p2p = RPCNHelpers::RegisterIp(peer->ip());
 				u16 port_p2p = peer->port();
 				auto n = GetI18NCategory(I18NCat::NETWORKING);
@@ -3372,8 +3545,8 @@ namespace net {
 			WARN_LOG(Log::Signaling, "NOTI UserLeftRoom");
 			NpRoomMemberUpdateInfo info;
 			info.roomId = resp.stream->get<u64>();
-			const auto* update_info = resp.stream->get_flatbuffer<RoomMemberUpdateInfo>();
-			if (resp.stream->is_error() || !update_info->roomMemberDataInternal()) {
+			const auto update_info = PB_DECODE(RoomMemberUpdateInfo, resp.stream->get_rawdata());
+			if (resp.stream->is_error() || !update_info || !update_info->roomMemberDataInternal()) {
 				ERROR_LOG(Log::Signaling, "NOTI UserLeftRoom Malformed UserLeftRoom notification");
 				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
 			}
@@ -3410,8 +3583,8 @@ namespace net {
 			WARN_LOG(Log::Signaling, "NOTI RoomDestroyed");
 			NpRoomUpdateInfo info;
 			info.roomId = resp.stream->get<u64>();
-			const auto* update_info = resp.stream->get_flatbuffer<RoomUpdateInfo>();
-			if (resp.stream->is_error()) {
+			const auto update_info = PB_DECODE(RoomUpdateInfo, resp.stream->get_rawdata());
+			if (resp.stream->is_error() || !update_info) {
 				ERROR_LOG(Log::Signaling, "NOTI Malformed RoomDestroyed notification");
 				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
 			}
@@ -3427,16 +3600,18 @@ namespace net {
 			WARN_LOG(Log::Signaling, "NOTI UpdatedRoomDataInternal");
 			NpRoomDataInternalUpdateInfo info;
 			info.roomId = resp.stream->get<u64>();
-			const auto* update_info = resp.stream->get_flatbuffer<RoomDataInternalUpdateInfo>();
-			if (resp.stream->is_error() || !update_info->newRoomDataInternal()) {
+			const auto update_info = PB_DECODE(RoomDataInternalUpdateInfo, resp.stream->get_rawdata());
+			if (resp.stream->is_error() || !update_info || !update_info->newRoomDataInternal()) {
 				ERROR_LOG(Log::Signaling, "NOTI Malformed UpdatedRoomDataInternal notification");
 				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
 			}
 			info.newRoomDataInternal = ToHost(update_info->newRoomDataInternal());
 			info.prevFlagAttr = NpReportedRoomFlagAttr(update_info->prevFlagAttr());
 			info.prevRoomPasswordSlotMask = update_info->prevRoomPasswordSlotMask();
-			if (const auto* ids = update_info->newRoomBinAttrInternal()) {
-				info.newRoomBinAttrInternal.assign(ids->begin(), ids->end());
+			if (const auto ids = update_info->newRoomBinAttrInternal()) {
+				for (u32 i = 0; i < ids->size(); i++) {
+					info.newRoomBinAttrInternal.push_back((u16)ids->Get(i));
+				}
 			}
 
 			cache.UpdateRoom(info.newRoomDataInternal);
@@ -3450,16 +3625,18 @@ namespace net {
 			WARN_LOG(Log::Signaling, "NOTI UpdatedRoomMemberDataInternal");
 			NpRoomMemberDataInternalUpdateInfo info;
 			info.roomId = resp.stream->get<u64>();
-			const auto* update_info = resp.stream->get_flatbuffer<RoomMemberDataInternalUpdateInfo>();
-			if (resp.stream->is_error() || !update_info->newRoomMemberDataInternal()) {
+			const auto update_info = PB_DECODE(RoomMemberDataInternalUpdateInfo, resp.stream->get_rawdata());
+			if (resp.stream->is_error() || !update_info || !update_info->newRoomMemberDataInternal()) {
 				ERROR_LOG(Log::Signaling, "NOTI Malformed UpdatedRoomMemberDataInternal notification");
 				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
 			}
 			info.newRoomMemberDataInternal = ToHost(update_info->newRoomMemberDataInternal());
 			info.prevFlagAttr = update_info->prevFlagAttr();
 			info.prevTeamId = update_info->prevTeamId();
-			if (const auto* ids = update_info->newRoomMemberBinAttrInternal()) {
-				info.newRoomMemberBinAttrInternal.assign(ids->begin(), ids->end());
+			if (const auto ids = update_info->newRoomMemberBinAttrInternal()) {
+				for (u32 i = 0; i < ids->size(); i++) {
+					info.newRoomMemberBinAttrInternal.push_back((u16)ids->Get(i));
+				}
 			}
 			const NpRoomMemberDataInternal& member = info.newRoomMemberDataInternal;
 
@@ -3480,21 +3657,23 @@ namespace net {
 			info.roomId = resp.stream->get<u64>();
 			info.memberId = resp.stream->get<u16>();
 			NOTICE_LOG(Log::Signaling, " - room: %d, member: %d)", info.roomId, info.memberId);
-			const auto* message_info = resp.stream->get_flatbuffer<RoomMessageInfo>();
-			if (resp.stream->is_error()) {
+			const auto message_info = PB_DECODE(RoomMessageInfo, resp.stream->get_rawdata());
+			if (resp.stream->is_error() || !message_info) {
 				ERROR_LOG(Log::Signaling, " - Malformed RoomMessageReceived notification");
 				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
 			}
 			info.filtered = message_info->filtered();
 			info.castType = message_info->castType();
-			if (const auto* dst = message_info->dst()) {
-				info.dst.assign(dst->begin(), dst->end());
+			if (const auto dst = message_info->dst()) {
+				for (u32 i = 0; i < dst->size(); i++) {
+					info.dst.push_back((u16)dst->Get(i));
+				}
 			}
 			if (message_info->srcMember()) {
 				info.hasSrcMember = true;
 				info.srcMember = ToHost(message_info->srcMember());
 			}
-			if (const auto* msg = message_info->msg()) {
+			if (const auto msg = message_info->msg()) {
 				info.msg.assign(msg->begin(), msg->end());
 			}
 			// The marker SendRoomMessage() puts on anything that isn't the game's own message.
@@ -3516,14 +3695,14 @@ namespace net {
 			// RPCN's own: there is nothing in it for the game.
 			WARN_LOG(Log::Signaling, "NOTI SignalingHelper");
 			resp.stream = new vec_stream(resp.data);
-			const auto* matching_info = resp.stream->get_flatbuffer<MatchingSignalingInfo>();
-			if (resp.stream->is_error() || !matching_info->addr() || !matching_info->npid() || !matching_info->addr()->ip()) {
+			const auto matching_info = PB_DECODE(MatchingSignalingInfo, resp.stream->get_rawdata());
+			if (resp.stream->is_error() || !matching_info || !matching_info->addr() || !matching_info->npid() || !matching_info->addr()->ip()) {
 				ERROR_LOG(Log::Signaling, " - Malformed SignalingHelper notification");
 				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
 			}
 			SceNpId npid_p2p;
 			memset(&npid_p2p, 0, sizeof(npid_p2p));
-			memcpy(&npid_p2p, matching_info->npid(), std::min<size_t>(16, matching_info->npid()->Length()));
+			memcpy(&npid_p2p, matching_info->npid()->c_str(), std::min<size_t>(16, matching_info->npid()->Length()));
 			const u32 addr_p2p = RPCNHelpers::RegisterIp(matching_info->addr()->ip());
 			u16 port_p2p = matching_info->addr()->port();
 			NOTICE_LOG(Log::Signaling, " - IP at %s", ip2str(addr_p2p).c_str());

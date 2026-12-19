@@ -67,6 +67,7 @@
 #include "UI/MiscViews.h"
 #include "UI/AdhocServerScreen.h"
 #include "UI/InfraServerScreen.h"
+#include "UI/NetConnectionsScreen.h"
 
 #include "Common/File/FileUtil.h"
 #include "Common/File/AndroidContentURI.h"
@@ -1021,9 +1022,10 @@ void GameSettingsScreen::CreateNetworkingSettings(UI::ViewGroup *networkingSetti
 
 	networkingSettings->Add(new ItemHeader(n->T("Infrastructure")));
 	
-	networkingSettings->Add(new CheckBox(&g_Config.bInfrastructureAutoDNS, n->T("Autoconfigure")));
-	auto *dnsServer = networkingSettings->Add(new PopupTextInputChoice(GetRequesterToken(), &g_Config.sInfrastructureDNSServer, n->T("DNS server"), "", 32, screenManager()));
-	dnsServer->SetDisabledPtr(&g_Config.bInfrastructureAutoDNS);
+	networkingSettings->Add(new Choice(n->T("Network Configurations")))->OnClick.Add([this](UI::EventParams &) {
+		auto n = GetI18NCategory(I18NCat::NETWORKING);
+		screenManager()->push(new NetConnectionsScreen(n->T("Network Configurations")));
+	});
 
 	networkingSettings->Add(new ItemHeader(n->T("UPnP (port-forwarding)")));
 	// Only togglable outside a game - sceNet latches settings like UPnPUseOriginalPort at boot,

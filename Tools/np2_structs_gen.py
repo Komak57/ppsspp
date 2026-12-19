@@ -29,7 +29,8 @@ for line in open(PROTO, encoding='utf-8'):
     m = re.match(r'package\s+([\w.]+)\s*;', line)
     if m:
         package = m.group(1)
-    m = re.match(r'message\s+(\w+)\s*\{', line)
+    # The brace may be on the next line (GetRoomMemberDataExternalListResponse).
+    m = re.match(r'message\s+(\w+)\s*\{?$', line)
     if m:
         message = (m.group(1), [])
         messages.append(message)

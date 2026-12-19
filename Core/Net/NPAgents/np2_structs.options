@@ -119,3 +119,4 @@ np2_structs.QuickMatchGUIRequest.conds type:FT_POINTER
 np2_structs.SearchJoinRoomGUIRequest.conds type:FT_POINTER
 np2_structs.SearchJoinRoomGUIRequest.attrs type:FT_POINTER
 np2_structs.MatchingSearchJoinRoomInfo.attr type:FT_POINTER
+np2_structs.GetRoomMemberDataExternalListResponse.members type:FT_POINTER
