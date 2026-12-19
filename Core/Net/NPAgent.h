@@ -400,6 +400,9 @@ namespace net {
 	// error is the RPCN ErrorType of the reply (0 = ok). Runs on the agent's read thread, or
 	// before RequestTicket returns when the agent makes the ticket itself.
 	using NpTicketCallback = std::function<void(int error, std::vector<u8> ticket)>;
+	// error is the RPCN ErrorType of the reply: 0 with the file, or NotFound when the server
+	// has none. Runs on the agent's read thread.
+	using NpTssCallback = std::function<void(int error, std::vector<u8> data)>;
 
 	class NPAgent : public HTTPS {
 	public:
@@ -528,6 +531,9 @@ namespace net {
 		// Gets a ticket for the request. Returns false if that could not be started, in which
 		// case cb is never called.
 		virtual bool RequestTicket(const NpTicketRequest& request, NpTicketCallback cb) { return false; }
+		// Asks for a title's Title Small Storage file. Returns false if this backend has no
+		// such thing or the request could not be started, in which case cb is never called.
+		virtual bool GetTss(const SceNpCommunicationId& commId, int slot, NpTssCallback cb) { return false; }
 
 		// Only to be used for bring-up and debugging.
 		uintptr_t sock() const { if (tls.enabled) return tls.netCtx.fd; else return sock_; }

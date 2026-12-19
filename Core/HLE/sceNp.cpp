@@ -41,6 +41,8 @@
 #include "Core/Net/NPAgents/RPCN.h"
 #include "Core/Net/NPAgents/RPCNBeta.h"
 #include "Core/HLE/sceKernelThread.h"
+#include "Core/HLE/sceKernelInterrupt.h"
+#include "Core/HLE/sceNet.h"
 #include "sceKernelMemory.h"
 #include "ErrorCodes.h"
 #include "Core/Net/NPAgent.h"
@@ -123,12 +125,39 @@ static std::map<int, NpAuthRequest> npAuthRequests;
 static u64 npAuthNextSerial = 1;
 static const double NPAUTH_SERVER_TIMEOUT = 10.0;
 
+// The server's answer to a Title Small Storage request. Filled in on the agent's read thread.
+struct NpTssReply {
+	std::mutex mtx;
+	bool done = false;
+	int error = 0;
+	std::vector<u8> data;
+};
+
+// A sceNpLookupTitleSmallStorage call whose thread sleeps until the server has answered.
+struct NpTssWait {
+	u32 dataAddr = 0;
+	u32 maxSize = 0;
+	u32 contentLengthAddr = 0;
+	std::string titleId;
+	double deadline = 0.0;  // time_now_d() after which the server is given up on
+	std::shared_ptr<NpTssReply> reply;
+};
+
+// By waiting thread. Only touched from the emulated thread.
+static std::map<SceUID, NpTssWait> npTssWaits;
+static const double NP_TSS_SERVER_TIMEOUT = 10.0;
+// The wait id of a thread in npTssWaits (WAITTYPE_NET).
+static const SceUID NP_TSS_WAIT_ID = 0x545353;
+
+static void NpTssProcessWaits();
+
 void __NpInit() {
 	npAuthInited = false;
 	npSigninState = NP_SIGNIN_STATUS_NONE;
 	npAuthMemStat = {};
 	npSigninTimestamp = {};
 	npTitleId = {};
+	npTssWaits.clear();
 
 	memcpy(&online_name.data, "DummyOnlineId", 14);
 	memcpy(&avatar_url.data, "http://DummyAvatarUrl", 22);
@@ -258,6 +287,7 @@ void __NpShutdown() {
 		npAuthServer->Disconnect();
 	std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
 	npAuthRequests.clear();
+	npTssWaits.clear();
 }
 
 static void notifyNpAuthHandlers(u32 id, u32 result, u32 argAddr) {
@@ -282,6 +312,8 @@ static void finishNpAuthRequest(int requestId, NpAuthRequest &req, std::vector<u
 }
 
 bool NpAuthProcessEvents() {
+	NpTssProcessWaits();
+
 	// Requests the server never answered (or refused) get the local ticket.
 	const double now = time_now_d();
 	for (auto &[requestId, req] : npAuthRequests) {
@@ -964,13 +996,15 @@ static int sceNpServiceGetMemoryStat(u32 memStatAddr) {
 
 // FIXME: On Patapon 3 the Arg is pointing to a String, but based on RPCS3 the Arg is an Id integer ?
 // The title the lookup context was made for. Only one context is handed out (id 1).
-static std::string npLookupTitleId;
+static SceNpCommunicationId npLookupCommId;
 
-// Stands in for the Title Small Storage file of a title whose server is gone. Empty for a
+// Stands in for the Title Small Storage file of a title no server has one for. Empty for a
 // title we have nothing for.
 static std::vector<u8> NpFakeTitleSmallStorage(const std::string &titleId) {
 	std::u16string text;
-	if (titleId == "NPWR01693") {
+	// NPWR01616 is the Japanese release. Its parser has not been read: the file is assumed
+	// to be the one the European release takes.
+	if (titleId == "NPWR01693" || titleId == "NPWR01616") {
 		// White Knight Chronicles: Origins (UCES01511, FUN_089955e0 and FUN_08995478). UTF-16,
 		// one section per language. Inside it: 30 unlock flags ('0' or '1', kept in the
 		// save once the message is confirmed), a heading line, then the message. Exactly one
@@ -995,11 +1029,93 @@ static std::vector<u8> NpFakeTitleSmallStorage(const std::string &titleId) {
 	return blob;
 }
 
+// Writes a Title Small Storage file where the game asked for it. A file that doesn't fit is
+// a failure, which leaves everything as it was (np_service.prx FUN_00006bf4). Returns the
+// length written, or -1.
+static int NpTssDeliver(const NpTssWait &wait, const std::vector<u8> &blob) {
+	if (!Memory::IsValidAddress(wait.contentLengthAddr)) {
+		return -1;
+	}
+	if (blob.size() > wait.maxSize || (!blob.empty() && !Memory::IsValidRange(wait.dataAddr, (u32)blob.size()))) {
+		ERROR_LOG(Log::sceNet, "TSS data for '%s' doesn't fit: %d bytes, room for %d", wait.titleId.c_str(), (int)blob.size(), (int)wait.maxSize);
+		return -1;
+	}
+	if (!blob.empty()) {
+		Memory::Memcpy(wait.dataAddr, blob.data(), (u32)blob.size(), "NpLookupTitleSmallStorage");
+	}
+	Memory::WriteUnchecked_U32((u32)blob.size(), wait.contentLengthAddr);
+	return (int)blob.size();
+}
+
+// Wakes the threads whose answer has come, or whose server has gone quiet. Runs on the
+// emulated thread, from the Apctl thread's loop.
+static void NpTssProcessWaits() {
+	for (auto it = npTssWaits.begin(); it != npTssWaits.end(); ) {
+		const SceUID threadID = it->first;
+		const NpTssWait &wait = it->second;
+		u32 error = 0;
+		if (__KernelGetWaitID(threadID, WAITTYPE_NET, error) != NP_TSS_WAIT_ID || error != 0) {
+			// The thread is gone, or something else woke it.
+			it = npTssWaits.erase(it);
+			continue;
+		}
+
+		bool done;
+		int replyError = 0;
+		std::vector<u8> data;
+		{
+			std::lock_guard<std::mutex> guard(wait.reply->mtx);
+			done = wait.reply->done;
+			if (done) {
+				replyError = wait.reply->error;
+				data = std::move(wait.reply->data);
+			}
+		}
+		const bool lost = !npAuthServer || !npAuthServer->IsLoggedIn();
+		if (!done && !lost && time_now_d() < wait.deadline) {
+			++it;
+			continue;
+		}
+
+		int length;
+		if (done && replyError == (int)ErrorType::NoError) {
+			length = NpTssDeliver(wait, data);
+			INFO_LOG(Log::sceNet, "TSS data for '%s' from the server: %d bytes", wait.titleId.c_str(), length);
+		} else {
+			// The server has no file for this title (NotFound), or never said. Without a
+			// stand-in, the first is the firmware's 404 (length 0) and the second its network
+			// failure (nothing written).
+			const std::vector<u8> blob = NpFakeTitleSmallStorage(wait.titleId);
+			const bool notFound = done && replyError == (int)ErrorType::NotFound;
+			length = (blob.empty() && !notFound) ? -1 : NpTssDeliver(wait, blob);
+			WARN_LOG(Log::sceNet, "No TSS data for '%s' from the server (%s), %d bytes of stand-in", wait.titleId.c_str(), done ? PacketTypeNames[replyError < (int)ARRAY_SIZE(PacketTypeNames) ? replyError : 0] : (lost ? "connection lost" : "timed out"), length);
+		}
+		it = npTssWaits.erase(it);
+		__KernelResumeThreadFromWait(threadID, 0);
+	}
+}
+
+// Ends every lookup still waiting, as a failed request: nothing written.
+static void NpTssAbortWaits() {
+	for (const auto &[threadID, wait] : npTssWaits) {
+		u32 error = 0;
+		if (__KernelGetWaitID(threadID, WAITTYPE_NET, error) == NP_TSS_WAIT_ID && error == 0) {
+			__KernelResumeThreadFromWait(threadID, 0);
+		}
+	}
+	npTssWaits.clear();
+}
+
+// The argument is a SceNpCommunicationId: the 9 characters of the title id, a NUL, then the
+// number that follows the underscore in the 12-character form ("NPWR01693_00").
 static int sceNpLookupCreateTransactionCtx(u32 lookupTitleCtxIdAddr) {
-	const char *titleID = Memory::GetCharPointer(lookupTitleCtxIdAddr);
-	npLookupTitleId = titleID ? titleID : "";
+	npLookupCommId = {};
+	if (Memory::IsValidRange(lookupTitleCtxIdAddr, sizeof(SceNpCommunicationId))) {
+		memcpy(&npLookupCommId, Memory::GetPointerUnchecked(lookupTitleCtxIdAddr), sizeof(SceNpCommunicationId));
+		npLookupCommId.term = 0;
+	}
 	// Patapon 3 will only Destroy if returned Id > 0. Is 0 a valid id? Probably not.
-	return hleLogWarning(Log::sceNet, 1, "UNIMPL - title ID: %s", titleID ? titleID : "N/A"); // returning dummy transaction id
+	return hleLogWarning(Log::sceNet, 1, "UNIMPL - title ID: %s_%02d", npLookupCommId.data, npLookupCommId.num); // returning dummy transaction id
 }
 
 // transId: id returned from sceNpLookupCreateTransactionCtx
@@ -1011,11 +1127,11 @@ static int sceNpLookupDestroyTransactionCtx(s32 transId) {
 // Patapon 3 always set Arg5 to 0
 // Addr args have something to do with GameUpdate?
 // FIXME: maxSize and contentLength are u64 based on https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/Cell/Modules/sceNp.cpp ? But on Patapon 3 optionAddr will be deadbeef if maxSize is u64 ?
-// The firmware fetches <commId>-0.tss over HTTPS and returns 0 whatever happens: the caller
-// only learns the outcome from *contentLength, which stays untouched on a failure
-// (np_service.prx 0xbb64, FUN_0000bc0c, FUN_00006bf4). No server we speak to has these
-// files, so a title we know gets a stand-in and the rest get what a 404 gives: length 0,
-// buffer untouched.
+// The firmware fetches <commId>-0.tss over HTTPS, blocking the caller, and returns 0 whatever
+// happens: the caller only learns the outcome from *contentLength, which stays untouched on
+// a failure (np_service.prx 0xbb64, FUN_0000bc0c, FUN_00006bf4). Ours comes from the server
+// we are signed in to, if it keeps these files. Otherwise a title we know gets a stand-in
+// and the rest get what a 404 gives: length 0, buffer untouched.
 static int sceNpLookupTitleSmallStorage(s32 transId, u32 dataAddr, u32 maxSize, u32 contentLengthAddr, u32 optionAddr) {
 	if (maxSize > 0x10000) {
 		return hleLogError(Log::sceNet, 0x80550704, "maxSize too large");
@@ -1024,21 +1140,39 @@ static int sceNpLookupTitleSmallStorage(s32 transId, u32 dataAddr, u32 maxSize, 
 	if (optionAddr != 0 || !Memory::IsValidAddress(contentLengthAddr)) {
 		return hleLogWarning(Log::sceNet, 0, "nothing done");
 	}
-	const std::vector<u8> blob = NpFakeTitleSmallStorage(npLookupTitleId);
-	// A file that doesn't fit is a failure, which leaves everything as it was.
-	if (blob.size() > maxSize || (!blob.empty() && !Memory::IsValidRange(dataAddr, (u32)blob.size()))) {
-		return hleLogError(Log::sceNet, 0, "TSS data doesn't fit");
+	NpTssWait wait;
+	wait.dataAddr = dataAddr;
+	wait.maxSize = maxSize;
+	wait.contentLengthAddr = contentLengthAddr;
+	wait.titleId = npLookupCommId.data;
+
+	// The reply is picked up by NpTssProcessWaits, which the Apctl thread runs.
+	const bool canWait = g_netApctlInited && __KernelIsDispatchEnabled() && !__IsInInterrupt();
+	if (canWait && npAuthServer && npAuthServer->IsLoggedIn()) {
+		auto reply = std::make_shared<NpTssReply>();
+		const bool sent = npAuthServer->GetTss(npLookupCommId, 0, [reply](int error, std::vector<u8> data) {
+			std::lock_guard<std::mutex> guard(reply->mtx);
+			reply->error = error;
+			reply->data = std::move(data);
+			reply->done = true;
+		});
+		if (sent) {
+			wait.reply = reply;
+			wait.deadline = time_now_d() + NP_TSS_SERVER_TIMEOUT;
+			npTssWaits[__KernelGetCurThread()] = std::move(wait);
+			__KernelWaitCurThread(WAITTYPE_NET, NP_TSS_WAIT_ID, 0, 0, false, "np tss lookup");
+			return hleLogDebug(Log::sceNet, 0, "waiting for the server");
+		}
 	}
-	if (!blob.empty()) {
-		Memory::Memcpy(dataAddr, blob.data(), (u32)blob.size(), "NpLookupTitleSmallStorage");
-	}
-	Memory::WriteUnchecked_U32((u32)blob.size(), contentLengthAddr);
-	return hleLogWarning(Log::sceNet, 0, "%d bytes of TSS data for '%s'", (int)blob.size(), npLookupTitleId.c_str());
+
+	const int length = NpTssDeliver(wait, NpFakeTitleSmallStorage(wait.titleId));
+	return hleLogWarning(Log::sceNet, 0, "%d bytes of stand-in TSS data for '%s'", length, wait.titleId.c_str());
 }
 
 // transId: id returned from sceNpLookupCreateTransactionCtx
-// Nothing here runs in the background, so there is nothing to abort.
+// A lookup that is waiting for the server returns to its caller with nothing written.
 static int sceNpLookupAbortTransaction(s32 transId) {
+	NpTssAbortWaits();
 	return hleLogWarning(Log::sceNet, 0, "UNIMPL");
 }
 

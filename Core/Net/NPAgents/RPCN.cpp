@@ -2253,7 +2253,7 @@ namespace net {
 			if (attached_) {
 				// Notifications, and replies to requests that are not ours, are the matching agent's.
 				const PacketType type = (PacketType)header.request;
-				const bool ours = pending.find(header.uid) != pending.end() || pendingTickets.find(header.uid) != pendingTickets.end();
+				const bool ours = pending.find(header.uid) != pending.end() || pendingTickets.find(header.uid) != pendingTickets.end() || pendingTss.find(header.uid) != pendingTss.end();
 				if (type == PacketType::Notification || (type == PacketType::Reply && !ours)) {
 					const bool ok = attached_->Dispatch(buf);
 					lock.unlock();
@@ -2288,6 +2288,7 @@ namespace net {
 				case CommandType::ResetPassword: retval = ResetPassword_Reply(ctxId, reqId, buf); break;
 				case CommandType::GetNetworkTime: retval = GetNetworkTime_Reply(ctxId, reqId, buf); break;
 				case CommandType::RequestTicket: retval = RequestTicket_Reply(header.uid, buf); break;
+				case CommandType::GetTss: retval = GetTss_Reply(header.uid, buf); break;
 				default: break;
 				}
 
@@ -2986,6 +2987,77 @@ namespace net {
 		}
 		INFO_LOG(Log::sceNet, "Ticket reply: error %d, %d bytes", error, (int)ticket.size());
 		cb(error, std::move(ticket));
+		return error == (u8)ErrorType::NoError;
+	}
+
+	// RPCN GetTss (rpcn cmd_misc.rs, get_tss): the 12-character communication id, the slot as
+	// an s32 and a timestamp as a u64, both little-endian. The server keeps the file as
+	// tss_data/<communication id>-<slot>.tss, and with a timestamp of 0 sends it whatever its
+	// age. The reply is the error byte, the file's time as a u64 LE, and the file as a u32 LE
+	// length + bytes. NotFound (no such file) has no payload.
+	bool RPCN::Auth::GetTss(const SceNpCommunicationId& commId, int slot, NpTssCallback cb) {
+		// Before login the server answers any other command by closing the connection, and
+		// it does the same for a negative slot.
+		if (!connected || !loggedIn || !cb || slot < 0) {
+			return false;
+		}
+		if (strnlen(commId.data, COMMUNICATION_ID_COMID_COMPONENT_SIZE) != COMMUNICATION_ID_COMID_COMPONENT_SIZE || commId.num > 99) {
+			ERROR_LOG(Log::sceNet, "GetTss: not a communication id");
+			return false;
+		}
+		char id[COMMUNICATION_ID_SIZE + 1];
+		snprintf(id, sizeof(id), "%.9s_%02d", commId.data, commId.num);
+
+		Packet packet = Packet();
+		packet.Write(std::vector<u8>(id, id + COMMUNICATION_ID_SIZE));
+		// Packet::Write(u32) and (u64) are big-endian, these are not.
+		for (int i = 0; i < 4; i++) {
+			packet.Write((u8)((u32)slot >> (8 * i)));
+		}
+		for (int i = 0; i < 8; i++) {
+			packet.Write((u8)0);
+		}
+
+		const u64 uid = generate_uid();
+		packet.Pack(CommandType::GetTss, uid);
+		{
+			std::lock_guard<std::mutex> lock(buffer_mutex);
+			pendingTss[uid] = std::move(cb);
+		}
+
+		INFO_LOG(Log::sceNet, "Sending Title Small Storage request for '%s', slot %d", id, slot);
+
+		if (!Send(&packet, 5.0, &cancelled)) {
+			ERROR_LOG(Log::sceNet, "Unable to send the Title Small Storage request");
+			std::lock_guard<std::mutex> lock(buffer_mutex);
+			// If the reply somehow got in first, the callback already ran.
+			return pendingTss.erase(uid) == 0;
+		}
+		return true;
+	}
+	// Called from read_loop with buffer_mutex held.
+	bool RPCN::Auth::GetTss_Reply(u64 uid, RPCNResponse resp) {
+		auto it = pendingTss.find(uid);
+		if (it == pendingTss.end()) {
+			return false;
+		}
+		NpTssCallback cb = std::move(it->second);
+		pendingTss.erase(it);
+
+		int error = resp.error;
+		std::vector<u8> data;
+		if (error == (u8)ErrorType::NoError) {
+			vec_stream stream(resp.data, 1);
+			stream.get<u64>();  // when the file last changed
+			data = stream.get_rawdata();
+			if (stream.is_error()) {
+				ERROR_LOG(Log::sceNet, "Malformed reply to GetTss command");
+				error = (u8)ErrorType::Malformed;
+				data.clear();
+			}
+		}
+		INFO_LOG(Log::sceNet, "Title Small Storage reply: error %d, %d bytes", error, (int)data.size());
+		cb(error, std::move(data));
 		return error == (u8)ErrorType::NoError;
 	}
 

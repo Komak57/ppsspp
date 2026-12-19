@@ -240,6 +240,8 @@ namespace net {
 			int GetWorldInfo_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp);
 			bool RequestTicket(const NpTicketRequest& request, NpTicketCallback cb) override;
 			bool RequestTicket_Reply(u64 uid, RPCNResponse resp);
+			bool GetTss(const SceNpCommunicationId& commId, int slot, NpTssCallback cb) override;
+			bool GetTss_Reply(u64 uid, RPCNResponse resp);
 
 			NPAgentType GetAuthType() const override { return NPAgentType::RPCN; }
 			bool IsLoggedIn() const override { return loggedIn; }
@@ -284,6 +286,7 @@ namespace net {
 
 			std::map<u64, NpCallback> pending;
 			std::map<u64, NpTicketCallback> pendingTickets;  // guarded by buffer_mutex
+			std::map<u64, NpTssCallback> pendingTss;  // guarded by buffer_mutex
 			std::unordered_map<u64, RPCNResponse> notifications;
 		};
 	};
