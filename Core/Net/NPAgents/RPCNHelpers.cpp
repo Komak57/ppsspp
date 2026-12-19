@@ -1,6 +1,7 @@
 //#include "stdafx.h"
 //#include "Emu/Cell/lv2/sys_process.h"
 #include "RPCNHelpers.h"
+#include <cassert>
 #include <Log.h>
 #include <Core/MemMapHelpers.h>
 #include <Core/Config.h>

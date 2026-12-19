@@ -2378,7 +2378,6 @@
     <ClInclude Include="HW\GranularMixer.h">
       <Filter>HW</Filter>
     </ClInclude>
-    <ClInclude Include="np2_structs_generated.h" />
     <ClInclude Include="HLE\NpTypes.h">
       <Filter>HLE</Filter>
     </ClInclude>
@@ -2470,7 +2469,6 @@
       <Filter>Ext\libzip</Filter>
     </None>
     <None Include="..\assets\infra-dns.json" />
-    <None Include="np2_structs.fbs" />
   </ItemGroup>
   <ItemGroup>
     <Text Include="..\ext\sha1\CMakeLists.txt">

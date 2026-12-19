@@ -471,7 +471,6 @@ SOURCES_CXX += \
 	$(EXTDIR)/armips/Parser/Parser.cpp \
 	$(EXTDIR)/armips/Parser/Tokenizer.cpp
 
-INCFLAGS += -I$(EXTDIR)/flatbuffers/include
 INCFLAGS += -I$(EXTDIR)/nanopb
 COREFLAGS += -DPB_ENABLE_MALLOC=1
 

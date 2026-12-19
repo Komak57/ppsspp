@@ -6,6 +6,12 @@
 #include <unordered_map>
 #include <thread>   // For std::thread
 #include <atomic>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+#include <cstring>
 
 #include "Common/CommonTypes.h"
 #include "Common/Net/Resolve.h"
@@ -14,7 +20,6 @@
 #include <Core/Config.h>
 #include "Core/HLE/NpTypes.h"
 #include "Core/HLE/Np2Types.h"
-#include "Core/np2_structs_generated.h"
 #include "Core/Net/HTTPS.h"
 #include "Core/HLE/NpMatching2Cache.h"
 
@@ -188,8 +193,7 @@ public:
 	void Write(u64 data);
 	void Write(std::string data);
 	void Write(const std::vector<u8>& data);
-	void AddCommId(flatbuffers::FlatBufferBuilder* builder, uint8_t* commId);
-	// The same framing, for a payload that is already serialized.
+	// The communication id, the payload's length, then the serialized payload.
 	void AddCommId(const std::vector<u8>& payload, uint8_t* commId);
 
 	void Append(const char* data, int len) {
@@ -306,34 +310,6 @@ public:
 		return com_id;
 	}
 
-	template <typename T>
-	const T* get_flatbuffer()
-	{
-		auto rawdata_vec = get_rawdata();
-
-		if (error)
-			return nullptr;
-
-		if (vec.empty())
-		{
-			error = true;
-			return nullptr;
-		}
-
-		const T* ret = flatbuffers::GetRoot<T>(rawdata_vec.data());
-		flatbuffers::Verifier verifier(rawdata_vec.data(), rawdata_vec.size());
-
-		if (!ret->Verify(verifier))
-		{
-			error = true;
-			return nullptr;
-		}
-
-		aligned_bufs.push_back(std::move(rawdata_vec));
-
-		return ret;
-	}
-
 	// Setters
 
 	//template <typename T>
@@ -354,7 +330,6 @@ public:
 
 protected:
 	std::vector<u8>& vec;
-	std::vector<std::vector<u8>> aligned_bufs;
 	std::size_t i = 0;
 	bool error = false;
 };

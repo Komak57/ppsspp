@@ -437,7 +437,7 @@ include $(BUILD_STATIC_LIBRARY)
 # Next up, Core, GPU, and other core parts shared by headless.
 include $(CLEAR_VARS)
 include $(LOCAL_PATH)/Locals.mk
-LOCAL_WHOLE_STATIC_LIBRARIES += ppsspp_common libchdr lua pugixml mbedtls flatbuffers
+LOCAL_WHOLE_STATIC_LIBRARIES += ppsspp_common libchdr lua pugixml mbedtls
 
 ifeq ($(TARGET_ARCH_ABI),x86_64)
 ARCH_FILES := \
@@ -974,23 +974,7 @@ include $(BUILD_STATIC_LIBRARY)
 # Google Flatbuffers
 include $(CLEAR_VARS)
 include $(LOCAL_PATH)/Locals.mk
-LOCAL_C_INCLUDES := $(LOCAL_PATH)/../../ext/flatbuffers/include $(LOCAL_C_INCLUDES)
-
-FLATBUFFERS_FILES := \
-  $(SRC)/ext/flatbuffers/src/idl_parser.cpp \
-  $(SRC)/ext/flatbuffers/src/idl_gen_text.cpp \
-  $(SRC)/ext/flatbuffers/src/reflection.cpp \
-  $(SRC)/ext/flatbuffers/src/util.cpp \
-  $(SRC)/ext/flatbuffers/src/idl_gen_fbs.cpp \
-  $(SRC)/ext/flatbuffers/src/code_generators.cpp
-
-LOCAL_MODULE := flatbuffers
-LOCAL_SRC_FILES := $(FLATBUFFERS_FILES)
-include $(BUILD_STATIC_LIBRARY)
-
-include $(CLEAR_VARS)
-include $(LOCAL_PATH)/Locals.mk
-LOCAL_STATIC_LIBRARIES += ppsspp_common ppsspp_core libarmips libzstd mbedtls flatbuffers
+LOCAL_STATIC_LIBRARIES += ppsspp_common ppsspp_core libarmips libzstd mbedtls
 
 # These are the files just for ppsspp_jni
 LOCAL_MODULE := ppsspp_jni
@@ -1066,7 +1050,7 @@ endif
 ifeq ($(HEADLESS),1)
   include $(CLEAR_VARS)
   include $(LOCAL_PATH)/Locals.mk
-  LOCAL_STATIC_LIBRARIES += ppsspp_common ppsspp_core libarmips libzstd mbedtls flatbuffers
+  LOCAL_STATIC_LIBRARIES += ppsspp_common ppsspp_core libarmips libzstd mbedtls
 
   # Android 5.0 requires PIE for executables.  Only supported on 4.1+, but this is testing anyway.
   LOCAL_CFLAGS += -fPIE
@@ -1088,7 +1072,7 @@ endif
 ifeq ($(UNITTEST),1)
   include $(CLEAR_VARS)
   include $(LOCAL_PATH)/Locals.mk
-  LOCAL_STATIC_LIBRARIES += ppsspp_common ppsspp_core libarmips libzstd mbedtls flatbuffers
+  LOCAL_STATIC_LIBRARIES += ppsspp_common ppsspp_core libarmips libzstd mbedtls
 
   # Android 5.0 requires PIE for executables.  Only supported on 4.1+, but this is testing anyway.
   LOCAL_CFLAGS += -fPIE
