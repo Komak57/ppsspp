@@ -344,7 +344,6 @@ static HLEHelperThread *accessThread = nullptr;
 static bool accessThreadFinished = true;
 static const char *accessThreadState = "initial";
 static int lastSaveStateVersion = -1;
-static int netParamLatestId = 1;
 
 // Guest-side worker stub for the netparam registry transactions, created
 // execute-once via __CreateHLEFunc. Layout of the 256-byte kernel block:
@@ -1170,7 +1169,7 @@ static int sceUtilityGetNetParam(int id, int param, u32 dataAddr) {
 		WARN_LOG_REPORT_ONCE(getnetparam_early, Log::sceNet, "sceUtilityGetNetParam called before initializing netApctl!");
 	}
 
-	const NetApctlConfig *conf = NetApctlGetConf(id == 0 ? netParamLatestId : id);
+	const NetApctlConfig *conf = NetApctlGetConf(id);  // 0 = the latest
 	if (!conf)
 		return hleLogWarning(Log::sceUtility, SCE_ERROR_NETPARAM_BAD_NETCONF, "no such net config (id=%d)", id);
 
@@ -1190,16 +1189,17 @@ static int sceUtilityGetNetParam(int id, int param, u32 dataAddr) {
 		Memory::MemcpyUnchecked(dataAddr, strBuf, APCTL_SSID_MAXLEN);
 		NotifyMemInfo(MemBlockFlags::WRITE, dataAddr, APCTL_SSID_MAXLEN, "UtilityGetNetParam");
 		break;
-	case PSP_NETPARAM_SECURE:  // OFW key: auth_proto - always 0 (open); no security checks here
+	case PSP_NETPARAM_SECURE:  // OFW key: auth_proto - from the saved connection; no security checks here
 		if (!Memory::IsValidRange(dataAddr, 4))
 			return hleLogError(Log::sceNet, -1, "invalid arg");
 		Memory::WriteUnchecked_U32(conf->auth_proto, dataAddr);
 		NotifyMemInfo(MemBlockFlags::WRITE, dataAddr, 4, "UtilityGetNetParam");
 		break;
-	case PSP_NETPARAM_WEPKEY:  // OFW key: wep_key (bin 13) - empty, auth_proto is open
+	case PSP_NETPARAM_WEPKEY:  // OFW key: wep_key (bin 13) - the saved key's bytes, write size kept at 5
 		if (!Memory::IsValidRange(dataAddr, 5))
 			return hleLogError(Log::sceNet, -1, "invalid arg");
-		Memory::MemcpyUnchecked(dataAddr, strBuf, 5);  // zeros
+		memcpy(strBuf, conf->wep_key.data(), std::min(conf->wep_key.size(), (size_t)5));
+		Memory::MemcpyUnchecked(dataAddr, strBuf, 5);
 		NotifyMemInfo(MemBlockFlags::WRITE, dataAddr, 5, "UtilityGetNetParam");
 		break;
 	case PSP_NETPARAM_IS_STATIC_IP:  // OFW key: how_to_set_ip - 0=DHCP (the host's lease is our lease)
@@ -1289,7 +1289,7 @@ static int sceUtilityGetNetParam(int id, int param, u32 dataAddr) {
 		NotifyMemInfo(MemBlockFlags::WRITE, dataAddr, 4, "UtilityGetNetParam");
 		break;
 	case PSP_NETPARAM_8021X_AUTH_TYPE:  // OFW key: auth_8021x_type - none
-	case PSP_NETPARAM_WPA_TYPE:         // OFW key: wpa_key_type - unused (auth_proto is open)
+	case PSP_NETPARAM_WPA_TYPE:         // OFW key: wpa_key_type - meaning unknown, 0
 	case PSP_NETPARAM_BROWSER:          // OFW key: browser_flag - no hotspot login
 	case PSP_NETPARAM_WIFI_CONFIG:      // OFW key: wifisvc_config - no Wi-Fi service
 		if (!Memory::IsValidRange(dataAddr, 4))
@@ -1297,10 +1297,11 @@ static int sceUtilityGetNetParam(int id, int param, u32 dataAddr) {
 		Memory::WriteUnchecked_U32(0, dataAddr);
 		NotifyMemInfo(MemBlockFlags::WRITE, dataAddr, 4, "UtilityGetNetParam");
 		break;
-	case PSP_NETPARAM_WPA_KEY:  // OFW key: wpa_key (bin 64) - empty
+	case PSP_NETPARAM_WPA_KEY:  // OFW key: wpa_key (bin 64) - the saved key's bytes, write size kept at 63
 		if (!Memory::IsValidRange(dataAddr, 63))
 			return hleLogError(Log::sceNet, -1, "invalid arg");
-		Memory::MemcpyUnchecked(dataAddr, strBuf, 63);  // zeros
+		memcpy(strBuf, conf->wpa_key.data(), std::min(conf->wpa_key.size(), (size_t)63));
+		Memory::MemcpyUnchecked(dataAddr, strBuf, 63);
 		NotifyMemInfo(MemBlockFlags::WRITE, dataAddr, 63, "UtilityGetNetParam");
 		break;
 	default:
@@ -1319,7 +1320,9 @@ static int sceUtilityGetNetParam(int id, int param, u32 dataAddr) {
 static int sceUtilityGetNetParamLatestID(u32 idAddr) {
 	DEBUG_LOG(Log::sceUtility, "sceUtilityGetNetParamLatestID(%08x)", idAddr);
 	// This function is saving the last net param ID (non-zero ID?) and not the number of net configurations.
-	Memory::WriteOrException_U32(netParamLatestId, idAddr);
+	// The persisted latest_id; 1 until a connection has succeeded, as before.
+	const int latest = NetApctlGetLatestConf();
+	Memory::WriteOrException_U32(latest > 0 ? latest : 1, idAddr);
 
 	return 0;
 }

@@ -29,6 +29,7 @@
   <ItemGroup>
     <ClCompile Include="AdhocServerScreen.cpp" />
     <ClCompile Include="InfraServerScreen.cpp" />
+    <ClCompile Include="NetConnectionsScreen.cpp" />
     <ClCompile Include="Background.cpp" />
     <ClCompile Include="BackgroundAudio.cpp" />
     <ClCompile Include="BaseScreens.cpp" />
@@ -91,6 +92,7 @@
   <ItemGroup>
     <ClInclude Include="AdhocServerScreen.h" />
     <ClInclude Include="InfraServerScreen.h" />
+    <ClInclude Include="NetConnectionsScreen.h" />
     <ClInclude Include="AudioCommon.h" />
     <ClInclude Include="Background.h" />
     <ClInclude Include="BackgroundAudio.h" />

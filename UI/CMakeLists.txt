@@ -27,6 +27,8 @@ list(APPEND UISource
 	AdhocServerScreen.cpp
 	InfraServerScreen.h
 	InfraServerScreen.cpp
+	NetConnectionsScreen.h
+	NetConnectionsScreen.cpp
 	BackgroundAudio.h
 	BackgroundAudio.cpp
 	Background.h

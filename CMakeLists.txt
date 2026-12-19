@@ -1296,6 +1296,7 @@ set(NativeAssets
 	assets/compat.ini
 	assets/adhoc-servers.json
 	assets/infra-dns.json
+	assets/dns-servers.json
 	assets/gamecontrollerdb.txt
 	assets/langregion.ini
 	assets/ppge_atlas.zim

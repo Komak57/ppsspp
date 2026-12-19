@@ -1,13 +1,15 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "Common/CommonTypes.h"
 
 // TODO: move sceNetApctl here
 
-// A generated PSP net config ("connection"). On OFW these were authored in the
-// VSH network settings and stored in the registry.
+// A game-visible PSP net config ("connection"). On OFW these were authored in
+// the VSH network settings and stored in the registry; here they come from the
+// saved connections (g_Config.vNetConnections), linked to a host adapter.
 //
 // Field groups relative to the OFW schema:
 //   KEEP        - stored on OFW, still real here.
@@ -15,7 +17,7 @@
 //                 kept so games reading them see a plausible record.
 //   SYNTHESIZE  - captured from the live adapter at generation time.
 //   RESERVE     - games can read these; kept empty/off for future use.
-// Dropped outright: wep/wpa/802.1X/wifisvc/bt/at/phone (host-owned or dead tech).
+// Dropped outright: 802.1X/wifisvc/bt/at/phone (dead tech).
 struct NetApctlConfig {
 	// KEEP
 	std::string cnf_name;
@@ -25,7 +27,9 @@ struct NetApctlConfig {
 	std::string secondary_dns;
 	// AUTHENTIC
 	std::string ssid;           // mirrors the adapter name
-	int auth_proto = 0;         // 0 = open; no security checks are performed
+	int auth_proto = 0;         // from the saved connection; no security checks are performed
+	std::string wep_key;
+	std::string wpa_key;
 	int version = 2;            // WPA-era record revision
 	// SYNTHESIZE
 	int how_to_set_ip = 0;      // 0 = DHCP (the host's lease is our "lease")
@@ -41,12 +45,18 @@ struct NetApctlConfig {
 	u32 rawIp = 0;              // network byte order
 	u32 rawNetmask = 0;
 	u32 rawGateway = 0;         // 0 = unknown (fabricate .1 when reporting)
+	std::string hostPrimaryDns;    // the host's own DNS servers, empty if unknown.
+	std::string hostSecondaryDns;  // Only used to prefill saved connections.
+	bool hostMissing = false;      // The saved adapter is gone; this is Auto's pick instead.
 };
 
-// Regenerates the config list from the host's adapters (called at
-// sceNetApctlInit). Always yields at least one entry: with no usable adapter
-// the legacy fallback config (defaultNetConfigName/defaultNetSSID, addressing
-// via getLocalIp guessing) is synthesized so behavior never regresses.
+// Builds the config list from the host's adapters, as NetApctlGenerateConfigs
+// does, without installing it (the UI uses it to prefill saved connections).
+std::vector<NetApctlConfig> NetApctlEnumerateHostConfigs();
+
+// Rebuilds the game-visible list (called at sceNetApctlInit and by the netconf
+// dialog): the saved connections in order, ids 1..N, each linked to its host
+// adapter as of now. With nothing saved, one unsaved entry from the Auto pick.
 void NetApctlGenerateConfigs();
 
 int NetApctlConfCount();
@@ -55,10 +65,19 @@ int NetApctlConfCount();
 // latest-used id. Returns nullptr when the config doesn't exist.
 const NetApctlConfig *NetApctlGetConf(int confId);
 
-// Session-only "last used" tracking (the OFW stored latest_id in the registry).
-// 0 = nothing picked yet this session.
+// The last connection that reached "got IP" (the OFW's latest_id), persisted
+// in g_Config.iNetConfigLatest. 0 = none yet.
 void NetApctlSetLatestConf(int confId);
 int NetApctlGetLatestConf();
+
+// Netconf auto-connect (g_Config.bNetAutoConnect): on after any successful
+// connection, off after any connection failure we can detect. Saves the config
+// when it changes. How hardware handles this is still to be confirmed.
+void NetApctlSetAutoConnect(bool on, const char *reason);
+
+// The connection problems we can detect for a config: its saved adapter is
+// gone, or the adapter it uses has no IPv4 address. nullptr if none.
+const char *NetApctlConfProblem(const NetApctlConfig &conf);
 
 enum {
 	PSP_NET_APCTL_STATE_DISCONNECTED = 0,

@@ -899,6 +899,17 @@ void __NetApctlCallbacks()
 		case PSP_NET_APCTL_EVENT_GET_IP:
 			newState = PSP_NET_APCTL_STATE_GOT_IP;
 			NetApctl_InitInfo(netApctlInfoId);
+			// The game still gets GOT_IP either way; this only decides the latest
+			// config (OFW latest_id) and netconf auto-connect.
+			if (const NetApctlConfig *conf = NetApctlGetConf(netApctlInfoId)) {
+				if (const char *problem = NetApctlConfProblem(*conf)) {
+					WARN_LOG(Log::sceNet, "Net config %d ('%s') connected without a usable adapter (%s)", netApctlInfoId, conf->cnf_name.c_str(), problem);
+					NetApctlSetAutoConnect(false, problem);
+				} else {
+					NetApctlSetLatestConf(netApctlInfoId);
+					NetApctlSetAutoConnect(true, "connected");
+				}
+			}
 			break;
 
 		case PSP_NET_APCTL_EVENT_DISCONNECT_REQUEST:
@@ -1752,8 +1763,19 @@ void NetApctlInfo::UpdateFromApctl(const SceNetApctlInfoInternal &info) {
 	sockaddr_in sockAddr{};
 	if (::inet_pton(AF_INET, info.ip, &sockAddr.sin_addr) == 1)
 		localAddr.store(sockAddr.sin_addr.s_addr);
-	if (netInfo.localAddr == INADDR_ANY)
-		WARN_LOG(Log::sceNet, "null-ip detected");
+	if (localAddr.load() == INADDR_ANY) {
+		// The net config had no usable address: its adapter has no IPv4 address (or was not
+		// found), or a manual address does not parse. The socket layer needs the console's
+		// address (the source of a type-6 connect, the own-address rule of the peer registry,
+		// the address in the server keep-alive), so take the host's.
+		sockaddr_in host{};
+		if (getLocalIp(&host) == 0 && host.sin_addr.s_addr != INADDR_ANY) {
+			localAddr.store(host.sin_addr.s_addr);
+			WARN_LOG(Log::sceNet, "Net config has no usable IP address ('%s'): using the host's, %s", info.ip, ip2str(host.sin_addr).c_str());
+		} else {
+			WARN_LOG(Log::sceNet, "Net config has no usable IP address ('%s') and the host reports none", info.ip);
+		}
+	}
 	localPort.store(SCE_SIGN_PORT);
 	
 	if (::inet_pton(AF_INET, info.subNetMask, &sockAddr.sin_addr) == 1)

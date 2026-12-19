@@ -1070,6 +1070,8 @@ static const ConfigSetting networkSettings[] = {
 	// migrate away on first visit - same cleanup the adhoc screen does.
 	ConfigSetting("infraServerList", SETTING(g_Config, vCustomInfraServerList), &emptyList, CfgFlag::DEFAULT),
 	ConfigSetting("InfraServerListUrl", SETTING(g_Config, sInfraServerListUrl), "", CfgFlag::DEFAULT),  // URL for the public infra server list. Empty = bundled asset. Can be a local path.
+	ConfigSetting("NetConfigLatest", SETTING(g_Config, iNetConfigLatest), 0, CfgFlag::DEFAULT),
+	ConfigSetting("NetAutoConnect", SETTING(g_Config, bNetAutoConnect), true, CfgFlag::DEFAULT),
 	ConfigSetting("PSNNPID", SETTING(g_Config, sInfraNpId), &DefaultInfrastructureUsername, CfgFlag::PER_GAME),
 	ConfigSetting("PSNPassword", SETTING(g_Config, sInfraPassword), "", CfgFlag::PER_GAME),
 	ConfigSetting("PSNToken", SETTING(g_Config, sInfraToken), "", CfgFlag::PER_GAME),
@@ -1315,6 +1317,71 @@ void Config::ReadAllSettings(const IniFile &iniFile) {
 	}
 }
 
+static std::string NetConnectionSectionName(int index) {
+	return StringFromFormat("NetConnection%d", index + 1);
+}
+
+static void LoadNetConnections(const IniFile &iniFile, std::vector<NetConnectionConfig> *connections) {
+	connections->clear();
+	for (int i = 0; i < MAX_NET_CONNECTIONS; i++) {
+		const Section *section = iniFile.GetSection(NetConnectionSectionName(i));
+		if (!section) {
+			continue;
+		}
+		NetConnectionConfig conn;
+		bool manualDNS = false;
+		bool useProxy = false;
+		section->Get("Adapter", &conn.adapter);
+		section->Get("Name", &conn.cnf_name);
+		section->Get("SSID", &conn.ssid);
+		section->Get("AuthProto", &conn.auth_proto);
+		section->Get("WEPKey", &conn.wep_key);
+		section->Get("WPAKey", &conn.wpa_key);
+		section->Get("HowToSetIP", &conn.how_to_set_ip);
+		section->Get("IPAddress", &conn.ip_address);
+		section->Get("Netmask", &conn.netmask);
+		section->Get("DefaultRoute", &conn.default_route);
+		section->Get("ManualDNS", &manualDNS);
+		section->Get("PrimaryDNS", &conn.primary_dns);
+		section->Get("SecondaryDNS", &conn.secondary_dns);
+		section->Get("UseProxy", &useProxy);
+		section->Get("ProxyServer", &conn.http_proxy_server);
+		section->Get("ProxyPort", &conn.http_proxy_port);
+		conn.dns_flag = manualDNS ? 1 : 0;
+		conn.http_proxy_flag = useProxy ? 1 : 0;
+		connections->push_back(std::move(conn));
+	}
+}
+
+static void SaveNetConnections(IniFile &iniFile, const std::vector<NetConnectionConfig> &connections) {
+	for (int i = 0; i < MAX_NET_CONNECTIONS; i++) {
+		const std::string name = NetConnectionSectionName(i);
+		if (i >= (int)connections.size()) {
+			iniFile.DeleteSection(name);
+			continue;
+		}
+		const NetConnectionConfig &conn = connections[i];
+		Section *section = iniFile.GetOrCreateSection(name);
+		section->Clear();
+		section->Set("Adapter", conn.adapter);
+		section->Set("Name", conn.cnf_name);
+		section->Set("SSID", conn.ssid);
+		section->Set("AuthProto", conn.auth_proto);
+		section->Set("WEPKey", conn.wep_key);
+		section->Set("WPAKey", conn.wpa_key);
+		section->Set("HowToSetIP", conn.how_to_set_ip);
+		section->Set("IPAddress", conn.ip_address);
+		section->Set("Netmask", conn.netmask);
+		section->Set("DefaultRoute", conn.default_route);
+		section->Set("ManualDNS", conn.dns_flag != 0);
+		section->Set("PrimaryDNS", conn.primary_dns);
+		section->Set("SecondaryDNS", conn.secondary_dns);
+		section->Set("UseProxy", conn.http_proxy_flag != 0);
+		section->Set("ProxyServer", conn.http_proxy_server);
+		section->Set("ProxyPort", conn.http_proxy_port);
+	}
+}
+
 std::string Config::GetConfigAsString() {
 	Config::Save("beforecopy");
 	std::string temp;
@@ -1420,6 +1487,12 @@ void Config::Load(const char *iniFileName, const char *controllerIniFilename) {
 	const Section *hostOverrideSetting = iniFile.GetOrCreateSection("HostAliases");
 	// TODO: relocate me before PR
 	mHostToAlias = hostOverrideSetting->ToMap();
+
+	LoadNetConnections(iniFile, &vNetConnections);
+	// With nothing saved, games see one generated connection (id 1).
+	if (iNetConfigLatest < 0 || iNetConfigLatest > std::max((int)vNetConnections.size(), 1)) {
+		iNetConfigLatest = 0;
+	}
 
 	// Load post process shader names
 	vPostShaderNames.clear();
@@ -1539,6 +1612,8 @@ bool Config::Save(const char *saveReason) {
 		for (auto& it : mHostToAlias) {
 			hostOverrideSetting->Set(it.first.c_str(), it.second.c_str());
 		}
+
+		SaveNetConnections(iniFile, vNetConnections);
 
 		Section *control = iniFile.GetOrCreateSection("Control");
 		control->Delete("DPadRadius");

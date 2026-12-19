@@ -1003,6 +1003,7 @@ LOCAL_SRC_FILES := \
   $(SRC)/UI/TabbedDialogScreen.cpp \
   $(SRC)/UI/AdhocServerScreen.cpp \
   $(SRC)/UI/InfraServerScreen.cpp \
+  $(SRC)/UI/NetConnectionsScreen.cpp \
   $(SRC)/UI/SimpleDialogScreen.cpp \
   $(SRC)/UI/MemStickScreen.cpp \
   $(SRC)/UI/IAPScreen.cpp \

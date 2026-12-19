@@ -1,0 +1,29 @@
+{
+	"comment": "Public DNS servers offered when editing a network connection's DNS settings. Same shape as adhoc-servers.json. PS Rewired is added from infra-dns.json's default. A user-editable copy is placed in PSP/SYSTEM/dns-servers.json on the memory stick.",
+	"servers": [
+		{
+			"name": "Google",
+			"host": "8.8.8.8",
+			"web": "https://developers.google.com/speed/public-dns",
+			"description": "Google Public DNS"
+		},
+		{
+			"name": "Google (secondary)",
+			"host": "8.8.4.4",
+			"web": "https://developers.google.com/speed/public-dns",
+			"description": "Google Public DNS"
+		},
+		{
+			"name": "Cloudflare",
+			"host": "1.1.1.1",
+			"web": "https://one.one.one.one/",
+			"description": "Cloudflare DNS resolver"
+		},
+		{
+			"name": "Cloudflare (secondary)",
+			"host": "1.0.0.1",
+			"web": "https://one.one.one.one/",
+			"description": "Cloudflare DNS resolver"
+		}
+	]
+}

@@ -156,6 +156,9 @@
     <ClCompile Include="AdhocServerScreen.cpp">
       <Filter>Screens</Filter>
     </ClCompile>
+    <ClCompile Include="NetConnectionsScreen.cpp">
+      <Filter>Screens</Filter>
+    </ClCompile>
     <ClCompile Include="GameBrowser.cpp">
       <Filter>Views</Filter>
     </ClCompile>
@@ -311,6 +314,9 @@
       <Filter>Screens</Filter>
     </ClInclude>
     <ClInclude Include="AdhocServerScreen.h">
+      <Filter>Screens</Filter>
+    </ClInclude>
+    <ClInclude Include="NetConnectionsScreen.h">
       <Filter>Screens</Filter>
     </ClInclude>
     <ClInclude Include="ImDebugger\ImCommand.h">
