@@ -1456,6 +1456,12 @@
     <ClCompile Include="Net\HTTPS.cpp">
       <Filter>Net</Filter>
     </ClCompile>
+    <ClCompile Include="Net\InetDropLog.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
+    <ClCompile Include="Net\InetFrame.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
     <ClCompile Include="Net\Buffer.cpp">
       <Filter>Net</Filter>
     </ClCompile>
@@ -2412,6 +2418,12 @@
       <Filter>Net</Filter>
     </ClInclude>
     <ClInclude Include="Net\HTTPS.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\InetDropLog.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\InetFrame.h">
       <Filter>Net</Filter>
     </ClInclude>
     <ClInclude Include="Net\Buffer.h">

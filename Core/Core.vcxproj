@@ -563,6 +563,8 @@
     <ClCompile Include="HLE\NpMatching2Cache.cpp" />
     <ClCompile Include="Net\NPAgent.cpp" />
     <ClCompile Include="Net\InfraServerList.cpp" />
+    <ClCompile Include="Net\InetDropLog.cpp" />
+    <ClCompile Include="Net\InetFrame.cpp" />
     <ClCompile Include="Net\NPAgents\PSN.cpp" />
     <ClCompile Include="Net\NPAgents\FakePSN.cpp" />
     <ClCompile Include="Net\NPAgents\RPCN.cpp" />
@@ -1112,6 +1114,8 @@
     <ClInclude Include="Net\HTTPS.h" />
     <ClInclude Include="Net\NPAgent.h" />
     <ClInclude Include="Net\InfraServerList.h" />
+    <ClInclude Include="Net\InetDropLog.h" />
+    <ClInclude Include="Net\InetFrame.h" />
     <ClInclude Include="HLE\NpMatching2Cache.h" />
     <ClInclude Include="Net\SignalingHandler.h" />
     <ClInclude Include="Replay.h" />

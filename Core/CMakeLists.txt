@@ -722,6 +722,10 @@ add_library(Core STATIC
 	Net/NPAgent.cpp
 	Net/InfraServerList.h
 	Net/InfraServerList.cpp
+	Net/InetDropLog.h
+	Net/InetDropLog.cpp
+	Net/InetFrame.h
+	Net/InetFrame.cpp
 	Net/NPAgents/RPCN.h
 	Net/NPAgents/RPCN.cpp
 	Net/NPAgents/RPCNHelpers.h
