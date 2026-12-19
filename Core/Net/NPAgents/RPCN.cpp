@@ -1921,7 +1921,10 @@ namespace net {
 		if (req->userBinAttrNum && req->userBinAttr.IsValid())
 		{
 			std::vector<np2::Ref<np2_structs_BinAttr>> davec;
-			for (u32 i = 0; i < req->userBinAttrNum; i++)
+			// Only the first is sent, as the firmware does (np_matching2.prx 0x13024 writes one
+			// attribute, tag 0x5f). The server drops the connection over a second one
+			// (rpcn cmd_session.rs req_set_userinfo).
+			for (u32 i = 0; i < req->userBinAttrNum && i < 1; i++)
 			{
 				auto bin = CreateBinAttr(builder, req->userBinAttr[i].id, builder.CreateVector(Memory::GetPointerUnchecked(req->userBinAttr[i].ptr.ptr), req->userBinAttr[i].size));
 				davec.push_back(bin);
