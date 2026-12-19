@@ -156,6 +156,14 @@ void NpPrint(const NpUserInfoList &list) {
 	}
 }
 
+void NpPrint(const NpRoomMemberDataExternalList &list) {
+	INFO_LOG(Log::Matching, "NpRoomMemberDataExternalList: %d members", (int)list.members.size());
+	for (const NpRoomMemberDataExternal &member : list.members) {
+		INFO_LOG(Log::Matching, " - npId: %s, onlineName: %s, joined %llu, role %d", member.userInfo.npId.ToString().c_str(),
+			member.userInfo.hasOnlineName ? member.userInfo.onlineName.data : "(none)", (unsigned long long)member.joinDate, member.role);
+	}
+}
+
 void NpPrint(const NpRoomMessageSend &send) {
 	INFO_LOG(Log::Matching, "NpRoomMessageSend:");
 	INFO_LOG(Log::Matching, "kind: %d", (int)send.kind);
@@ -247,6 +255,24 @@ SceNpMatching2RoomMemberId NpMatching2Cache::GetOwnerId(SceNpMatching2RoomId roo
 	std::lock_guard<std::mutex> lock(mtx_);
 	auto it = rooms_.find(roomId);
 	return it == rooms_.end() ? 0 : it->second.data.ownerId;
+}
+
+void NpMatching2Cache::SetSignalingOptions(SceNpMatching2RoomId roomId, const SceNpMatching2SignalingOptions &options) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	Room &entry = rooms_[roomId];
+	entry.data.roomId = roomId;
+	entry.hasSignalingOptions = true;
+	entry.signalingOptions = options;
+}
+
+bool NpMatching2Cache::GetSignalingOptions(SceNpMatching2RoomId roomId, SceNpMatching2SignalingOptions *options) {
+	std::lock_guard<std::mutex> lock(mtx_);
+	auto it = rooms_.find(roomId);
+	if (it == rooms_.end() || !it->second.hasSignalingOptions) {
+		return false;
+	}
+	*options = it->second.signalingOptions;
+	return true;
 }
 
 // ---- Passwords ----
@@ -430,9 +456,8 @@ void NpMatching2Cache::CopyUserInfo(const NpUserInfo &h, SceNpUserInfo2 *sce, bo
 }
 
 // The list is always a valid structure, an empty one included: a game reads its count without
-// looking at the pointer first (PixelJunk Monsters). The layout of an entry follows Np2Types.h
-// and has not been checked against the firmware's parser (np_matching2.prx 0x1432c), and only
-// the first room a user is in fits in it.
+// looking at the pointer first (PixelJunk Monsters). The entries are as the firmware's parser
+// leaves them (np_matching2.prx 0x1432c, 0x76f4): one array, each entry also pointing to the next.
 u32 NpMatching2Cache::CopyUserInfoList(const NpUserInfoList &h, bool includeOnlineName, bool includeAvatarUrl) {
 	auto sce = NpAlloc<SceNpMatching2GetUserInfoListResponse>();
 	if (!sce.IsValid())
@@ -441,30 +466,67 @@ u32 NpMatching2Cache::CopyUserInfoList(const NpUserInfoList &h, bool includeOnli
 	if (h.users.empty())
 		return sce.ptr;
 
-	sce->userInfo = NpAlloc<PSPList<SceNpMatching2UserInfo>>(sce->userInfoNum);
+	static_assert(sizeof(SceNpMatching2UserInfo) == 0x40, "SceNpMatching2UserInfo is 0x40 bytes");
+	sce->userInfo = NpAlloc<SceNpMatching2UserInfo>(sce->userInfoNum);
 	for (u32 i = 0; i < sce->userInfoNum; i++) {
 		const NpUserInfoEntry &user = h.users[i];
 		auto entry = sce->userInfo + i;
 		if (i + 1 < sce->userInfoNum)
 			entry->next = sce->userInfo + (i + 1);
-		CopyUserInfo(user.userInfo, &entry->data.userInfo, includeOnlineName, includeAvatarUrl);
+		CopyUserInfo(user.userInfo, &entry->userInfo, includeOnlineName, includeAvatarUrl);
 		if (!user.userBinAttr.empty()) {
-			entry->data.userBinAttrNum = (u32)user.userBinAttr.size();
-			entry->data.userBinAttr = NpAlloc<SceNpMatching2BinAttr>(entry->data.userBinAttrNum);
-			for (u32 a = 0; a < entry->data.userBinAttrNum; a++) {
-				CopyBinAttr(user.userBinAttr[a], entry->data.userBinAttr + a);
+			entry->userBinAttrNum = (u32)user.userBinAttr.size();
+			entry->userBinAttr = NpAlloc<SceNpMatching2BinAttr>(entry->userBinAttrNum);
+			for (u32 a = 0; a < entry->userBinAttrNum; a++) {
+				CopyBinAttr(user.userBinAttr[a], entry->userBinAttr + a);
 			}
 		}
-		entry->data.joinedSessionInfoNum = (u32)user.joinedSessions.size();
 		if (!user.joinedSessions.empty()) {
-			const NpJoinedSession &session = user.joinedSessions[0];
-			entry->data.joinedSessionInfo.sessionType = session.sessionType;
-			entry->data.joinedSessionInfo.serverId = session.serverId;
-			entry->data.joinedSessionInfo.worldId = session.worldId;
-			entry->data.joinedSessionInfo.lobbyId = session.lobbyId;
-			entry->data.joinedSessionInfo.roomId = session.roomId;
-			entry->data.joinedSessionInfo.joinDate.tick = session.joinDate;
+			entry->joinedSessionInfoNum = (u32)user.joinedSessions.size();
+			entry->joinedSessionInfo = NpAlloc<SceNpMatching2JoinedSessionInfo>(entry->joinedSessionInfoNum);
+			for (u32 s = 0; s < entry->joinedSessionInfoNum; s++) {
+				const NpJoinedSession &session = user.joinedSessions[s];
+				auto out = entry->joinedSessionInfo + s;
+				out->sessionType = session.sessionType;
+				out->serverId = session.serverId;
+				out->worldId = session.worldId;
+				out->lobbyId = session.lobbyId;
+				out->roomId = session.roomId;
+				out->joinDate.tick = session.joinDate;
+			}
 		}
+	}
+	return sce.ptr;
+}
+
+// np_matching2.prx 0x93a8, 0x9fb4: the members are one array, each entry also pointing to the
+// next, and a room with nobody listed has a null array and a count of 0. The firmware frees all
+// of it when the callback returns (0x94d8); ours stays in np_memory like every other reply.
+u32 NpMatching2Cache::CopyRoomMemberDataExternalList(const NpRoomMemberDataExternalList &h, bool includeOnlineName, bool includeAvatarUrl) {
+	auto sce = NpAlloc<SceNpMatching2GetRoomMemberDataExternalListResponse>();
+	if (!sce.IsValid()) {
+		return 0;
+	}
+	if (h.members.empty()) {
+		return sce.ptr;
+	}
+	static_assert(sizeof(SceNpMatching2RoomMemberDataExternal) == 0x40, "SceNpMatching2RoomMemberDataExternal is 0x40 bytes");
+	const u32 num = (u32)h.members.size();
+	auto members = NpAlloc<SceNpMatching2RoomMemberDataExternal>(num);
+	if (!members.IsValid()) {
+		return sce.ptr;
+	}
+	sce->roomMemberDataExternal = members;
+	sce->roomMemberDataExternalNum = num;
+	for (u32 i = 0; i < num; i++) {
+		const NpRoomMemberDataExternal &member = h.members[i];
+		auto entry = members + i;
+		if (i + 1 < num) {
+			entry->next = members + (i + 1);
+		}
+		CopyUserInfo(member.userInfo, &entry->userInfo, includeOnlineName, includeAvatarUrl);
+		entry->joinDate.tick = member.joinDate;
+		entry->role = member.role;
 	}
 	return sce.ptr;
 }

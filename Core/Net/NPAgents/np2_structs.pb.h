@@ -762,7 +762,8 @@ typedef struct _np2_structs_RoomMemberDataExternal {
 } np2_structs_RoomMemberDataExternal;
 
 typedef struct _np2_structs_GetRoomMemberDataExternalListResponse {
-    pb_callback_t members;
+    pb_size_t members_count;
+    struct _np2_structs_RoomMemberDataExternal *members;
 } np2_structs_GetRoomMemberDataExternalListResponse;
 
 
@@ -861,7 +862,7 @@ extern "C" {
 #define np2_structs_SearchJoinRoomGUIRequest_init_default {0, NULL, 0, NULL}
 #define np2_structs_MatchingSearchJoinRoomInfo_init_default {false, np2_structs_MatchingRoomStatus_init_default, 0, NULL}
 #define np2_structs_RoomMemberDataExternal_init_default {false, np2_structs_UserInfo_init_default, 0, false, np2_structs_uint8_init_default}
-#define np2_structs_GetRoomMemberDataExternalListResponse_init_default {{{NULL}, NULL}}
+#define np2_structs_GetRoomMemberDataExternalListResponse_init_default {0, NULL}
 #define np2_structs_uint8_init_zero              {0}
 #define np2_structs_uint16_init_zero             {0}
 #define np2_structs_SignalingAddr_init_zero      {NULL, false, np2_structs_uint16_init_zero}
@@ -952,7 +953,7 @@ extern "C" {
 #define np2_structs_SearchJoinRoomGUIRequest_init_zero {0, NULL, 0, NULL}
 #define np2_structs_MatchingSearchJoinRoomInfo_init_zero {false, np2_structs_MatchingRoomStatus_init_zero, 0, NULL}
 #define np2_structs_RoomMemberDataExternal_init_zero {false, np2_structs_UserInfo_init_zero, 0, false, np2_structs_uint8_init_zero}
-#define np2_structs_GetRoomMemberDataExternalListResponse_init_zero {{{NULL}, NULL}}
+#define np2_structs_GetRoomMemberDataExternalListResponse_init_zero {0, NULL}
 
 /* Field tags (for use in manual encoding/decoding) */
 #define np2_structs_uint8_value_tag              1
@@ -2116,8 +2117,8 @@ X(a, STATIC,   OPTIONAL, MESSAGE,  role,              3)
 #define np2_structs_RoomMemberDataExternal_role_MSGTYPE np2_structs_uint8
 
 #define np2_structs_GetRoomMemberDataExternalListResponse_FIELDLIST(X, a) \
-X(a, CALLBACK, REPEATED, MESSAGE,  members,           1)
-#define np2_structs_GetRoomMemberDataExternalListResponse_CALLBACK pb_default_field_callback
+X(a, POINTER,  REPEATED, MESSAGE,  members,           1)
+#define np2_structs_GetRoomMemberDataExternalListResponse_CALLBACK NULL
 #define np2_structs_GetRoomMemberDataExternalListResponse_DEFAULT NULL
 #define np2_structs_GetRoomMemberDataExternalListResponse_members_MSGTYPE np2_structs_RoomMemberDataExternal
 

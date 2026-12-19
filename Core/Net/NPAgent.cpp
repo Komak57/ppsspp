@@ -537,6 +537,10 @@ namespace net {
 		WARN_LOG(Log::Matching, "UNIMPLEMENTED");
 		return 0;
 	}
+	int NPAgent::GetRoomMemberDataExternalList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2RoomId roomId) {
+		WARN_LOG(Log::Matching, "UNIMPLEMENTED");
+		return SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE;
+	}
 	int NPAgent::PingRoomOwner(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2RoomId room_id) {
 		WARN_LOG(Log::Matching, "UNIMPLEMENTED");
 		return 0;

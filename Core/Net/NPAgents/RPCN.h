@@ -183,6 +183,8 @@ namespace net {
 			int GetUserInfoList_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, const NpUserInfoList& list, int errorCode);
 			int GetRoomDataExternalList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2GetRoomDataExternalListRequest* req) override;
 			int GetRoomDataExternalList_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp);
+			int GetRoomMemberDataExternalList(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, SceNpMatching2RoomId roomId) override;
+			int GetRoomMemberDataExternalList_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp);
 
 			void start_read_thread() override;
 			void stop_read_thread() override;
