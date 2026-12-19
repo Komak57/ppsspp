@@ -163,7 +163,7 @@ namespace net {
 			if (cancelled)
 				return;
 			if (ret <= 0) {
-				ERROR_LOG(Log::sceNet, "RPCN connection lost");
+				ERROR_LOG(Log::sceNet, "RPCN matching connection lost (read returned %d, connected=%d)", ret, (int)connected);
 				Disconnect();
 				return;
 			}
@@ -2217,7 +2217,7 @@ namespace net {
 				return;
 			if (ret <= 0) {
 				// Also how the server ends things after creating an account.
-				NOTICE_LOG(Log::sceNet, "RPCN auth connection lost");
+				NOTICE_LOG(Log::sceNet, "RPCN auth connection lost (read returned %d, connected=%d)", ret, (int)connected);
 				Disconnect();
 				return;
 			}

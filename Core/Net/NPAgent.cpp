@@ -134,6 +134,21 @@ void Packet::AddCommId(const std::vector<u8>& payload, uint8_t* commId) {
 }
 
 namespace net {
+	// Why a server connection's read ended: who closed it, how, and how long the line had been
+	// quiet. A reset with a long quiet spell points at something on the path timing the flow out.
+	static void LogReadEnd(int retval, int osError, double lastSend, double lastRecv) {
+		const double now = time_now_d();
+		const char *how;
+		switch (retval) {
+		case MBEDTLS_ERR_NET_CONN_RESET: how = "TCP connection reset (not a clean close by the server)"; break;
+		case MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY: how = "the server closed the TLS session (close_notify)"; break;
+		default: how = "the TCP connection ended without a TLS close (EOF)"; break;
+		}
+		ERROR_LOG(Log::sceNet, "Server connection ended: %s. mbedtls -0x%04x, OS error %d (%s). Last sent %.1f s ago, last received %.1f s ago.",
+			how, (unsigned int)-retval, osError, GetStringErrorMsg(osError).c_str(),
+			lastSend > 0.0 ? now - lastSend : -1.0, lastRecv > 0.0 ? now - lastRecv : -1.0);
+	}
+
 	// Helper Functions
 	bool NPAuthAgent::Resolve(DNSType type) {
 		if (host_.empty() || port_ < 1 || port_ > 65535) {
@@ -328,6 +343,7 @@ namespace net {
 			pos += sent;
 		}
 		packet->Clear();
+		lastSendTime_ = time_now_d();
 		return true;
 	}
 
@@ -361,7 +377,8 @@ namespace net {
 					switch (retval) {
 					case MBEDTLS_ERR_NET_CONN_RESET:
 					case MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY:
-						WARN_LOG(Log::sceNet, "Read - Client closed connection gracefully");
+					case MBEDTLS_ERR_SSL_CONN_EOF:
+						LogReadEnd(retval, socket_errno, lastSendTime_, lastRecvTime_);
 						return (int)received > 0 ? (int)received : retval;
 					case MBEDTLS_ERR_SSL_TIMEOUT:
 						ERROR_LOG(Log::sceNet, "mbedtls_ssl_read returned TIMOUT");
@@ -395,6 +412,7 @@ namespace net {
 			}
 			packet->Append(buf, retval);
 			received += retval;
+			lastRecvTime_ = time_now_d();
 
 			if (state == ReadState::Headers) {
 				// More data to read?
@@ -637,6 +655,7 @@ namespace net {
 			pos += sent;
 		}
 		packet->Clear();
+		lastSendTime_ = time_now_d();
 		return true;
 	}
 
@@ -670,7 +689,8 @@ namespace net {
 					switch (retval) {
 					case MBEDTLS_ERR_NET_CONN_RESET:
 					case MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY:
-						WARN_LOG(Log::sceNet, "Read - Client closed connection gracefully");
+					case MBEDTLS_ERR_SSL_CONN_EOF:
+						LogReadEnd(retval, socket_errno, lastSendTime_, lastRecvTime_);
 						return (int)received > 0 ? (int)received : retval;
 					case MBEDTLS_ERR_SSL_TIMEOUT:
 						ERROR_LOG(Log::sceNet, "mbedtls_ssl_read returned TIMOUT");
@@ -704,6 +724,7 @@ namespace net {
 			}
 			packet->Append(buf, retval);
 			received += retval;
+			lastRecvTime_ = time_now_d();
 
 			if (state == ReadState::Headers) {
 				// More data to read?

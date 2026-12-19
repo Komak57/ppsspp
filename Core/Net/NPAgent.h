@@ -481,6 +481,9 @@ namespace net {
 		addrinfo* resolved_ = nullptr;
 
 		bool connected = false;
+		// For the log line when the connection ends (time_now_d(), 0 = never).
+		double lastSendTime_ = 0.0;
+		double lastRecvTime_ = 0.0;
 
 		SceNpCommunicationId commId;
 		/*std::string online_name;
@@ -582,6 +585,9 @@ namespace net {
 		addrinfo* resolved_ = nullptr;
 
 		bool connected = false;
+		// For the log line when the connection ends (time_now_d(), 0 = never).
+		double lastSendTime_ = 0.0;
+		double lastRecvTime_ = 0.0;
 		SceNpCommunicationId commId;
 		// One writer at a time: requests come from the emulated threads and from reply callbacks.
 		std::mutex sendMtx_;
