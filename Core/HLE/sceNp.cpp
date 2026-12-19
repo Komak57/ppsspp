@@ -924,10 +924,15 @@ static int sceNpServiceTerm()
 
 void np2ValidateLoopMemory() {
 	// Allocate Memory if it wasn't valid/allocated after loaded from old SaveState
-	if (!npMatching2ThreadHackAddr || (npMatching2ThreadHackAddr && strcmp("SceNpMatching2", kernelMemory.GetBlockTag(npMatching2ThreadHackAddr)) != 0)) {
+	// The tag must match the one __Np2Init gives the block (via __CreateHLELoop), or every call
+	// allocates a new block, which can land where a dialog's freed helper code was.
+	if (!npMatching2ThreadHackAddr || (npMatching2ThreadHackAddr && strcmp("npMatching2ThreadHack", kernelMemory.GetBlockTag(npMatching2ThreadHackAddr)) != 0)) {
 		u32 blockSize = sizeof(npMatching2ThreadCode);
-		npMatching2ThreadHackAddr = kernelMemory.Alloc(blockSize, false, "SceNpMatching2");
-		if (npMatching2ThreadHackAddr) Memory::Memcpy(npMatching2ThreadHackAddr, npMatching2ThreadCode, sizeof(npMatching2ThreadCode));
+		npMatching2ThreadHackAddr = kernelMemory.Alloc(blockSize, false, "npMatching2ThreadHack");
+		if (npMatching2ThreadHackAddr) {
+			Memory::Memcpy(npMatching2ThreadHackAddr, npMatching2ThreadCode, sizeof(npMatching2ThreadCode));
+			currentMIPS->InvalidateICacheRangeDeferred(npMatching2ThreadHackAddr, sizeof(npMatching2ThreadCode));
+		}
 	}
 }
 
