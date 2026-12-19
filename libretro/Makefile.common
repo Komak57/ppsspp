@@ -1026,6 +1026,7 @@ SOURCES_CXX += \
 		   $(COREDIR)/Net/InfraServerList.cpp \
 		   $(COREDIR)/Net/InetDropLog.cpp \
 		   $(COREDIR)/Net/InetCrypto.cpp \
+		   $(COREDIR)/Net/NpSigNat.cpp \
 		   $(COREDIR)/Net/InetFrame.cpp \
 		   $(COREDIR)/Net/tcp/TcpEngine.cpp \
 		   $(COREDIR)/Net/tcp/TcpInput.cpp \

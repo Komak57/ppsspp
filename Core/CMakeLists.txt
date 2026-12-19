@@ -726,6 +726,8 @@ add_library(Core STATIC
 	Net/InetDropLog.cpp
 	Net/InetCrypto.h
 	Net/InetCrypto.cpp
+	Net/NpSigNat.h
+	Net/NpSigNat.cpp
 	Net/InetFrame.h
 	Net/InetFrame.cpp
 	Net/tcp/TcpEngine.h

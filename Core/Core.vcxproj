@@ -565,6 +565,7 @@
     <ClCompile Include="Net\InfraServerList.cpp" />
     <ClCompile Include="Net\InetDropLog.cpp" />
     <ClCompile Include="Net\InetCrypto.cpp" />
+    <ClCompile Include="Net\NpSigNat.cpp" />
     <ClCompile Include="Net\InetFrame.cpp" />
     <ClCompile Include="Net\tcp\TcpEngine.cpp" />
     <ClCompile Include="Net\tcp\TcpInput.cpp" />
@@ -1121,6 +1122,7 @@
     <ClInclude Include="Net\InfraServerList.h" />
     <ClInclude Include="Net\InetDropLog.h" />
     <ClInclude Include="Net\InetCrypto.h" />
+    <ClInclude Include="Net\NpSigNat.h" />
     <ClInclude Include="Net\InetFrame.h" />
     <ClInclude Include="Net\tcp\TcpEngine.h" />
     <ClInclude Include="Net\tcp\TcpVar.h" />

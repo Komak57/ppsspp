@@ -838,6 +838,7 @@ EXEC_AND_LIB_FILES := \
   $(SRC)/Core/Net/InfraServerList.cpp \
   $(SRC)/Core/Net/InetDropLog.cpp \
   $(SRC)/Core/Net/InetCrypto.cpp \
+  $(SRC)/Core/Net/NpSigNat.cpp \
   $(SRC)/Core/Net/InetFrame.cpp \
   $(SRC)/Core/Net/tcp/TcpEngine.cpp \
   $(SRC)/Core/Net/tcp/TcpInput.cpp \

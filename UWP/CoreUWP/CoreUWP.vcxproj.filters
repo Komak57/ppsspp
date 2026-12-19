@@ -81,6 +81,7 @@
     <ClCompile Include="..\..\Core\HLE\SocketManager.cpp" />
     <ClCompile Include="..\..\Core\Net\InetDropLog.cpp" />
     <ClCompile Include="..\..\Core\Net\InetCrypto.cpp" />
+    <ClCompile Include="..\..\Core\Net\NpSigNat.cpp" />
     <ClCompile Include="..\..\Core\Net\InetFrame.cpp" />
     <ClCompile Include="..\..\Core\Net\tcp\TcpEngine.cpp" />
     <ClCompile Include="..\..\Core\Net\tcp\TcpInput.cpp" />
@@ -519,6 +520,7 @@
     <ClInclude Include="..\..\Core\HLE\SocketManager.h" />
     <ClInclude Include="..\..\Core\Net\InetDropLog.h" />
     <ClInclude Include="..\..\Core\Net\InetCrypto.h" />
+    <ClInclude Include="..\..\Core\Net\NpSigNat.h" />
     <ClInclude Include="..\..\Core\Net\InetFrame.h" />
     <ClInclude Include="..\..\Core\Net\tcp\TcpEngine.h" />
     <ClInclude Include="..\..\Core\Net\tcp\TcpVar.h" />
