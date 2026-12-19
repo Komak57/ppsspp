@@ -1465,6 +1465,18 @@
     <ClCompile Include="Net\InetFrame.cpp">
       <Filter>Net</Filter>
     </ClCompile>
+    <ClCompile Include="Net\tcp\TcpEngine.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
+    <ClCompile Include="Net\tcp\TcpInput.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
+    <ClCompile Include="Net\tcp\TcpOutput.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
+    <ClCompile Include="Net\tcp\TcpSubr.cpp">
+      <Filter>Net</Filter>
+    </ClCompile>
     <ClCompile Include="Net\Buffer.cpp">
       <Filter>Net</Filter>
     </ClCompile>
@@ -2430,6 +2442,12 @@
       <Filter>Net</Filter>
     </ClInclude>
     <ClInclude Include="Net\InetFrame.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\tcp\TcpEngine.h">
+      <Filter>Net</Filter>
+    </ClInclude>
+    <ClInclude Include="Net\tcp\TcpVar.h">
       <Filter>Net</Filter>
     </ClInclude>
     <ClInclude Include="Net\Buffer.h">

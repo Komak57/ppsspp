@@ -839,6 +839,10 @@ EXEC_AND_LIB_FILES := \
   $(SRC)/Core/Net/InetDropLog.cpp \
   $(SRC)/Core/Net/InetCrypto.cpp \
   $(SRC)/Core/Net/InetFrame.cpp \
+  $(SRC)/Core/Net/tcp/TcpEngine.cpp \
+  $(SRC)/Core/Net/tcp/TcpInput.cpp \
+  $(SRC)/Core/Net/tcp/TcpOutput.cpp \
+  $(SRC)/Core/Net/tcp/TcpSubr.cpp \
   $(SRC)/Core/Net/NPAgents/PSN.cpp \
   $(SRC)/Core/Net/NPAgents/FakePSN.cpp \
   $(SRC)/Core/Net/NPAgents/RPCN.cpp \

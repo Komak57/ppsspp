@@ -728,6 +728,12 @@ add_library(Core STATIC
 	Net/InetCrypto.cpp
 	Net/InetFrame.h
 	Net/InetFrame.cpp
+	Net/tcp/TcpEngine.h
+	Net/tcp/TcpEngine.cpp
+	Net/tcp/TcpVar.h
+	Net/tcp/TcpInput.cpp
+	Net/tcp/TcpOutput.cpp
+	Net/tcp/TcpSubr.cpp
 	Net/NPAgents/RPCN.h
 	Net/NPAgents/RPCN.cpp
 	Net/NPAgents/RPCNHelpers.h

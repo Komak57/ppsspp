@@ -1027,6 +1027,10 @@ SOURCES_CXX += \
 		   $(COREDIR)/Net/InetDropLog.cpp \
 		   $(COREDIR)/Net/InetCrypto.cpp \
 		   $(COREDIR)/Net/InetFrame.cpp \
+		   $(COREDIR)/Net/tcp/TcpEngine.cpp \
+		   $(COREDIR)/Net/tcp/TcpInput.cpp \
+		   $(COREDIR)/Net/tcp/TcpOutput.cpp \
+		   $(COREDIR)/Net/tcp/TcpSubr.cpp \
 		   $(COREDIR)/Net/NPAgents/PSN.cpp \
 		   $(COREDIR)/Net/NPAgents/FakePSN.cpp \
 		   $(COREDIR)/Net/NPAgents/RPCN.cpp \
