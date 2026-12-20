@@ -317,6 +317,11 @@ struct Tcpcb {
 	u32 t_mtudisc = 0;              // +0xb0
 	u16 t_udp_lport = 0;            // +0xb8, UDP port the framed segments leave from
 	u16 t_udp_fport = 0;            // +0xba, UDP port they go to
+
+	// Not in the firmware's block: counters for the retransmit log.
+	u32 dbg_fastRexmits = 0;        // fast retransmits sent
+	u32 dbg_dupWithData = 0;        // repeated ACKs not counted, the segment carried data
+	u32 dbg_dupWndChanged = 0;      // repeated ACKs not counted, the window changed
 };
 
 // NetBSD's scaling, which the firmware has: srtt carries 5 fraction bits and rttvar 4, and the

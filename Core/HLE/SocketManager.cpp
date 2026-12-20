@@ -395,6 +395,8 @@ static const s64 STREAM_FAST_PERIOD_US = 200000;
 static const s64 STREAM_SLOW_PERIOD_US = 500000;
 static s64 g_streamNextFastUs = -1;
 static s64 g_streamNextSlowUs = -1;
+// Per socket, for logging each fast retransmit once.
+static u32 g_streamFastRexmitsSeen[SocketManager::VALID_INET_SOCKET_COUNT];
 
 static void StreamResetHook(u32 addr, u16 port) {
 	std::lock_guard<std::mutex> guard(g_streamResetLock);
@@ -648,15 +650,27 @@ u32 SocketManager::StreamTimers() {
 		tcp.SlowTick();
 		g_streamNextSlowUs = now + STREAM_SLOW_PERIOD_US;
 		StreamSweepPorts(-1);
-		// Once a second, the connections that are retransmitting.
+		// Once a second, the connections that are retransmitting or probing a closed window
+		// (both back off through rxtShift; the armed timer tells them apart), and any fast
+		// retransmit since the last look.
 		if ((tcp.Now() & 1) == 0) {
 			for (int i = 0; i < VALID_INET_SOCKET_COUNT; i++) {
 				const InetSocket &inetSock = inetSockets_[i];
 				InetTcp::ConnInfo info;
-				if (inetSock.state == SocketState::Unused || inetSock.type != PSP_NET_INET_SOCK_STREAM2 || !tcp.GetInfo(inetSock.tcpConn, &info) || info.rxtShift <= 0) {
+				if (inetSock.state == SocketState::Unused || inetSock.type != PSP_NET_INET_SOCK_STREAM2 || !tcp.GetInfo(inetSock.tcpConn, &info)) {
+					g_streamFastRexmitsSeen[i] = 0;
 					continue;
 				}
+				if (info.fastRexmits != g_streamFastRexmitsSeen[i]) {
+					INFO_LOG(Log::sceNet, "inet stream #%d: fast retransmit (%u so far), %u bytes in flight, cwnd %u, ssthresh %u, peer %s:%d", i, info.fastRexmits, info.unacked, info.sndCwnd, info.sndSsthresh, ip2str(info.peerAddr).c_str(), info.peerUdpPort);
+					g_streamFastRexmitsSeen[i] = info.fastRexmits;
+				}
+				if (info.rxtShift <= 0) {
+					continue;
+				}
+				const char *timer = info.persistTimer != 0 ? "persist" : info.rexmtTimer != 0 ? "retransmit" : "none";
 				INFO_LOG(Log::sceNet, "inet stream #%d: retransmit %d of 12, %u bytes unacknowledged, timeout %d ticks, peer %s:%d", i, info.rxtShift, info.sndCc, info.rxtCur, ip2str(info.peerAddr).c_str(), info.peerUdpPort);
+				INFO_LOG(Log::sceNet, "inet stream #%d: timer %s (%u left), in flight %u, peer window %u, cwnd %u, ssthresh %u, segment %u, srtt %d, repeated ACKs %d (not counted: %u with data, %u window changed)", i, timer, info.persistTimer != 0 ? info.persistTimer : info.rexmtTimer, info.unacked, info.sndWnd, info.sndCwnd, info.sndSsthresh, info.segsz, info.srtt, info.dupAcks, info.dupWithData, info.dupWndChanged);
 			}
 		}
 	}

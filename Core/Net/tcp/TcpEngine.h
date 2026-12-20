@@ -185,6 +185,14 @@ struct ConnInfo {
 	s16 rttvar;
 	u16 idle;
 	int acceptQueueLen;
+	// For the retransmit log.
+	u32 unacked;      // sent and not acknowledged (snd_max - snd_una)
+	s16 dupAcks;
+	u32 rexmtTimer;   // slow timer runs left, 0 = not armed
+	u32 persistTimer;
+	u32 fastRexmits;
+	u32 dupWithData;
+	u32 dupWndChanged;
 };
 
 struct EngineState;

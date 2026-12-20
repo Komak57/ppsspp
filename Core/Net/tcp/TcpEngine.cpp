@@ -1273,6 +1273,13 @@ bool Engine::GetInfo(int conn, ConnInfo *info) const {
 	info->srtt = tp.t_srtt;
 	info->rttvar = tp.t_rttvar;
 	info->idle = tp.t_idle;
+	info->unacked = tp.snd_max - tp.snd_una;
+	info->dupAcks = tp.t_dupacks;
+	info->rexmtTimer = tp.t_timer[TCPT_REXMT];
+	info->persistTimer = tp.t_timer[TCPT_PERSIST];
+	info->fastRexmits = tp.dbg_fastRexmits;
+	info->dupWithData = tp.dbg_dupWithData;
+	info->dupWndChanged = tp.dbg_dupWndChanged;
 	return true;
 }
 
