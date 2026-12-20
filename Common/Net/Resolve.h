@@ -40,7 +40,8 @@ inline const char* DNSTypeAsString(net::DNSType type) {
 // It does this by attempting a new, non - blocking TCP connect() and waiting for it to succeed or time out.
 // The socket is closed immediately after the check.
 // It does not inspect or detect existing connections from other applications; it only tests reachability by making its own connection attempt.
-bool HostPortExists(const std::string &host, int port, int timeout_ms);
+// bindAddr: the local IPv4 address (network order) to connect from, 0 for the host's choice.
+bool HostPortExists(const std::string &host, int port, int timeout_ms, uint32_t bindAddr = 0);
 
 // Uses OS getaddrinfo to resolve an address. Blocking.
 bool DNSResolve(const std::string &host, const std::string &service, addrinfo **res, std::string &error, DNSType type = DNSType::ANY);

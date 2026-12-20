@@ -77,7 +77,7 @@ void Shutdown() {
 #endif
 }
 
-bool HostPortExists(const std::string &host, int port, int timeout_ms) {
+bool HostPortExists(const std::string &host, int port, int timeout_ms, uint32_t bindAddr) {
 	if (host.empty() || (port <= 0 || port > 65535) || timeout_ms < 0) return false;
 
 	addrinfo hints;
@@ -105,6 +105,15 @@ bool HostPortExists(const std::string &host, int port, int timeout_ms) {
 #endif
 		if (sockfd < 0) {
 			continue;
+		}
+		if (bindAddr != 0 && p->ai_family == AF_INET) {
+			sockaddr_in local{};
+			local.sin_family = AF_INET;
+			local.sin_addr.s_addr = bindAddr;
+			if (::bind(sockfd, (const sockaddr *)&local, sizeof(local)) != 0) {
+				closesocket(sockfd);
+				continue;
+			}
 		}
 
 		// make non-blocking
