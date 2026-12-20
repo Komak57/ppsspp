@@ -50,8 +50,8 @@ int InetPortTable::Find(u16 port) const {
 
 // The host address a port is bound to. Never INADDR_ANY: a host with several networks (Android
 // moves traffic between Wi-Fi and mobile data without warning) would send and receive on whichever
-// it likes. A socket the game bound to ANY still reads back as ANY; this is only where the host
-// socket lives, which is the address of the chosen network configuration.
+// it likes. This is where the host socket lives: the address of the chosen network configuration.
+// The emulated socket of a game that bound to ANY is on the same address (InetGuestBindAddress).
 u32 InetHostBindAddress(u32 guestAddr) {
 	if ((ntohl(guestAddr) >> 24) == 127) {
 		return htonl(INADDR_LOOPBACK);

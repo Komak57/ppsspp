@@ -670,13 +670,6 @@ static int sceNetInetGetsockname(int socket, u32 namePtr, u32 namelenPtr)
 	else
 	{
 		retval = getsockname(inetSock->sock, (sockaddr *)&saddr, (socklen_t *)&len);
-		// The host socket of a socket the game left on INADDR_ANY sits on the network
-		// configuration's address. The pcb's local address stays INADDR_ANY until it connects.
-		if (retval == 0 && inetSock->bindAddr == 0 && inetSock->type == PSP_NET_INET_SOCK_STREAM &&
-			(inetSock->tcpState == InetTcp::TCPS_CLOSED || inetSock->tcpState == InetTcp::TCPS_LISTEN))
-		{
-			saddr.in.sin_addr.s_addr = htonl(INADDR_ANY);
-		}
 	}
 	DEBUG_LOG(Log::sceNet, "Getsockname: Family = %s, Address = %s, Port = %d", inetSocketDomain2str(saddr.addr.sa_family).c_str(), ip2str(saddr.in.sin_addr).c_str(), ntohs(saddr.in.sin_port));
 	*namelen = len;

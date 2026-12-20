@@ -131,6 +131,12 @@ static bool InetBindAddressOk(u32 addr) {
 	return local != 0 && mask != 0 && addr == (local | ~mask);
 }
 
+// A bind to INADDR_ANY is a bind to the network configuration's address, in the emulated socket
+// as on the host: nothing sits on every interface. Unlike a PSP, which keeps INADDR_ANY there.
+static u32 InetGuestBindAddress(u32 addr) {
+	return addr != 0 ? addr : netInfo.localAddr.load();
+}
+
 // The local address in_selectsrc (pspnet_inet FUN_00014c60) picks to reach addr: the loopback
 // interface for itself, else the one interface the console has.
 static u32 InetSelectSource(u32 addr) {
@@ -1344,8 +1350,8 @@ int StreamSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	sockaddr_in local = SockaddrFromPsp(name);
 	local.sin_family = AF_INET;
 	memset(local.sin_zero, 0, sizeof(local.sin_zero));
-	const u32 guestAddr = local.sin_addr.s_addr;
-	// The game's INADDR_ANY is the network configuration's address to the host.
+	const u32 guestAddr = InetGuestBindAddress(local.sin_addr.s_addr);
+	local.sin_addr.s_addr = guestAddr;
 	if (guestAddr == htonl(INADDR_ANY)) {
 		local.sin_addr.s_addr = InetHostBindAddress(guestAddr);
 		if (local.sin_addr.s_addr == 0) {
@@ -1513,6 +1519,7 @@ int DgramSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	}
 	SockAddrIN4 saddr{};
 	saddr.in = SockaddrFromPsp(name);
+	saddr.in.sin_addr.s_addr = InetGuestBindAddress(saddr.in.sin_addr.s_addr);
 	const u32 addr = saddr.in.sin_addr.s_addr;
 	u16 port = ntohs(saddr.in.sin_port);
 
@@ -1605,10 +1612,11 @@ int DgramSocket::connect(SceNetInetSockaddr* name, int namelen) {
 		}
 	}
 	if (hostPort == 0) {
-		if (!TakePort(0, htonl(INADDR_ANY))) {
+		if (!TakePort(0, netInfo.localAddr.load())) {
 			return -1;
 		}
 		if (!bound) {
+			bindAddr = netInfo.localAddr.load();
 			src.host.sin_family = AF_INET;
 			src.host.sin_addr.s_addr = netInfo.localAddr.load();
 			src.virt.port = htons(hostPort);
@@ -1660,10 +1668,11 @@ int DgramSocket::sendto(const char* buf, int len, int flags, const SceNetInetSoc
 	// A socket with no port takes an anonymous one first, as in_pcbconnect does through
 	// in_pcbbind. The host picks it.
 	if (hostPort == 0) {
-		if (!TakePort(0, htonl(INADDR_ANY))) {
+		if (!TakePort(0, netInfo.localAddr.load())) {
 			return -1;
 		}
 		if (!bound) {
+			bindAddr = netInfo.localAddr.load();
 			src.host.sin_family = AF_INET;
 			src.host.sin_addr.s_addr = netInfo.localAddr.load();
 			src.virt.port = htons(hostPort);
@@ -1774,8 +1783,8 @@ int RawSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	sockaddr_in local = SockaddrFromPsp(name);
 	local.sin_family = AF_INET;
 	memset(local.sin_zero, 0, sizeof(local.sin_zero));
-	const u32 guestAddr = local.sin_addr.s_addr;
-	// The game's INADDR_ANY is the network configuration's address to the host.
+	const u32 guestAddr = InetGuestBindAddress(local.sin_addr.s_addr);
+	local.sin_addr.s_addr = guestAddr;
 	if (guestAddr == htonl(INADDR_ANY)) {
 		local.sin_addr.s_addr = InetHostBindAddress(guestAddr);
 		if (local.sin_addr.s_addr == 0) {
@@ -1848,7 +1857,7 @@ int ConnDgramSocket::getsockopt(int level, int optname, char* optval, socklen_t*
 // PRU_BIND, FUN_0001f768.
 int ConnDgramSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	const sockaddr_in local = SockaddrFromPsp(name);
-	const u32 addr = local.sin_addr.s_addr;
+	const u32 addr = InetGuestBindAddress(local.sin_addr.s_addr);
 	const InetConnDgramList list = g_socketManager.ConnDgramList();
 	const int err = InetConnDgram::Bind(list, &pcb, so_options, name != nullptr, namelen, name ? name->sa_family : 0,
 		addr, local.sin_port, SockaddrVport(local), InetBindAddressOk(addr), &g_socketManager.nextVport);
@@ -1890,6 +1899,8 @@ int ConnDgramSocket::connect(SceNetInetSockaddr* name, int namelen) {
 	}
 	if (pcb.state == InetConnDgram::PCB_CONNECTED) {
 		InetConnDgram::Disconnect(&pcb);
+		// PRU_DISCONNECT leaves INADDR_ANY; the socket goes back to the address it was bound to.
+		pcb.localAddr = bindAddr;
 	}
 	const sockaddr_in peer = SockaddrFromPsp(name);
 	const InetConnDgramList list = g_socketManager.ConnDgramList();
@@ -2201,7 +2212,7 @@ int StreamSocket2::bind(SceNetInetSockaddr* name, int namelen) {
 	if (err != 0) {
 		return StreamRefuse(this, "bind", err, &local);
 	}
-	bindAddr = local.sin_addr.s_addr;
+	bindAddr = InetGuestBindAddress(local.sin_addr.s_addr);
 	bound = true;
 	StreamNoteLocal(this);
 	// The firmware has nothing to open here. A host that refuses the UDP port leaves the block
