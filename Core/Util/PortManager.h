@@ -144,3 +144,19 @@ void UPnP_Remove(const char *protocol, unsigned short port);
 // changing the enable setting so it can connect (or tear down its mappings) right away
 // instead of waiting for the next retry.
 void UPnP_Notify();
+
+// A one-off check of the router, apart from g_PortManager's state: find the gateway from the
+// given local address, ask its external address, and see whether it will map a port to us. A
+// mapping that is already there is reported and left alone; one made here is removed again.
+struct UPnPTestResult {
+	bool supported = false;      // built with UPnP
+	bool deviceFound = false;    // anything answered the discovery
+	bool gatewayFound = false;   // one of them is an Internet gateway we can talk to
+	std::string lanIp;           // our address as the gateway sees it
+	std::string externalIp;      // empty if the gateway did not say
+	bool alreadyMapped = false;
+	std::string mappedTo;        // "ip:port" of the existing mapping
+	bool mapped = false;         // our test mapping was accepted
+	int mapError = 0;            // the gateway's error code when it was not
+};
+UPnPTestResult UPnP_TestPort(unsigned int localAddr, const char *protocol, unsigned short port);

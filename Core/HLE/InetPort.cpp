@@ -50,8 +50,8 @@ int InetPortTable::Find(u16 port) const {
 
 // The host address a port is bound to. Never INADDR_ANY: a host with several networks (Android
 // moves traffic between Wi-Fi and mobile data without warning) would send and receive on whichever
-// it likes. A socket the game bound to ANY still reads back as ANY; this is only where the host
-// socket lives, which is the address of the chosen network configuration.
+// it likes. This is where the host socket lives: the address of the chosen network configuration.
+// The emulated socket of a game that bound to ANY is on the same address (InetGuestBindAddress).
 u32 InetHostBindAddress(u32 guestAddr) {
 	if ((ntohl(guestAddr) >> 24) == 127) {
 		return htonl(INADDR_LOOPBACK);
@@ -61,6 +61,10 @@ u32 InetHostBindAddress(u32 guestAddr) {
 		sockaddr_in local{};
 		getLocalIp(&local);
 		addr = local.sin_addr.s_addr;
+		// getLocalIp answers 127.x when the ad hoc server setting is this machine.
+		if ((ntohl(addr) >> 24) == 127) {
+			addr = 0;
+		}
 		if (addr != 0) {
 			WARN_LOG(Log::sceNet, "inet port: the network configuration has no address yet, using the host's (%s)", ip2str(addr).c_str());
 		}

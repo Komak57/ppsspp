@@ -937,10 +937,11 @@ static void DrawSockets(ImConfig &cfg) {
 		ImGui::End();
 		return;
 	}
-	// "IP address" and "Port" are what the game bound to, as a PSP would report them (0.0.0.0
-	// stays 0.0.0.0). "Host binding" is where the host socket behind it really is.
+	// "IP address" is where the host socket really is. Types 2, 6 and 10 share the host UDP
+	// socket of their port, so they show that one's address; the rest show their own, with the
+	// port the host gave them.
 	const std::vector<InetPortEntry> hostPorts = g_inetPorts.Snapshot();
-	if (ImGui::BeginTable("sock", 11, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersH | ImGuiTableFlags_Resizable)) {
+	if (ImGui::BeginTable("sock", 10, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersH | ImGuiTableFlags_Resizable)) {
 		ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::TableSetupColumn("Port", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::TableSetupColumn("VPort", ImGuiTableColumnFlags_WidthFixed);
@@ -950,7 +951,6 @@ static void DrawSockets(ImConfig &cfg) {
 		ImGui::TableSetupColumn("Domain", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::TableSetupColumn("Protocol", ImGuiTableColumnFlags_WidthFixed);
-		ImGui::TableSetupColumn("Host binding", ImGuiTableColumnFlags_WidthStretch);
 		ImGui::TableSetupColumn("Host handle", ImGuiTableColumnFlags_WidthFixed);
 
 		ImGui::TableHeadersRow();
@@ -963,7 +963,33 @@ static void DrawSockets(ImConfig &cfg) {
 
 			uint16_t port = ntohs(inetSocket->src.virt.port);
 			uint16_t vport = ntohs(inetSocket->src.virt.vport);
-			std::string ipaddr = ip2str(inetSocket->src.virt.addr);
+			u32 realAddr = 0;
+			if (inetSocket->hostPort != 0) {
+				for (const InetPortEntry &entry : hostPorts) {
+					if (entry.port == inetSocket->hostPort) {
+						realAddr = entry.bindAddr;
+						// The UDP port the host socket is on: the VPort column of a type-10
+						// socket (whose Port is its TCP port), the Port column of the others.
+						if (inetSocket->type == PSP_NET_INET_SOCK_STREAM2) {
+							vport = entry.realPort;
+						} else {
+							port = entry.realPort;
+						}
+						break;
+					}
+				}
+			} else if (inetSocket->sock != INVALID_SOCKET && (int)inetSocket->sock > 0) {
+				sockaddr_in bound{};
+				socklen_t boundLen = sizeof(bound);
+				if (getsockname(inetSocket->sock, (sockaddr *)&bound, &boundLen) == 0 && bound.sin_family == AF_INET) {
+					realAddr = bound.sin_addr.s_addr;
+					if (bound.sin_port != 0) {
+						port = ntohs(bound.sin_port);
+					}
+				}
+			}
+			// No address means no host socket is bound yet, not a bind to every interface.
+			std::string ipaddr = realAddr != 0 ? ip2str(realAddr) : "(unbound)";
 			ImGui::TableNextRow();
 			ImGui::TableNextColumn();
 			ImGui::Text("%d", i);
@@ -985,28 +1011,6 @@ static void DrawSockets(ImConfig &cfg) {
 			ImGui::TextUnformatted(str.c_str());
 			ImGui::TableNextColumn();
 			str = inetSocketProto2str(inetSocket->protocol);
-			ImGui::TextUnformatted(str.c_str());
-			ImGui::TableNextColumn();
-			// Types 2, 6 and 10 share the host UDP socket of their port. The rest own a host socket.
-			str = "-";
-			if (inetSocket->hostPort != 0) {
-				for (const InetPortEntry &entry : hostPorts) {
-					if (entry.port == inetSocket->hostPort) {
-						str = ip2str(entry.bindAddr) + ":" + std::to_string(entry.realPort) + " UDP";
-						break;
-					}
-				}
-			} else if (inetSocket->sock != INVALID_SOCKET && (int)inetSocket->sock > 0) {
-				sockaddr_in bound{};
-				socklen_t boundLen = sizeof(bound);
-				if (getsockname(inetSocket->sock, (sockaddr *)&bound, &boundLen) == 0 && bound.sin_family == AF_INET) {
-					if (bound.sin_addr.s_addr == 0 && bound.sin_port == 0) {
-						str = "(not bound yet)";
-					} else {
-						str = ip2str(bound.sin_addr) + ":" + std::to_string(ntohs(bound.sin_port));
-					}
-				}
-			}
 			ImGui::TextUnformatted(str.c_str());
 			ImGui::TableNextColumn();
 			ImGui::Text("%d", (int)inetSocket->sock);

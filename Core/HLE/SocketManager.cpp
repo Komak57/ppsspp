@@ -131,6 +131,12 @@ static bool InetBindAddressOk(u32 addr) {
 	return local != 0 && mask != 0 && addr == (local | ~mask);
 }
 
+// A bind to INADDR_ANY is a bind to the network configuration's address, in the emulated socket
+// as on the host: nothing sits on every interface. Unlike a PSP, which keeps INADDR_ANY there.
+static u32 InetGuestBindAddress(u32 addr) {
+	return addr != 0 ? addr : netInfo.localAddr.load();
+}
+
 // The local address in_selectsrc (pspnet_inet FUN_00014c60) picks to reach addr: the loopback
 // interface for itself, else the one interface the console has.
 static u32 InetSelectSource(u32 addr) {
@@ -395,6 +401,8 @@ static const s64 STREAM_FAST_PERIOD_US = 200000;
 static const s64 STREAM_SLOW_PERIOD_US = 500000;
 static s64 g_streamNextFastUs = -1;
 static s64 g_streamNextSlowUs = -1;
+// Per socket, for logging each fast retransmit once.
+static u32 g_streamFastRexmitsSeen[SocketManager::VALID_INET_SOCKET_COUNT];
 
 static void StreamResetHook(u32 addr, u16 port) {
 	std::lock_guard<std::mutex> guard(g_streamResetLock);
@@ -648,15 +656,27 @@ u32 SocketManager::StreamTimers() {
 		tcp.SlowTick();
 		g_streamNextSlowUs = now + STREAM_SLOW_PERIOD_US;
 		StreamSweepPorts(-1);
-		// Once a second, the connections that are retransmitting.
+		// Once a second, the connections that are retransmitting or probing a closed window
+		// (both back off through rxtShift; the armed timer tells them apart), and any fast
+		// retransmit since the last look.
 		if ((tcp.Now() & 1) == 0) {
 			for (int i = 0; i < VALID_INET_SOCKET_COUNT; i++) {
 				const InetSocket &inetSock = inetSockets_[i];
 				InetTcp::ConnInfo info;
-				if (inetSock.state == SocketState::Unused || inetSock.type != PSP_NET_INET_SOCK_STREAM2 || !tcp.GetInfo(inetSock.tcpConn, &info) || info.rxtShift <= 0) {
+				if (inetSock.state == SocketState::Unused || inetSock.type != PSP_NET_INET_SOCK_STREAM2 || !tcp.GetInfo(inetSock.tcpConn, &info)) {
+					g_streamFastRexmitsSeen[i] = 0;
 					continue;
 				}
+				if (info.fastRexmits != g_streamFastRexmitsSeen[i]) {
+					INFO_LOG(Log::sceNet, "inet stream #%d: fast retransmit (%u so far), %u bytes in flight, cwnd %u, ssthresh %u, peer %s:%d", i, info.fastRexmits, info.unacked, info.sndCwnd, info.sndSsthresh, ip2str(info.peerAddr).c_str(), info.peerUdpPort);
+					g_streamFastRexmitsSeen[i] = info.fastRexmits;
+				}
+				if (info.rxtShift <= 0) {
+					continue;
+				}
+				const char *timer = info.persistTimer != 0 ? "persist" : info.rexmtTimer != 0 ? "retransmit" : "none";
 				INFO_LOG(Log::sceNet, "inet stream #%d: retransmit %d of 12, %u bytes unacknowledged, timeout %d ticks, peer %s:%d", i, info.rxtShift, info.sndCc, info.rxtCur, ip2str(info.peerAddr).c_str(), info.peerUdpPort);
+				INFO_LOG(Log::sceNet, "inet stream #%d: timer %s (%u left), in flight %u, peer window %u, cwnd %u, ssthresh %u, segment %u, srtt %d, repeated ACKs %d (not counted: %u with data, %u window changed)", i, timer, info.persistTimer != 0 ? info.persistTimer : info.rexmtTimer, info.unacked, info.sndWnd, info.sndCwnd, info.sndSsthresh, info.segsz, info.srtt, info.dupAcks, info.dupWithData, info.dupWndChanged);
 			}
 		}
 	}
@@ -876,10 +896,9 @@ bool SocketManager::OpenSignalingPort() {
 	if (signalingPortHeld_) {
 		return true;
 	}
-	sockaddr_in local{};
-	getLocalIp(&local);
 	int hostErrno = 0;
-	if (g_inetPorts.Open(SCE_SIGN_PORT, local.sin_addr.s_addr, &hostErrno) == 0) {
+	// On the network configuration's address (InetHostBindAddress), whatever the ad hoc settings say.
+	if (g_inetPorts.Open(SCE_SIGN_PORT, 0, &hostErrno) == 0) {
 		// EADDRINUSE here usually means another PPSSPP instance owns 3658.
 		ERROR_LOG(Log::Signaling, "Unable to open the signaling port (port %d taken?)", SCE_SIGN_PORT);
 		return false;
@@ -1331,8 +1350,8 @@ int StreamSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	sockaddr_in local = SockaddrFromPsp(name);
 	local.sin_family = AF_INET;
 	memset(local.sin_zero, 0, sizeof(local.sin_zero));
-	const u32 guestAddr = local.sin_addr.s_addr;
-	// The game's INADDR_ANY is the network configuration's address to the host.
+	const u32 guestAddr = InetGuestBindAddress(local.sin_addr.s_addr);
+	local.sin_addr.s_addr = guestAddr;
 	if (guestAddr == htonl(INADDR_ANY)) {
 		local.sin_addr.s_addr = InetHostBindAddress(guestAddr);
 		if (local.sin_addr.s_addr == 0) {
@@ -1500,6 +1519,7 @@ int DgramSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	}
 	SockAddrIN4 saddr{};
 	saddr.in = SockaddrFromPsp(name);
+	saddr.in.sin_addr.s_addr = InetGuestBindAddress(saddr.in.sin_addr.s_addr);
 	const u32 addr = saddr.in.sin_addr.s_addr;
 	u16 port = ntohs(saddr.in.sin_port);
 
@@ -1592,10 +1612,11 @@ int DgramSocket::connect(SceNetInetSockaddr* name, int namelen) {
 		}
 	}
 	if (hostPort == 0) {
-		if (!TakePort(0, htonl(INADDR_ANY))) {
+		if (!TakePort(0, netInfo.localAddr.load())) {
 			return -1;
 		}
 		if (!bound) {
+			bindAddr = netInfo.localAddr.load();
 			src.host.sin_family = AF_INET;
 			src.host.sin_addr.s_addr = netInfo.localAddr.load();
 			src.virt.port = htons(hostPort);
@@ -1647,10 +1668,11 @@ int DgramSocket::sendto(const char* buf, int len, int flags, const SceNetInetSoc
 	// A socket with no port takes an anonymous one first, as in_pcbconnect does through
 	// in_pcbbind. The host picks it.
 	if (hostPort == 0) {
-		if (!TakePort(0, htonl(INADDR_ANY))) {
+		if (!TakePort(0, netInfo.localAddr.load())) {
 			return -1;
 		}
 		if (!bound) {
+			bindAddr = netInfo.localAddr.load();
 			src.host.sin_family = AF_INET;
 			src.host.sin_addr.s_addr = netInfo.localAddr.load();
 			src.virt.port = htons(hostPort);
@@ -1761,8 +1783,8 @@ int RawSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	sockaddr_in local = SockaddrFromPsp(name);
 	local.sin_family = AF_INET;
 	memset(local.sin_zero, 0, sizeof(local.sin_zero));
-	const u32 guestAddr = local.sin_addr.s_addr;
-	// The game's INADDR_ANY is the network configuration's address to the host.
+	const u32 guestAddr = InetGuestBindAddress(local.sin_addr.s_addr);
+	local.sin_addr.s_addr = guestAddr;
 	if (guestAddr == htonl(INADDR_ANY)) {
 		local.sin_addr.s_addr = InetHostBindAddress(guestAddr);
 		if (local.sin_addr.s_addr == 0) {
@@ -1835,7 +1857,7 @@ int ConnDgramSocket::getsockopt(int level, int optname, char* optval, socklen_t*
 // PRU_BIND, FUN_0001f768.
 int ConnDgramSocket::bind(SceNetInetSockaddr* name, int namelen) {
 	const sockaddr_in local = SockaddrFromPsp(name);
-	const u32 addr = local.sin_addr.s_addr;
+	const u32 addr = InetGuestBindAddress(local.sin_addr.s_addr);
 	const InetConnDgramList list = g_socketManager.ConnDgramList();
 	const int err = InetConnDgram::Bind(list, &pcb, so_options, name != nullptr, namelen, name ? name->sa_family : 0,
 		addr, local.sin_port, SockaddrVport(local), InetBindAddressOk(addr), &g_socketManager.nextVport);
@@ -1877,6 +1899,8 @@ int ConnDgramSocket::connect(SceNetInetSockaddr* name, int namelen) {
 	}
 	if (pcb.state == InetConnDgram::PCB_CONNECTED) {
 		InetConnDgram::Disconnect(&pcb);
+		// PRU_DISCONNECT leaves INADDR_ANY; the socket goes back to the address it was bound to.
+		pcb.localAddr = bindAddr;
 	}
 	const sockaddr_in peer = SockaddrFromPsp(name);
 	const InetConnDgramList list = g_socketManager.ConnDgramList();
@@ -2188,7 +2212,7 @@ int StreamSocket2::bind(SceNetInetSockaddr* name, int namelen) {
 	if (err != 0) {
 		return StreamRefuse(this, "bind", err, &local);
 	}
-	bindAddr = local.sin_addr.s_addr;
+	bindAddr = InetGuestBindAddress(local.sin_addr.s_addr);
 	bound = true;
 	StreamNoteLocal(this);
 	// The firmware has nothing to open here. A host that refuses the UDP port leaves the block

@@ -108,6 +108,10 @@ bool Connection::Connect(int maxTries, double timeout, bool *cancelConnect) {
 				continue;
 			}
 #endif
+			if (!net::BindOutbound(sock, possible->ai_addr)) {
+				closesocket(sock);
+				continue;
+			}
 			fd_util::SetNonBlocking(sock, true);
 
 			// Start trying to connect (async with timeout.)

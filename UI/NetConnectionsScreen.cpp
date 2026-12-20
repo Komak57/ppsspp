@@ -39,12 +39,15 @@
 #include "Core/HLE/sceNet.h"
 #include "Core/HLE/sceNetApctl.h"
 #include "Core/System.h"
+#include "Core/Util/PortManager.h"
 #include "UI/NetConnectionsScreen.h"
 
 // RPCN's ports: TCP for the login connection (see NpCreateAuthAgent), UDP for
 // the signaling keep-alive (SCE_RPCN_PORT in Core/Net/NPAgent.h).
 static const int RPCN_TCP_PORT = 31313;
 static const u16 RPCN_SIGNALING_PORT = 3657;
+// The UDP port a game's P2P traffic and its keep-alive to the server leave from.
+static const u16 RPCN_P2P_PORT = 3658;
 
 // Security choice index <-> OFW auth_proto. WEP is stored as 1; the OFW also
 // uses 2 for WEP (presumably the other key length).
@@ -250,11 +253,17 @@ struct NetConnectionTestState {
 	u32 natExternalAddr = 0;
 	u16 natExternalPort = 0;
 	int natRttMs = 0;
+	// False when 3658 was taken (a game is running) and another port was tested.
+	bool natOnSignalingPort = false;
+	bool upnpEnabled = false;
+	UPnPTestResult upnp;
 };
 
-// Sends RPCN's signaling keep-alive (1, user id, local address) from a temporary
-// UDP socket. The reply carries the address and port the server saw it from.
-// The user id is 0: this isn't a signed-in session.
+// Sends RPCN's signaling keep-alive (1, user id, local address) from a temporary UDP socket on
+// the configuration's adapter, on port 3658 as a game would (or any port when that is taken).
+// The reply is 9 bytes (udp_server.rs): vport 0 (2 bytes), subset 0, then the address and port
+// the server saw it from. The user id is 0: this isn't a signed-in
+// session, and the server answers any well-formed ping.
 static void ProbeRpcnSignaling(u32 serverAddr, NetConnectionTestState *state) {
 	SOCKET sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	if (sock == INVALID_SOCKET) {
@@ -262,12 +271,18 @@ static void ProbeRpcnSignaling(u32 serverAddr, NetConnectionTestState *state) {
 	}
 	sockaddr_in local{};
 	local.sin_family = AF_INET;
-	local.sin_addr.s_addr = INADDR_ANY;
-	local.sin_port = 0;
+	local.sin_addr.s_addr = state->adapterIp;
+	local.sin_port = htons(RPCN_P2P_PORT);
+	bool onSignalingPort = true;
 	if (bind(sock, (const sockaddr *)&local, sizeof(local)) != 0) {
-		closesocket(sock);
-		return;
+		onSignalingPort = false;
+		local.sin_port = 0;
+		if (bind(sock, (const sockaddr *)&local, sizeof(local)) != 0) {
+			closesocket(sock);
+			return;
+		}
 	}
+	state->natOnSignalingPort = onSignalingPort;
 	sockaddr_in bound{};
 	socklen_t boundLen = sizeof(bound);
 	getsockname(sock, (sockaddr *)&bound, &boundLen);
@@ -298,11 +313,11 @@ static void ProbeRpcnSignaling(u32 serverAddr, NetConnectionTestState *state) {
 		sockaddr_in from{};
 		socklen_t fromLen = sizeof(from);
 		const int received = (int)recvfrom(sock, (char *)reply, sizeof(reply), 0, (sockaddr *)&from, &fromLen);
-		if (received == 6 && from.sin_addr.s_addr == serverAddr) {
+		if (received == 9 && from.sin_addr.s_addr == serverAddr && reply[0] == 0 && reply[1] == 0 && reply[2] == 0) {
 			// Address, then port, both in network order.
 			u16 port;
-			memcpy(&state->natExternalAddr, &reply[0], sizeof(u32));
-			memcpy(&port, &reply[4], sizeof(port));
+			memcpy(&state->natExternalAddr, &reply[3], sizeof(u32));
+			memcpy(&port, &reply[7], sizeof(port));
 			state->natExternalPort = ntohs(port);
 			state->natLocalPort = localPort;
 			state->natRttMs = (int)((time_now_d() - start) * 1000.0);
@@ -341,7 +356,7 @@ static void RunNetConnectionTest(std::shared_ptr<NetConnectionTestState> state) 
 		for (const std::string &dns : state->dnsServers) {
 			uint32_t addr = 0;
 			dnsUsed = dns;
-			if (net::DirectDNSLookupIPV4(dns.c_str(), state->host.c_str(), &addr)) {
+			if (net::DirectDNSLookupIPV4(dns.c_str(), state->host.c_str(), &addr, state->adapterIp)) {
 				serverIp = FormatIPv4(addr);
 				break;
 			}
@@ -352,12 +367,17 @@ static void RunNetConnectionTest(std::shared_ptr<NetConnectionTestState> state) 
 	int connectMs = 0;
 	if (!serverIp.empty()) {
 		const double start = time_now_d();
-		connected = net::HostPortExists(serverIp, state->port, 5000);
+		connected = net::HostPortExists(serverIp, state->port, 5000, state->adapterIp);
 		connectMs = (int)((time_now_d() - start) * 1000.0);
 	}
 
 	if (!serverIp.empty() && state->rpcn && state->adapterIp != 0) {
 		ProbeRpcnSignaling(ParseIPv4(serverIp), state.get());
+	}
+	// Also with the setting off: the test says whether turning it on would work.
+	UPnPTestResult upnp;
+	if (state->adapterIp != 0) {
+		upnp = UPnP_TestPort(state->adapterIp, IP_PROTOCOL_UDP, RPCN_P2P_PORT);
 	}
 
 	std::lock_guard<std::mutex> guard(state->lock);
@@ -365,6 +385,7 @@ static void RunNetConnectionTest(std::shared_ptr<NetConnectionTestState> state) 
 	state->dnsUsed = dnsUsed;
 	state->connected = connected;
 	state->connectMs = connectMs;
+	state->upnp = upnp;
 	state->done = true;
 }
 
@@ -720,8 +741,51 @@ void NetConnectionEditScreen::update() {
 			natLine.details = ApplySafeSubstitutions(n->T("Local %1, seen by the server as %2, round trip %3 ms"), local, external, std::to_string(test->natRttMs));
 			natLine.details += "\n";
 			natLine.details += verdict;
+			if (!test->natOnSignalingPort) {
+				natLine.details += "\n";
+				natLine.details += n->T("Port 3658 is in use, so another port was tested");
+			}
 		}
 		testLines_.push_back(natLine);
+	}
+
+	if (test->adapterFound && test->upnp.supported) {
+		const UPnPTestResult &upnp = test->upnp;
+		// A failure is an error only when the setting relies on it.
+		const NoticeLevel failed = test->upnpEnabled ? NoticeLevel::ERROR : NoticeLevel::INFO;
+		bool works = false;
+		TestLine upnpLine{ failed, "UPnP", "" };
+		if (!upnp.deviceFound) {
+			upnpLine.details = n->T("No UPnP device answered on this network");
+		} else if (!upnp.gatewayFound) {
+			upnpLine.details = n->T("UPnP devices answered, but none is a router that maps ports");
+		} else {
+			const std::string router = upnp.externalIp.empty() ? std::string(n->T("unknown")) : upnp.externalIp;
+			upnpLine.details = ApplySafeSubstitutions(n->T("Router found, external address %1"), router);
+			upnpLine.details += "\n";
+			if (upnp.alreadyMapped) {
+				works = true;
+				upnpLine.level = NoticeLevel::SUCCESS;
+				upnpLine.details += ApplySafeSubstitutions(n->T("UDP port 3658 is already mapped to %1"), upnp.mappedTo);
+			} else if (upnp.mapped) {
+				works = true;
+				upnpLine.level = NoticeLevel::SUCCESS;
+				upnpLine.details += n->T("The router accepted a mapping for UDP port 3658");
+			} else {
+				upnpLine.details += ApplySafeSubstitutions(n->T("The router refused a mapping for UDP port 3658 (error %1)"), std::to_string(upnp.mapError));
+			}
+			// The server saw another address than the router's own: something else translates in between.
+			if (test->natReplied && !upnp.externalIp.empty() && upnp.externalIp != FormatIPv4(test->natExternalAddr)) {
+				upnpLine.level = NoticeLevel::WARN;
+				upnpLine.details += "\n";
+				upnpLine.details += n->T("The server sees a different address: another NAT sits beyond this router, which UPnP cannot open");
+			}
+		}
+		if (!test->upnpEnabled) {
+			upnpLine.details += "\n";
+			upnpLine.details += works ? n->T("UPnP is turned off in the settings. It can be turned on.") : n->T("UPnP is turned off in the settings");
+		}
+		testLines_.push_back(upnpLine);
 	}
 
 	test_.reset();
@@ -735,6 +799,7 @@ void NetConnectionEditScreen::StartTest() {
 
 	auto state = std::make_shared<NetConnectionTestState>();
 	state->adapter = edit_.adapter;
+	state->upnpEnabled = g_Config.bEnableUPnP;
 	// The saved address is what gets used, however it was set, so it is always checked.
 	state->manualIP = true;
 	state->ip = edit_.ip_address;

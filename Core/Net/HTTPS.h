@@ -21,6 +21,9 @@ MBEDTLS_TLS_RSA_WITH_RC4_128_MD5,       // RC4-MD5
 0                                       // terminator (required)
 };
 
+// mbedtls_net_connect (TCP), from the network configuration's address. Refuses when there is none.
+int NetConnectFromConfig(mbedtls_net_context *ctx, const char *host, const char *port);
+
 class HTTPS_Config {
 public:
 	bool enabled = false;

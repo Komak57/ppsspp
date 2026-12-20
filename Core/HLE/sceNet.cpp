@@ -1772,7 +1772,8 @@ void NetApctlInfo::UpdateFromApctl(const SceNetApctlInfoInternal &info) {
 		// address (the source of a type-6 connect, the own-address rule of the peer registry,
 		// the address in the server keep-alive), so take the host's.
 		sockaddr_in host{};
-		if (getLocalIp(&host) == 0 && host.sin_addr.s_addr != INADDR_ANY) {
+		// Not loopback: getLocalIp answers 127.x when the ad hoc server setting is this machine.
+		if (getLocalIp(&host) == 0 && host.sin_addr.s_addr != INADDR_ANY && (ntohl(host.sin_addr.s_addr) >> 24) != 127) {
 			localAddr.store(host.sin_addr.s_addr);
 			WARN_LOG(Log::sceNet, "Net config has no usable IP address ('%s'): using the host's, %s", info.ip, ip2str(host.sin_addr).c_str());
 		} else {
@@ -1780,6 +1781,8 @@ void NetApctlInfo::UpdateFromApctl(const SceNetApctlInfoInternal &info) {
 		}
 	}
 	localPort.store(SCE_SIGN_PORT);
+	// Sign-in, HTTP and DNS leave from the same address as the P2P port.
+	net::SetOutboundBindAddress(localAddr.load());
 	
 	if (::inet_pton(AF_INET, info.subNetMask, &sockAddr.sin_addr) == 1)
 		subnetMask.store(sockAddr.sin_addr.s_addr);
@@ -1794,6 +1797,7 @@ void NetApctlInfo::UpdateFromApctl(const SceNetApctlInfoInternal &info) {
 
 void NetApctlInfo::Reset() {
 	localAddr.store(0);
+	net::SetOutboundBindAddress(0);
 	subnetMask.store(0);
 	gateway.store(0);
 	primaryDns.store(0);
@@ -1904,6 +1908,9 @@ int sceNetApctlDisconnect() {
 	if (g_infraDNSConfig.connectAdHocForGrouping) {
 		hleCall(sceNetAdhocctl, int, sceNetAdhocctlDisconnect);
 	}
+
+	// No access point, no server session.
+	__NpSignOut();
 
 	// Discards any pending events so we can disconnect immediately
 	apctlEvents.clear();

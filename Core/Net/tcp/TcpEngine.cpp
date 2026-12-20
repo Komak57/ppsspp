@@ -332,7 +332,9 @@ Conn *in_pcblookup_bind(EngineState *s, u32 laddr, u16 lport) {
 		if (c->inp.inp_laddr == laddr) {
 			return c;
 		}
-		if (c->inp.inp_laddr == 0 && !wild) {
+		// A listener bound to no address sits on the interface's (in_pcbbind), and still takes
+		// what the console sends itself over loopback.
+		if (!wild && (c->inp.inp_laddr == 0 || (AddrByte(laddr, 0) == 127 && c->inp.inp_laddr == s->config.ifAddr))) {
 			wild = c;
 		}
 	}
@@ -347,6 +349,11 @@ int in_pcbbind(EngineState *s, Conn *c, u32 addr, u16 port) {
 	}
 	if (addr != 0 && s->config.ifAddr != 0 && !AddrIsLoopback(s, addr)) {
 		return ERR_ADDRNOTAVAIL;
+	}
+	// Unlike the firmware, which keeps INADDR_ANY here: a socket bound to no address is bound to
+	// the interface's, so no listener is open on every address.
+	if (addr == 0) {
+		addr = s->config.ifAddr;
 	}
 	if (port != 0) {
 		const bool reuse = (c->so.so_options & (SO_OPT_REUSEADDR | SO_OPT_REUSEPORT)) != 0;
@@ -1273,6 +1280,13 @@ bool Engine::GetInfo(int conn, ConnInfo *info) const {
 	info->srtt = tp.t_srtt;
 	info->rttvar = tp.t_rttvar;
 	info->idle = tp.t_idle;
+	info->unacked = tp.snd_max - tp.snd_una;
+	info->dupAcks = tp.t_dupacks;
+	info->rexmtTimer = tp.t_timer[TCPT_REXMT];
+	info->persistTimer = tp.t_timer[TCPT_PERSIST];
+	info->fastRexmits = tp.dbg_fastRexmits;
+	info->dupWithData = tp.dbg_dupWithData;
+	info->dupWndChanged = tp.dbg_dupWndChanged;
 	return true;
 }
 

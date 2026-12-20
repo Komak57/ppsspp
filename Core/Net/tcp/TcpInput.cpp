@@ -886,6 +886,7 @@ findpcb:
 					if (win < 2) {
 						win = 2;
 					}
+					tp->dbg_fastRexmits++;
 					tp->snd_ssthresh = win * tp->t_segsz;
 					tp->snd_recover = tp->snd_max;
 					tp->t_timer[TCPT_REXMT] = 0;
@@ -904,6 +905,13 @@ findpcb:
 					return;
 				}
 			} else {
+				if (tp->t_timer[TCPT_REXMT] != 0 && seg->ack == tp->snd_una) {
+					if (seg->len != 0) {
+						tp->dbg_dupWithData++;
+					} else {
+						tp->dbg_dupWndChanged++;
+					}
+				}
 				tp->t_dupacks = 0;
 			}
 			break;

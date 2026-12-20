@@ -39,6 +39,8 @@
 #include "Common/System/OSD.h"
 #include "Common/Log.h"
 #include "Common/StringUtils.h"
+#include "Common/Net/SocketCompat.h"
+#include "Common/Net/Resolve.h"
 #include "Core/Config.h"
 #include "Core/Core.h"
 #include "Core/System.h"
@@ -161,7 +163,14 @@ bool PortManager::Initialize(unsigned int timeout) {
 	// m_LocalPort is UPNP_LOCAL_PORT_ANY (0), or UPNP_LOCAL_PORT_SAME (1) as an alias for 1900.
 	const int ipv6 = 0;
 	const unsigned char ttl = 2;
-	UPNPDev *devlist = upnpDiscover(timeout, nullptr, nullptr, m_LocalPort, ipv6, ttl, &error);
+	// On the network configuration's interface when there is one, or a host with several networks
+	// asks whichever it prefers (a VPN, say) and finds no router.
+	char multicastIf[INET_ADDRSTRLEN]{};
+	const u32 bindAddr = net::GetOutboundBindAddress();
+	if (bindAddr != 0) {
+		inet_ntop(AF_INET, &bindAddr, multicastIf, sizeof(multicastIf));
+	}
+	UPNPDev *devlist = upnpDiscover(timeout, multicastIf[0] ? multicastIf : nullptr, nullptr, m_LocalPort, ipv6, ttl, &error);
 	if (!devlist) {
 		ERROR_LOG(Log::Net, "PortManager - upnpDiscover failed (error: %i) or no UPnP device detected", error);
 		m_InitState = UPNP_INITSTATE_NONE;
@@ -708,4 +717,71 @@ void UPnP_Notify() {
 		g_upnpResetBackoff = true;
 	}
 	g_upnpCond.notify_one();
+}
+
+UPnPTestResult UPnP_TestPort(unsigned int localAddr, const char *protocol, unsigned short port) {
+	UPnPTestResult result;
+#ifdef WITH_UPNP
+	result.supported = true;
+	char multicastIf[INET_ADDRSTRLEN]{};
+	if (localAddr != 0) {
+		inet_ntop(AF_INET, &localAddr, multicastIf, sizeof(multicastIf));
+	}
+	int error = 0;
+	UPNPDev *devlist = upnpDiscover(2000, multicastIf[0] ? multicastIf : nullptr, nullptr, UPNP_LOCAL_PORT_ANY, 0, 2, &error);
+	if (!devlist) {
+		return result;
+	}
+	result.deviceFound = true;
+
+	UPNPUrls urls{};
+	IGDdatas datas{};
+	char lanaddr[64] = "";
+#if (MINIUPNPC_API_VERSION >= 18)
+	const int status = UPNP_GetValidIGD(devlist, &urls, &datas, lanaddr, sizeof(lanaddr), nullptr, 0);
+#else
+	const int status = UPNP_GetValidIGD(devlist, &urls, &datas, lanaddr, sizeof(lanaddr));
+#endif
+	lanaddr[sizeof(lanaddr) - 1] = '\0';
+	freeUPNPDevlist(devlist);
+	// 1 to 3 are gateways (connected, on a reserved address, or reporting no connection).
+	if (status < 1 || status > 3 || !urls.controlURL || urls.controlURL[0] == '\0') {
+		if (status >= 1) {
+			FreeUPNPUrls(&urls);
+		}
+		return result;
+	}
+	result.gatewayFound = true;
+	result.lanIp = lanaddr;
+
+	char externalIp[40 + 1] = "";
+	if (UPNP_GetExternalIPAddress(urls.controlURL, datas.first.servicetype, externalIp) == UPNPCOMMAND_SUCCESS) {
+		externalIp[sizeof(externalIp) - 1] = '\0';
+		result.externalIp = externalIp;
+	}
+
+	char portStr[16];
+	snprintf(portStr, sizeof(portStr), "%d", port);
+	char intClient[40 + 1] = "";
+	char intPort[6 + 1] = "";
+	if (UPNP_GetSpecificPortMappingEntry(urls.controlURL, datas.first.servicetype, portStr, protocol, nullptr, intClient, intPort, nullptr, nullptr, nullptr) == UPNPCOMMAND_SUCCESS) {
+		intClient[sizeof(intClient) - 1] = '\0';
+		intPort[sizeof(intPort) - 1] = '\0';
+		result.alreadyMapped = true;
+		result.mappedTo = std::string(intClient) + ":" + intPort;
+	} else {
+		int r = UPNP_AddPortMapping(urls.controlURL, datas.first.servicetype, portStr, portStr, lanaddr, "PPSSPP connection test", protocol, nullptr, "60");
+		if (r == 725) {
+			// OnlyPermanentLeasesSupported
+			r = UPNP_AddPortMapping(urls.controlURL, datas.first.servicetype, portStr, portStr, lanaddr, "PPSSPP connection test", protocol, nullptr, "0");
+		}
+		result.mapped = r == UPNPCOMMAND_SUCCESS;
+		result.mapError = r;
+		if (result.mapped) {
+			UPNP_DeletePortMapping(urls.controlURL, datas.first.servicetype, portStr, protocol, nullptr);
+		}
+	}
+	FreeUPNPUrls(&urls);
+#endif // WITH_UPNP
+	return result;
 }

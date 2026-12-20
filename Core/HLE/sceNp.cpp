@@ -280,11 +280,16 @@ void NpConnectAbandon(const std::shared_ptr<net::NPAuthAgent> &agent) {
 	NpConnectReap(false);
 }
 
+void __NpSignOut() {
+	if (npAuthServer && npAuthServer->IsConnected()) {
+		npAuthServer->Disconnect();
+	}
+}
+
 void __NpShutdown() {
 	npConnectJob.reset();
 	NpConnectReap(true);
-	if (npAuthServer && npAuthServer->IsConnected())
-		npAuthServer->Disconnect();
+	__NpSignOut();
 	std::lock_guard<std::recursive_mutex> npAuthGuard(npAuthEvtMtx);
 	npAuthRequests.clear();
 	npTssWaits.clear();
@@ -366,6 +371,8 @@ static int sceNpTerm()
 {
 	// Reset sign in state.
 	npSigninState = NP_SIGNIN_STATUS_NONE;
+	// Not every game calls sceNpServiceTerm on its way out.
+	__NpSignOut();
 
 	// No parameters
 	return hleLogError(Log::sceNet, 0, "UNIMPL");
@@ -948,8 +955,7 @@ static int sceNpServiceTerm()
 {
 	DEBUG_LOG(Log::sceNet, "%s(%08x) at %08x", __FUNCTION__, currentMIPS->pc);
 
-	if (npAuthServer && npAuthServer->IsConnected())
-		npAuthServer->Disconnect();
+	__NpSignOut();
 	// No parameters
 	return hleLogError(Log::sceNet, 0, "UNIMPL");
 }
