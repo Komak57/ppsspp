@@ -107,7 +107,7 @@ namespace net {
 				inet_ntop(possible->ai_family, host_addr, ip_address, sizeof(ip_address));
 				char portStr[8]{};
 				memcpy(portStr, std::to_string(port_).c_str(), std::to_string(port_).length());
-				if ((ret = mbedtls_net_connect(&tls.netCtx, ip_address, portStr, MBEDTLS_NET_PROTO_TCP)) != 0) {
+				if ((ret = NetConnectFromConfig(&tls.netCtx, ip_address, portStr)) != 0) {
 					ERROR_LOG(Log::sceNet, "SSLConnect - mbedtls_net_connect(netCtx, %s, %s, PROTO_TCP) call to %s failed with -0x%04x)", ip_address, portStr, (unsigned int)-ret);
 					goto retry;
 				}
@@ -613,7 +613,7 @@ namespace net {
 				inet_ntop(possible->ai_family, host_addr, ip_address, sizeof(ip_address));
 				char portStr[8]{};
 				memcpy(portStr, std::to_string(port_).c_str(), std::to_string(port_).length());
-				if ((ret = mbedtls_net_connect(&tls.netCtx, ip_address, portStr, MBEDTLS_NET_PROTO_TCP)) != 0) {
+				if ((ret = NetConnectFromConfig(&tls.netCtx, ip_address, portStr)) != 0) {
 					char errbuf[128];
 					mbedtls_strerror(ret, errbuf, sizeof(errbuf));
 					ERROR_LOG(Log::sceNet, "Connect - mbedtls_net_connect(netCtx, %s, %s, PROTO_TCP) call failed with -0x%04x (%s))", ip_address, portStr, ret, errbuf);

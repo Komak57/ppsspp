@@ -5,6 +5,7 @@
 #include <vector>
 
 struct addrinfo;
+struct sockaddr;
 
 namespace net {
 
@@ -56,6 +57,16 @@ int inet_pton(int af, const char* src, void* dst);
 // just the one configured in the OS. Also blocking, currently.
 // NOTE: This contains an internal cache that cannot be invalidated currently. TODO: At least add a timeout,
 // although a process restart will clear it up anyway so maybe not that important...
-bool DirectDNSLookupIPV4(const char *dnsServer, const char *host, uint32_t *ipv4_addr);
+// bindAddr: the local IPv4 address (network order) to ask from, 0 for the outbound address.
+bool DirectDNSLookupIPV4(const char *dnsServer, const char *host, uint32_t *ipv4_addr, uint32_t bindAddr = 0);
+
+// The local IPv4 address (network order) every outgoing socket binds to before it connects or
+// sends, so traffic leaves by the chosen network and not by whichever the host prefers. 0 (the
+// start-up value) leaves sockets unbound. Set while a network configuration is connected.
+void SetOutboundBindAddress(uint32_t addr);
+uint32_t GetOutboundBindAddress();
+// Binds sock (port 0) for a connection to dest. Nothing to do, and true, when no address is
+// set, dest is not IPv4, or dest is this machine. False when the host refuses the bind.
+bool BindOutbound(intptr_t sock, const sockaddr *dest);
 
 }  // namespace net

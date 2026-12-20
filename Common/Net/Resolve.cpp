@@ -7,6 +7,7 @@
 #include <vector>
 #include <map>
 #include <mutex>
+#include <atomic>
 
 #include "Common/Log.h"
 #include "Common/TimeUtil.h"
@@ -627,7 +628,7 @@ struct DNSCacheEntry {
 static std::map<std::string, DNSCacheEntry> g_directDNSCache;
 static std::mutex g_directDNSCacheLock;  // The settings UI looks up from its own thread too.
 
-bool DirectDNSLookupIPV4(const char *dns_server_ip, const char *domain, uint32_t *ipv4_addr) {
+bool DirectDNSLookupIPV4(const char *dns_server_ip, const char *domain, uint32_t *ipv4_addr, uint32_t bindAddr) {
 	if (!strlen(dns_server_ip)) {
 		WARN_LOG(Log::Net, "Direct lookup: DNS server not specified");
 		return false;
@@ -683,6 +684,19 @@ bool DirectDNSLookupIPV4(const char *dns_server_ip, const char *domain, uint32_t
 		closesocket(sockfd);
 		return false;
 	}
+	if (bindAddr != 0) {
+		sockaddr_in local{};
+		local.sin_family = AF_INET;
+		local.sin_addr.s_addr = bindAddr;
+		if (::bind(sockfd, (const sockaddr *)&local, sizeof(local)) != 0) {
+			ERROR_LOG(Log::Net, "Direct DNS: could not bind to the requested local address (error %d)", (int)socket_errno);
+			closesocket(sockfd);
+			return false;
+		}
+	} else if (!BindOutbound((intptr_t)sockfd, (const sockaddr *)&server_addr)) {
+		closesocket(sockfd);
+		return false;
+	}
 
 	// Build DNS query
 	unsigned char buffer[1024]{};
@@ -730,6 +744,36 @@ bool DirectDNSLookupIPV4(const char *dns_server_ip, const char *domain, uint32_t
 
 	std::lock_guard<std::mutex> guard(g_directDNSCacheLock);
 	g_directDNSCache[key] = DNSCacheEntry{ *ipv4_addr };
+	return true;
+}
+
+static std::atomic<uint32_t> g_outboundBindAddr{0};
+
+void SetOutboundBindAddress(uint32_t addr) {
+	g_outboundBindAddr.store(addr);
+}
+
+uint32_t GetOutboundBindAddress() {
+	return g_outboundBindAddr.load();
+}
+
+bool BindOutbound(intptr_t sock, const sockaddr *dest) {
+	const uint32_t addr = g_outboundBindAddr.load();
+	if (addr == 0 || !dest || dest->sa_family != AF_INET) {
+		return true;
+	}
+	const uint32_t destAddr = ((const sockaddr_in *)dest)->sin_addr.s_addr;
+	if ((ntohl(destAddr) >> 24) == 127 || destAddr == addr) {
+		return true;
+	}
+	sockaddr_in local{};
+	local.sin_family = AF_INET;
+	local.sin_addr.s_addr = addr;
+	if (::bind((SOCKET)sock, (const sockaddr *)&local, sizeof(local)) != 0) {
+		const uint8_t *ip = (const uint8_t *)&addr;
+		ERROR_LOG(Log::Net, "Could not bind an outgoing socket to %d.%d.%d.%d (error %d). Is the network configuration's address still this device's?", ip[0], ip[1], ip[2], ip[3], (int)socket_errno);
+		return false;
+	}
 	return true;
 }
 

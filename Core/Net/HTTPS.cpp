@@ -1,6 +1,45 @@
 #include "Core/Net/HTTPS.h"
 #include "Common/Log.h"
 #include "Core/HLE/HLE.h"
+#include "Common/Net/SocketCompat.h"
+#include "Common/Net/Resolve.h"
+
+int NetConnectFromConfig(mbedtls_net_context *ctx, const char *host, const char *port) {
+	if (net::GetOutboundBindAddress() == 0) {
+		ERROR_LOG(Log::sceNet, "Not connecting to %s:%s: no network configuration address to connect from", host, port);
+		return MBEDTLS_ERR_NET_BIND_FAILED;
+	}
+	addrinfo hints{};
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_STREAM;
+	hints.ai_protocol = IPPROTO_TCP;
+	addrinfo *list = nullptr;
+	if (getaddrinfo(host, port, &hints, &list) != 0) {
+		return MBEDTLS_ERR_NET_UNKNOWN_HOST;
+	}
+	int ret = MBEDTLS_ERR_NET_UNKNOWN_HOST;
+	for (addrinfo *cur = list; cur != nullptr; cur = cur->ai_next) {
+		const SOCKET sock = socket(cur->ai_family, cur->ai_socktype, cur->ai_protocol);
+		if (sock == INVALID_SOCKET) {
+			ret = MBEDTLS_ERR_NET_SOCKET_FAILED;
+			continue;
+		}
+		if (!net::BindOutbound((intptr_t)sock, cur->ai_addr)) {
+			closesocket(sock);
+			ret = MBEDTLS_ERR_NET_BIND_FAILED;
+			continue;
+		}
+		if (connect(sock, cur->ai_addr, (int)cur->ai_addrlen) == 0) {
+			ctx->fd = (int)sock;
+			ret = 0;
+			break;
+		}
+		closesocket(sock);
+		ret = MBEDTLS_ERR_NET_CONNECT_FAILED;
+	}
+	freeaddrinfo(list);
+	return ret;
+}
 
 // mbedtls debug callback (moved out of Log.h - as a static in that header it
 // tripped -Werror=unused-function in every TU on Android).

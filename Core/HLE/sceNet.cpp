@@ -1781,6 +1781,8 @@ void NetApctlInfo::UpdateFromApctl(const SceNetApctlInfoInternal &info) {
 		}
 	}
 	localPort.store(SCE_SIGN_PORT);
+	// Sign-in, HTTP and DNS leave from the same address as the P2P port.
+	net::SetOutboundBindAddress(localAddr.load());
 	
 	if (::inet_pton(AF_INET, info.subNetMask, &sockAddr.sin_addr) == 1)
 		subnetMask.store(sockAddr.sin_addr.s_addr);
@@ -1795,6 +1797,7 @@ void NetApctlInfo::UpdateFromApctl(const SceNetApctlInfoInternal &info) {
 
 void NetApctlInfo::Reset() {
 	localAddr.store(0);
+	net::SetOutboundBindAddress(0);
 	subnetMask.store(0);
 	gateway.store(0);
 	primaryDns.store(0);

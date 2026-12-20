@@ -39,6 +39,8 @@
 #include "Common/System/OSD.h"
 #include "Common/Log.h"
 #include "Common/StringUtils.h"
+#include "Common/Net/SocketCompat.h"
+#include "Common/Net/Resolve.h"
 #include "Core/Config.h"
 #include "Core/Core.h"
 #include "Core/System.h"
@@ -161,7 +163,14 @@ bool PortManager::Initialize(unsigned int timeout) {
 	// m_LocalPort is UPNP_LOCAL_PORT_ANY (0), or UPNP_LOCAL_PORT_SAME (1) as an alias for 1900.
 	const int ipv6 = 0;
 	const unsigned char ttl = 2;
-	UPNPDev *devlist = upnpDiscover(timeout, nullptr, nullptr, m_LocalPort, ipv6, ttl, &error);
+	// On the network configuration's interface when there is one, or a host with several networks
+	// asks whichever it prefers (a VPN, say) and finds no router.
+	char multicastIf[INET_ADDRSTRLEN]{};
+	const u32 bindAddr = net::GetOutboundBindAddress();
+	if (bindAddr != 0) {
+		inet_ntop(AF_INET, &bindAddr, multicastIf, sizeof(multicastIf));
+	}
+	UPNPDev *devlist = upnpDiscover(timeout, multicastIf[0] ? multicastIf : nullptr, nullptr, m_LocalPort, ipv6, ttl, &error);
 	if (!devlist) {
 		ERROR_LOG(Log::Net, "PortManager - upnpDiscover failed (error: %i) or no UPnP device detected", error);
 		m_InitState = UPNP_INITSTATE_NONE;
