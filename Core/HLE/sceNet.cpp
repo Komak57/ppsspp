@@ -1905,6 +1905,9 @@ int sceNetApctlDisconnect() {
 		hleCall(sceNetAdhocctl, int, sceNetAdhocctlDisconnect);
 	}
 
+	// No access point, no server session.
+	__NpSignOut();
+
 	// Discards any pending events so we can disconnect immediately
 	apctlEvents.clear();
 	__UpdateApctlHandlers(netApctlState, PSP_NET_APCTL_STATE_DISCONNECTED, PSP_NET_APCTL_EVENT_DISCONNECT_REQUEST, 0);

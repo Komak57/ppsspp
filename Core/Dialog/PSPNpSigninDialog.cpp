@@ -172,6 +172,8 @@ int PSPNpSigninDialog::Init(u32 paramAddr) {
 	transitionStage = SigninStage::INIT;
 	// Initialize default selection pointers
 	InitForms();
+	// A session left over from the last sign-in would make the server refuse this one.
+	__NpSignOut();
 	server = NpCreateAuthAgent();
 	versionRetried_ = false;
 	StartFade(true);

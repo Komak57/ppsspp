@@ -60,6 +60,8 @@ extern addrinfo* STUN_addr;
 
 void __NpInit();
 void __NpShutdown();
+// Ends the server session, if one is up. The next sign-in dialog opens a new one.
+void __NpSignOut();
 
 void NpSetNpId(std::string newNpId);
 SceNpId* NpGetNpId();
