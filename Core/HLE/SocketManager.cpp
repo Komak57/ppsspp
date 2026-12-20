@@ -890,10 +890,9 @@ bool SocketManager::OpenSignalingPort() {
 	if (signalingPortHeld_) {
 		return true;
 	}
-	sockaddr_in local{};
-	getLocalIp(&local);
 	int hostErrno = 0;
-	if (g_inetPorts.Open(SCE_SIGN_PORT, local.sin_addr.s_addr, &hostErrno) == 0) {
+	// On the network configuration's address (InetHostBindAddress), whatever the ad hoc settings say.
+	if (g_inetPorts.Open(SCE_SIGN_PORT, 0, &hostErrno) == 0) {
 		// EADDRINUSE here usually means another PPSSPP instance owns 3658.
 		ERROR_LOG(Log::Signaling, "Unable to open the signaling port (port %d taken?)", SCE_SIGN_PORT);
 		return false;

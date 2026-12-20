@@ -61,6 +61,10 @@ u32 InetHostBindAddress(u32 guestAddr) {
 		sockaddr_in local{};
 		getLocalIp(&local);
 		addr = local.sin_addr.s_addr;
+		// getLocalIp answers 127.x when the ad hoc server setting is this machine.
+		if ((ntohl(addr) >> 24) == 127) {
+			addr = 0;
+		}
 		if (addr != 0) {
 			WARN_LOG(Log::sceNet, "inet port: the network configuration has no address yet, using the host's (%s)", ip2str(addr).c_str());
 		}
