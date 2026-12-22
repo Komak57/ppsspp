@@ -255,6 +255,7 @@ public:
 	void UpdateRoom(const NpRoomDataInternal &room);
 	void RemoveRoom(SceNpMatching2RoomId roomId);
 	bool Exists(SceNpMatching2RoomId roomId);
+	std::vector<SceNpMatching2RoomId> RoomIds();
 	bool GetRoom(SceNpMatching2RoomId roomId, NpRoomDataInternal *room);
 	// 0 if the room is not known.
 	SceNpMatching2RoomMemberId GetOwnerId(SceNpMatching2RoomId roomId);
@@ -264,9 +265,10 @@ public:
 	// False if the room is not known or the server gave none for it.
 	bool GetSignalingOptions(SceNpMatching2RoomId roomId, SceNpMatching2SignalingOptions *options);
 
-	// Buffer the password
+	// The password of the CreateJoinRoom request on its way, or that it has none.
 	void SetPassword(SceNpMatching2SessionPassword password);
-	// Save the buffered password
+	void ClearPassword();
+	// Gives the room that request made its password.
 	void SavePassword(SceNpMatching2RoomId roomId);
 	bool HasPassword(SceNpMatching2RoomId roomId);
 	SceNpMatching2SessionPassword GetRoomPassword(SceNpMatching2RoomId roomId);
@@ -321,6 +323,7 @@ private:
 
 	std::mutex mtx_;
 	SceNpMatching2SessionPassword bufpwd_{};
+	bool bufHasPwd_ = false;
 	std::unordered_map<SceNpMatching2WorldId, SceNpMatching2World> worlds_;
 	std::unordered_map<SceNpMatching2RoomId, Room> rooms_;
 };

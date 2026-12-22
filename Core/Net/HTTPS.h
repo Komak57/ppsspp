@@ -49,6 +49,8 @@ public:
 	int LoadDefaultCerts();
 	int InitializeSSL(std::string certPEM = "");
 	void ResetSSL();
+	// Ends an established TLS session so that the server sees it end. See HTTPS.cpp.
+	void EndSession(double waitSeconds);
 
 	bool GetOption(int id) {
 		auto it = this->httpsOptions.find(id);

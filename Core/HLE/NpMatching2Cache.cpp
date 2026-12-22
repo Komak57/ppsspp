@@ -181,6 +181,7 @@ void NpMatching2Cache::clear() {
 	worlds_.clear();
 	rooms_.clear();
 	bufpwd_ = SceNpMatching2SessionPassword();
+	bufHasPwd_ = false;
 }
 
 // ---- Worlds ----
@@ -236,6 +237,15 @@ void NpMatching2Cache::RemoveRoom(SceNpMatching2RoomId roomId) {
 	rooms_.erase(roomId);
 }
 
+std::vector<SceNpMatching2RoomId> NpMatching2Cache::RoomIds() {
+	std::lock_guard<std::mutex> lock(mtx_);
+	std::vector<SceNpMatching2RoomId> ids;
+	for (const auto &[roomId, room] : rooms_) {
+		ids.push_back(roomId);
+	}
+	return ids;
+}
+
 bool NpMatching2Cache::Exists(SceNpMatching2RoomId roomId) {
 	std::lock_guard<std::mutex> lock(mtx_);
 	return rooms_.find(roomId) != rooms_.end();
@@ -280,15 +290,23 @@ bool NpMatching2Cache::GetSignalingOptions(SceNpMatching2RoomId roomId, SceNpMat
 void NpMatching2Cache::SetPassword(SceNpMatching2SessionPassword password) {
 	std::lock_guard<std::mutex> lock(mtx_);
 	bufpwd_ = password;
+	bufHasPwd_ = true;
+}
+
+void NpMatching2Cache::ClearPassword() {
+	std::lock_guard<std::mutex> lock(mtx_);
+	bufpwd_ = SceNpMatching2SessionPassword();
+	bufHasPwd_ = false;
 }
 
 void NpMatching2Cache::SavePassword(SceNpMatching2RoomId roomId) {
 	std::lock_guard<std::mutex> lock(mtx_);
 	Room &entry = rooms_[roomId];
 	entry.data.roomId = roomId;
-	entry.hasPassword = true;
+	entry.hasPassword = bufHasPwd_;
 	entry.password = bufpwd_;
 	bufpwd_ = SceNpMatching2SessionPassword();
+	bufHasPwd_ = false;
 }
 
 bool NpMatching2Cache::HasPassword(SceNpMatching2RoomId roomId) {
