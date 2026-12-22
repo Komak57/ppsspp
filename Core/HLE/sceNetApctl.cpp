@@ -210,7 +210,7 @@ std::vector<NetApctlConfig> NetApctlEnumerateHostConfigs() {
 		if (iter == configs.end()) {
 			NetApctlConfig conf;
 			conf.cnf_name = "Default route";
-			conf.adapterId = "default-route";
+			conf.adapterId = NET_ADAPTER_DEFAULT_ROUTE;
 			conf.rawIp = routeAddr;
 			conf.rawNetmask = htonl(0xFFFFFF00u);  // unknown, as for the legacy fallback below
 			if (!configs.empty()) {
@@ -265,6 +265,59 @@ std::vector<NetApctlConfig> NetApctlEnumerateHostConfigs() {
 	return configs;
 }
 
+const char *const NET_ADAPTER_DEFAULT_ROUTE = "default-route";
+
+// Takes the adapter's current address, mask and router into a saved connection. True if any
+// of them changed.
+static bool RenewAddressFromAdapter(const NetApctlConfig &adapter, NetConnectionConfig *saved) {
+	u32 gateway = adapter.rawGateway;
+	if (gateway == 0 && adapter.rawIp != 0) {
+		// Same .1 guess as NetApctlEnumerateHostConfigs.
+		gateway = adapter.rawIp;
+		((u8 *)&gateway)[3] = 1;
+	}
+	// Unmasked: these are parsed back.
+	const std::string ip = ip2str(adapter.rawIp, false);
+	const std::string netmask = ip2str(adapter.rawNetmask, false);
+	const std::string route = ip2str(gateway, false);
+	if (saved->ip_address == ip && saved->netmask == netmask && saved->default_route == route) {
+		return false;
+	}
+	saved->ip_address = ip;
+	saved->netmask = netmask;
+	saved->default_route = route;
+	return true;
+}
+
+void NetApctlSetConnectionAdapter(const NetApctlConfig &host, NetConnectionConfig *conn) {
+	conn->adapter = host.adapterId;
+	RenewAddressFromAdapter(host, conn);
+	if (host.adapterId == NET_ADAPTER_DEFAULT_ROUTE) {
+		conn->how_to_set_ip = 1;
+	}
+}
+
+void NetApctlDeleteSavedConnection(int index) {
+	if (index < 0 || index >= (int)g_Config.vNetConnections.size()) {
+		return;
+	}
+	g_Config.vNetConnections.erase(g_Config.vNetConnections.begin() + index);
+	// Keep the latest id on the same connection, or clear it.
+	if (g_Config.iNetConfigLatest == index + 1) {
+		g_Config.iNetConfigLatest = 0;
+	} else if (g_Config.iNetConfigLatest > index + 1) {
+		g_Config.iNetConfigLatest--;
+	}
+}
+
+std::string NetApctlDisplayAddress(const std::string &address) {
+	u32 addr = 0;
+	if (inet_pton(AF_INET, address.c_str(), &addr) != 1) {
+		return address;
+	}
+	return ip2str(addr, true);
+}
+
 void NetApctlGenerateConfigs() {
 	const std::vector<NetApctlConfig> host = NetApctlEnumerateHostConfigs();  // never empty
 	std::vector<NetApctlConfig> configs;
@@ -272,19 +325,54 @@ void NetApctlGenerateConfigs() {
 		// Nothing saved: one unsaved entry from the Auto pick, so games can still connect.
 		configs.push_back(host[0]);
 	}
-	for (const NetConnectionConfig &saved : g_Config.vNetConnections) {
-		// A saved connection is fixed when it is made, as on a PSP: its address, mask and
-		// router are the ones stored in it, never re-read from the host. The host is only asked
-		// which adapter has that address now. If none does (another place, another network),
-		// the connection is not usable until it is edited or a new one is made.
+	bool savedChanged = false;
+	for (NetConnectionConfig &saved : g_Config.vNetConnections) {
+		const NetApctlConfig *pick = &host[0];
+		bool missing = false;
+
+		// DHCP: the address is the one the connection's own adapter has now, and only that
+		// adapter's. If the adapter is not there (a VPN can hide it), the last address stays
+		// and the connection fails; another adapter's address is never taken.
+		const bool dhcp = saved.how_to_set_ip != 1 && saved.adapter != NET_ADAPTER_DEFAULT_ROUTE;
+		if (dhcp) {
+			auto iter = host.end();
+			if (!saved.adapter.empty()) {
+				iter = std::find_if(host.begin(), host.end(), [&](const NetApctlConfig &conf) { return conf.adapterId == saved.adapter; });
+			} else {
+				// Saved with the adapter left on Auto: it is the adapter that has the saved
+				// address, from now on.
+				u32 lastIp = 0;
+				if (inet_pton(AF_INET, saved.ip_address.c_str(), &lastIp) == 1 && lastIp != 0) {
+					iter = std::find_if(host.begin(), host.end(), [&](const NetApctlConfig &conf) { return conf.rawIp == lastIp; });
+				}
+				if (iter != host.end() && !iter->adapterId.empty() && iter->adapterId != NET_ADAPTER_DEFAULT_ROUTE) {
+					saved.adapter = iter->adapterId;
+					savedChanged = true;
+				}
+			}
+			if (iter != host.end()) {
+				pick = &*iter;
+				if (RenewAddressFromAdapter(*iter, &saved)) {
+					INFO_LOG(Log::sceNet, "Net config '%s': adapter '%s' now has %s", saved.cnf_name.c_str(), iter->adapterId.c_str(), saved.ip_address.c_str());
+					savedChanged = true;
+				}
+			} else {
+				missing = true;
+				WARN_LOG(Log::sceNet, "Net config '%s': its adapter '%s' was not found, keeping its last address %s", saved.cnf_name.c_str(), saved.adapter.c_str(), saved.ip_address.c_str());
+			}
+		}
+
+		// Static: the address, mask and router are the ones stored, never re-read from the
+		// host. The host is only asked which adapter has that address now. If none does, the
+		// connection is not usable until it is edited or a new one is made.
 		u32 savedIp = 0, savedMask = 0, savedGateway = 0;
 		const bool hasAddress = inet_pton(AF_INET, saved.ip_address.c_str(), &savedIp) == 1 && savedIp != 0;
 		inet_pton(AF_INET, saved.netmask.c_str(), &savedMask);
 		inet_pton(AF_INET, saved.default_route.c_str(), &savedGateway);
 
-		const NetApctlConfig *pick = &host[0];
-		bool missing = false;
-		if (hasAddress) {
+		if (dhcp) {
+			// Settled above.
+		} else if (hasAddress) {
 			auto iter = std::find_if(host.begin(), host.end(), [&](const NetApctlConfig &conf) { return conf.rawIp == savedIp; });
 			if (iter != host.end()) {
 				pick = &*iter;
@@ -340,6 +428,9 @@ void NetApctlGenerateConfigs() {
 			conf.default_route.c_str(), conf.primary_dns.c_str(), conf.secondary_dns.c_str());
 	}
 	g_apctlConfigs = std::move(configs);
+	if (savedChanged) {
+		g_Config.Save("NetApctlGenerateConfigs");
+	}
 }
 
 int NetApctlConfCount() {
