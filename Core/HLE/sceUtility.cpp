@@ -604,13 +604,15 @@ void __UtilityDoState(PointerWrap &p) {
 }
 
 void __UtilityShutdown() {
-	saveDialog->Shutdown(true);
-	msgDialog->Shutdown(true);
-	oskDialog->Shutdown(true);
-	netDialog->Shutdown(true);
-	screenshotDialog->Shutdown(true);
-	gamedataInstallDialog->Shutdown(true);
-	npSigninDialog->Shutdown(true);
+	// The emulator is stopping the game. A dialog still open ends as an abort, then goes
+	// through its own close without the timed wait.
+	saveDialog->ForceClose();
+	msgDialog->ForceClose();
+	oskDialog->ForceClose();
+	netDialog->ForceClose();
+	screenshotDialog->ForceClose();
+	gamedataInstallDialog->ForceClose();
+	npSigninDialog->ForceClose();
 
 	// The kernel-memory block goes away with the kernel; recreate on next use.
 	netConfigListAddr = 0;
