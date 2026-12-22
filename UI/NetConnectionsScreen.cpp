@@ -218,9 +218,12 @@ NetConnectionConfig NetConnectionFromAdapter(const std::string &adapter) {
 	std::vector<NetApctlConfig> configs = NetApctlEnumerateHostConfigs();
 	const NetApctlConfig *host = FindHostConfig(configs, adapter);
 	if (host) {
-		conf.adapter = adapter;
+		// Auto is settled here: DHCP renews from this one adapter, by its id.
+		conf.adapter = host->adapterId;
 		conf.cnf_name = host->cnf_name;
 		conf.ssid = host->ssid;
+		// A route is not an adapter to renew from.
+		conf.how_to_set_ip = host->adapterId == NET_ADAPTER_DEFAULT_ROUTE ? 1 : 0;
 		FillFromHost(*host, &conf);
 	}
 	return conf;
@@ -434,13 +437,7 @@ void NetConnectionsScreen::CreatePopupContents(UI::ViewGroup *parent) {
 				if (!confirmed || i >= (int)g_Config.vNetConnections.size()) {
 					return;
 				}
-				g_Config.vNetConnections.erase(g_Config.vNetConnections.begin() + i);
-				// Keep the latest id on the same connection, or clear it.
-				if (g_Config.iNetConfigLatest == i + 1) {
-					g_Config.iNetConfigLatest = 0;
-				} else if (g_Config.iNetConfigLatest > i + 1) {
-					g_Config.iNetConfigLatest--;
-				}
+				NetApctlDeleteSavedConnection(i);
 			}));
 		});
 	}
@@ -515,6 +512,11 @@ void NetConnectionEditScreen::PollAdapter() {
 	hostConfigs_ = NetApctlEnumerateHostConfigs();
 	const NetApctlConfig *host = FindHostConfig(hostConfigs_, edit_.adapter);
 	if (host) {
+		// Auto becomes the adapter it picked.
+		edit_.adapter = host->adapterId;
+		if (host->adapterId == NET_ADAPTER_DEFAULT_ROUTE) {
+			edit_.how_to_set_ip = 1;
+		}
 		FillFromHost(*host, &edit_);
 	}
 	UpdateAdapterLabel();
@@ -567,13 +569,13 @@ void NetConnectionEditScreen::CreatePopupContents(UI::ViewGroup *parent) {
 	key->SetPasswordDisplay();
 	keyChoice_ = key;
 
-	// The addresses are saved with the connection and used as saved, like a PSP's. "Obtain
-	// automatically" fills them from the adapter when the connection is made or its adapter is
-	// picked again; "Manual" lets them be typed.
-	static const char *autoManualChoices[] = { "Obtain automatically", "Manual" };
-	PopupMultiChoice *ipSetting = content->Add(new PopupMultiChoice(&edit_.how_to_set_ip, n->T("IP address setting"), autoManualChoices, 0, ARRAY_SIZE(autoManualChoices), I18NCat::NETWORKING, screenManager()));
+	// DHCP: the addresses are the adapter's, read again from that adapter at every connect (the
+	// ones shown are the last seen). Static: they are typed here and used as they are.
+	static const char *ipAssignmentChoices[] = { "DHCP", "Static" };
+	PopupMultiChoice *ipSetting = content->Add(new PopupMultiChoice(&edit_.how_to_set_ip, n->T("IP assignment"), ipAssignmentChoices, 0, ARRAY_SIZE(ipAssignmentChoices), I18NCat::NETWORKING, screenManager()));
+	ipSetting->SetChoicesUntranslated(0, 0);
 	ipSetting->OnChoice.Add([this](UI::EventParams &e) {
-		// Back to automatic: detect again now, and save that.
+		// Back to DHCP: read the adapter again now.
 		if (edit_.how_to_set_ip != 1) {
 			// The DNS servers are the user's choice and stay.
 			const std::string primary = edit_.primary_dns, secondary = edit_.secondary_dns;

@@ -3,6 +3,8 @@
 #include "Core/HLE/HLE.h"
 #include "Common/Net/SocketCompat.h"
 #include "Common/Net/Resolve.h"
+#include "Common/File/FileDescriptor.h"
+#include "Common/TimeUtil.h"
 
 int NetConnectFromConfig(mbedtls_net_context *ctx, const char *host, const char *port) {
 	if (net::GetOutboundBindAddress() == 0) {
@@ -212,6 +214,37 @@ int HTTPS::InitializeSSL(std::string certPEM) {
 
 	tls.enabled = true;
 	return 0;
+}
+
+// Tells the server the session is over and waits a moment for it to close its side, before the
+// socket is closed. A plain close can end a connection with a single reset packet (when data
+// from the server is still unread), and a reset is never sent twice. RPCN 1.12 keeps no watch
+// on a connection that falls silent and refuses a second sign-in for the same account, so one
+// lost packet left the account signed in until the server was restarted. A close_notify is
+// data: TCP repeats it until the server has it, as long as the socket is still there.
+void HTTPS::EndSession(double waitSeconds) {
+	if (!tls.enabled || tls.netCtx.fd < 0 || tls.sslCtx.state != MBEDTLS_SSL_HANDSHAKE_OVER) {
+		return;
+	}
+	const double deadline = time_now_d() + waitSeconds;
+	int ret;
+	while ((ret = mbedtls_ssl_close_notify(&tls.sslCtx)) == MBEDTLS_ERR_SSL_WANT_WRITE || ret == MBEDTLS_ERR_SSL_WANT_READ) {
+		if (time_now_d() > deadline || !fd_util::WaitUntilReady(tls.netCtx.fd, 0.05, true)) {
+			break;
+		}
+	}
+	// No more from us (SHUT_WR, SD_SEND). The server answers by closing: read until it has.
+	shutdown(tls.netCtx.fd, 1);
+	char scratch[512];
+	while (time_now_d() < deadline) {
+		if (!fd_util::WaitUntilReady(tls.netCtx.fd, 0.05, false)) {
+			continue;
+		}
+		const int got = (int)recv(tls.netCtx.fd, scratch, sizeof(scratch), MSG_NOSIGNAL);
+		if (got <= 0 && !(got < 0 && (socket_errno == EAGAIN || socket_errno == EWOULDBLOCK))) {
+			break;
+		}
+	}
 }
 
 void HTTPS::ResetSSL() {

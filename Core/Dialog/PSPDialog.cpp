@@ -195,6 +195,20 @@ void PSPDialog::EndDraw()
 	PPGeEnd();
 }
 
+// 2 is what the firmware's dialogs report when they are stopped while still open
+// (netconf_plugin.prx 6.60, the stop entry at 0x852c).
+void PSPDialog::ForceClose() {
+	const bool open = status == SCE_UTILITY_STATUS_INITIALIZE || status == SCE_UTILITY_STATUS_RUNNING;
+	if (open && pendingStatus != SCE_UTILITY_STATUS_FINISHED) {
+		pspUtilityDialogCommon *common = GetCommonParam();
+		if (common) {
+			common->result = SCE_UTILITY_DIALOG_RESULT_ABORT;
+		}
+		ChangeStatus(SCE_UTILITY_STATUS_FINISHED, 0);
+	}
+	Shutdown(true);
+}
+
 int PSPDialog::Shutdown(bool force)
 {
 	if (force) {

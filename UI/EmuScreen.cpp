@@ -492,8 +492,8 @@ EmuScreen::~EmuScreen() {
 
 void EmuScreen::dialogFinished(const Screen *dialog, DialogResult result) {
 	std::string_view tag = dialog->tag();
-	if (tag == "TextEditPopup") {
-		// Chat message finished.
+	if (tag == "TextEditPopup" || tag == "InputBoxFallback") {
+		// Chat message finished, or text typed for one of the PSP's dialogs.
 		return;
 	}
 

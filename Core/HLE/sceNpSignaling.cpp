@@ -1332,21 +1332,35 @@ namespace net {
             Die(it->second, SCE_NP_MATCHING2_SIGNALING_ERROR_TIMEOUT);
     }
 
-    // Only the way down is anyone else's to ask for. It happens here and now, so that a
-    // connection ended for one room is over before the same player is met in the next.
+    // Only the way down is anyone else's to ask for: the member has left the room. It happens
+    // here and now, so that a connection ended for one room is over before the same player is
+    // met in the next. The error code is not for the game (see Drop).
     void SIGAgent::update_si_status(std::shared_ptr<SceSignalingPeer>& si, s32 new_status, s32 error_code) {
         if (!si || new_status != SCE_NP_SIGNALING_CONN_STATUS_INACTIVE)
             return;
         std::lock_guard<std::recursive_mutex> lock(mtx_);
-        Die(si, error_code);
+        Drop(si);
     }
 
+    // We left the room, or it is gone.
     void SIGAgent::DisconnectUsers(SceNpMatching2RoomId room_id) {
         std::lock_guard<std::recursive_mutex> lock(mtx_);
         for (auto& [conn_id, si] : sig_peers) {
             if (si->room_id == room_id)
-                Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_MYSELF);
+                Drop(si);
         }
+    }
+
+    // A connection the room no longer calls for: the member left, the room is gone, or we left
+    // it. np_matching2.prx's room reconcile (FUN_00026168) ends these through FUN_000250e8,
+    // which takes the context off the connection before the teardown, so the game's signaling
+    // callback hears nothing (FUN_00025340 has no context left to call). No close is sent
+    // either: FUN_0002890c looks for a room the two still share and finds none (FUN_00025f98).
+    // A Dead with an error code here is an Infra error to PSP2i when the member was the room's
+    // owner (matching2_room_signaling_cbfunc 08cb35fc), and a close sent on leaving is that
+    // same error to everyone who stays.
+    void SIGAgent::Drop(std::shared_ptr<SceSignalingPeer>& si) {
+        Die(si, SCE_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_MYSELF, true);
     }
 
     // RPCN's nudge to send something a peer's way so its NAT lets us in. Both sides ping every
@@ -1753,10 +1767,10 @@ namespace net {
     }
 
     // The end of a connection, whatever state it was in (FUN_000278f8).
-    void SIGAgent::Die(std::shared_ptr<SceSignalingPeer>& si, s32 error_code) {
+    void SIGAgent::Die(std::shared_ptr<SceSignalingPeer>& si, s32 error_code, bool quiet) {
         if (si->state == SIG_STATE_DEAD && si->conn_status == SCE_NP_SIGNALING_CONN_STATUS_INACTIVE)
             return;
-        if (si->state > SIG_STATE_NEW && si->state >= SIG_STATE_OFFER_SENT) {
+        if (!quiet && si->state > SIG_STATE_NEW && si->state >= SIG_STATE_OFFER_SENT) {
             NpSigRelay msg;
             msg.cmd = SIG_CMD_CLOSE;
             SendRelay(si, msg);
@@ -1768,8 +1782,8 @@ namespace net {
         // FUN_000278f8 gives the slot back and closes the pair (FUN_000280c0).
         ReleaseStunSlot(si);
         ClosePair(si);
-        const bool told = si->conn_status != SCE_NP_SIGNALING_CONN_STATUS_INACTIVE;
-        NOTICE_LOG(Log::Signaling, "Connection to %s is over (state %d): %08x", si->npid.ToString().c_str(), si->state, error_code);
+        const bool told = !quiet && si->conn_status != SCE_NP_SIGNALING_CONN_STATUS_INACTIVE;
+        NOTICE_LOG(Log::Signaling, "Connection to %s is over (state %d): %08x%s", si->npid.ToString().c_str(), si->state, error_code, quiet ? " (dropped with the room, the game is not told)" : "");
         // A handshake that never finished is no fault in the session the game has: the other
         // side spoke another protocol, or no address of its got through a NAT. The game hears
         // that this player's connection is dead and nothing more. PSP2i takes an error code

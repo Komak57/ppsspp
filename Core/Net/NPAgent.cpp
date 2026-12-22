@@ -11,6 +11,7 @@
 #include "Common/File/FileDescriptor.h"
 #include "Common/SysError.h"
 #include <Core/HLE/sceRtc.h>
+#include "Core/HLE/sceNp2.h"
 
 bool IsBigEndian() {
 	uint16_t number = 0x1;
@@ -288,6 +289,7 @@ namespace net {
 		if (!SendRaw(packet, timeout, cancelled)) {
 			ERROR_LOG(Log::IO, "Send Failed - Disconnecting");
 			Disconnect();
+			__NpMatching2ServerLost(NP_SERVER_LOST_RESET);
 			return false;
 		}
 		return true;
@@ -325,8 +327,10 @@ namespace net {
 					switch (sent) {
 					case MBEDTLS_ERR_NET_CONN_RESET:
 					case MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY:
-						ERROR_LOG(Log::sceNet, "FlushSocket: Client closed connection gracefully");
-						return true;
+						// Nothing was sent. Reported as sent, the request waited out its whole
+						// timeout for an answer that could not come.
+						ERROR_LOG(Log::sceNet, "SSL write failed: the server has closed the connection");
+						return false;
 					default:
 						ERROR_LOG(Log::sceNet, "SSL write failed: -0x%04x", -sent);
 						return false;
@@ -608,6 +612,7 @@ namespace net {
 		if (!sent) {
 			ERROR_LOG(Log::IO, "Send Failed - Disconnecting");
 			Disconnect();
+			__NpMatching2ServerLost(NP_SERVER_LOST_RESET);
 			return false;
 		}
 		return true;
@@ -645,8 +650,10 @@ namespace net {
 					switch (sent) {
 					case MBEDTLS_ERR_NET_CONN_RESET:
 					case MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY:
-						ERROR_LOG(Log::sceNet, "FlushSocket: Client closed connection gracefully");
-						return true;
+						// Nothing was sent. Reported as sent, the request waited out its whole
+						// timeout for an answer that could not come.
+						ERROR_LOG(Log::sceNet, "SSL write failed: the server has closed the connection");
+						return false;
 					default:
 						ERROR_LOG(Log::sceNet, "SSL write failed: -0x%04x", -sent);
 						return false;

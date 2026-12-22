@@ -80,6 +80,7 @@ namespace net {
 		stop_read_thread();
 		// Not only while `connected`: the read loop clears that when the server closes on us.
 		if (tls.enabled) {
+			EndSession(0.5);
 			// First shut down network I/O so ssl_read unblocks
 			ResetSSL();
 		}
@@ -1140,11 +1141,17 @@ namespace net {
 		// sends a password is turned away unless it matches the room's, and a room with none
 		// matches nothing: White Knight Chronicles sends eight zero bytes both to create and to
 		// join, with no slot mask. (RPCN room_manager.rs get_a_slot.)
+		// What sceNpMatching2GetRoomPasswordLocal gives back is the password of this request
+		// and nothing else (np_matching2.prx 0x14a1c: request +0x38 to room +0x68/+0x6c).
 		if (req->roomPassword.IsValid()) {
 			final_roompassword = builder.CreateVector(req->roomPassword->data, 8);
-		} else if (req->passwordSlotMask.IsValid()) {
-			auto default_pwd = new u8[SCE_NP_MATCHING2_SESSION_PASSWORD_SIZE]{ 0x50, 0x77, 0x4E, 0x61, 0x4E, 0x00, 0x00, 0x00 };
-			final_roompassword = builder.CreateVector(default_pwd, 8);
+			npServer->cache.SetPassword(*req->roomPassword);
+		} else {
+			npServer->cache.ClearPassword();
+			if (req->passwordSlotMask.IsValid()) {
+				const u8 default_pwd[SCE_NP_MATCHING2_SESSION_PASSWORD_SIZE]{ 0x50, 0x77, 0x4E, 0x61, 0x4E, 0x00, 0x00, 0x00 };
+				final_roompassword = builder.CreateVector(default_pwd, 8);
+			}
 		}
 		np2::Vec<np2_structs_GroupConfig> final_groupconfigs_vec;
 		if (req->groupConfigNum && req->groupConfig.IsValid())
@@ -1461,6 +1468,10 @@ namespace net {
 			sigServer->reject_sig(conn_id);
 		return result;
 	}
+	// The room of each LeaveRoom request that is waiting for its answer.
+	static std::mutex g_leavingLock;
+	static std::unordered_map<SceNpMatching2RequestId, SceNpMatching2RoomId> g_leaving;
+
 	int RPCN::Matching::LeaveRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2LeaveRoomRequest> req) {
 		np2::Builder builder;
 		np2::Ref<np2_structs_PresenceOptionData> final_optdata = CreatePresenceOptionData(builder, builder.CreateVector(req->optData.data, 16), req->optData.length);
@@ -1475,22 +1486,40 @@ namespace net {
 
 		INFO_LOG(Log::Matching, "Leaving Room #%d", req->roomId);
 
-		// Send Finished, RPSC3 triggers this in sceNpSignalingTerminateConnection
-		//auto connId = sigServer->get_always_conn_id(*NpGetNpId());
-		//sigServer->stop_sig_nl(connId, false);
-
-		// Execute signaling callback to update users
-		sigServer->DisconnectUsers(req->roomId);
+		// The room's connections end when the server has answered, as on the firmware
+		// (np_matching2.prx 0x1504c -> 0x37d0, then the reconcile). Ending them takes the
+		// members out of the peer registry, which resets every stream to them (pspnet_inet
+		// FUN_00027a9c). Done before the request went out, that reset reached a member in the
+		// same instant as the FIN of the stream the game had just closed, and PSP2i takes a
+		// reset for an error where a close is the party ending (TSocketStream::Receive 08d9b34c).
+		{
+			std::lock_guard<std::mutex> guard(g_leavingLock);
+			g_leaving[reqId] = req->roomId;
+		}
 
 		bool flushed = Send(&packet, 5.0, &cancelled);
 		if (!flushed) {
 			ERROR_LOG(Log::Matching, "Unable to Send, returning Empty");
+			sigServer->DisconnectUsers(req->roomId);
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_LeaveRoom, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, 0);
 		}
 		
 		return SCE_NP_MATCHING2_OKAY;
 	}
 	int RPCN::Matching::LeaveRoom_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+		// Whatever the server says, the room's connections are over for us.
+		{
+			SceNpMatching2RoomId leaving = 0;
+			{
+				std::lock_guard<std::mutex> guard(g_leavingLock);
+				if (auto it = g_leaving.find(reqId); it != g_leaving.end()) {
+					leaving = it->second;
+					g_leaving.erase(it);
+				}
+			}
+			if (leaving != 0)
+				sigServer->DisconnectUsers(leaving);
+		}
 		switch ((ErrorType)resp.error) {
 		case ErrorType::NoError:
 			break;
@@ -1514,12 +1543,9 @@ namespace net {
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_LeaveRoom, SCE_NP_MATCHING2_SIGNALING_ERROR_PARSER_FAILED, 0);
 		}
 
-		// Remove room from cache
-		//npServer->cache.RemoveRoom(roomId);
-
-		//if (npMatching2ThreadID)
-			//__KernelStopThread(npMatching2ThreadID, 0, "User Left Room");
-
+		// The firmware drops the room as it reads the reply, before the game's callback
+		// (np_matching2.prx 0x1504c -> 0x37d0). The Local calls then answer 0x80550caa for it.
+		npServer->cache.RemoveRoom(roomId);
 
 		return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_LeaveRoom, SCE_NP_MATCHING2_OKAY, 0);
 	}
@@ -1784,12 +1810,17 @@ namespace net {
 		packet.Pack(CommandType::SetRoomDataExternal, generate_uid(ctxId, reqId));
 
 		INFO_LOG(Log::Matching, "Setting Room Data External for Room #%d", req->roomId);
+		const SceNpMatching2Event failedEvent = SCE_NP_MATCHING2_REQUEST_EVENT_SetRoomDataExternal;
 
 		// NPAgent::Send('001000AB00000001000000000000004E50575230313434365F30308C0000001C0000001800240020001C0000001800140010000C0008000000040018000000200000003800000000000004000000641400000001000000CCCCCCCC180000000B0000004C004D004E004F0050005100520053005400550056000000010000000C00000008000C000700080008000000000000040C00000008000C00060008000800000000004C003F000000')
 		bool flushed = Send(&packet, 5.0, &cancelled);
 		if (!flushed) {
 			ERROR_LOG(Log::Matching, "Unable to Send, returning Empty");
-			return (u8)ErrorType::NotFound;
+			// The firmware answers every request on a connection that ended with the
+			// connection's error, here that the server closed it (np_matching2.prx 0x1e8f4,
+			// 0x20e3c), and the call itself has long returned 0.
+			notifyRequestHandler(ctxId, reqId, failedEvent, 0x80550c0f, 0);
+			return SCE_NP_MATCHING2_OKAY;
 		}
 
 		return SCE_NP_MATCHING2_OKAY;
@@ -1892,12 +1923,17 @@ namespace net {
 		packet.Pack(CommandType::GetRoomMemberDataInternal, generate_uid(ctxId, reqId));
 
 		INFO_LOG(Log::Matching, "Getting Room Data Internal for Room #%d", req->roomId);
+		const SceNpMatching2Event failedEvent = SCE_NP_MATCHING2_REQUEST_EVENT_GetRoomMemberDataInternal;
 
 		// NPAgent::Send('001000AB00000001000000000000004E50575230313434365F30308C0000001C0000001800240020001C0000001800140010000C0008000000040018000000200000003800000000000004000000641400000001000000CCCCCCCC180000000B0000004C004D004E004F0050005100520053005400550056000000010000000C00000008000C000700080008000000000000040C00000008000C00060008000800000000004C003F000000')
 		bool flushed = Send(&packet, 5.0, &cancelled);
 		if (!flushed) {
 			ERROR_LOG(Log::Matching, "Unable to Send, returning Empty");
-			return (u8)ErrorType::NotFound;
+			// The firmware answers every request on a connection that ended with the
+			// connection's error, here that the server closed it (np_matching2.prx 0x1e8f4,
+			// 0x20e3c), and the call itself has long returned 0.
+			notifyRequestHandler(ctxId, reqId, failedEvent, 0x80550c0f, 0);
+			return SCE_NP_MATCHING2_OKAY;
 		}
 
 		return SCE_NP_MATCHING2_OKAY;
@@ -2179,6 +2215,7 @@ namespace net {
 		// Not while another thread is in the middle of a write.
 		std::lock_guard<std::mutex> guard(sendMtx_);
 		if (tls.enabled) {
+			EndSession(0.5);
 			// First shut down network I/O so ssl_read unblocks
 			ResetSSL();
 		}
@@ -2297,6 +2334,7 @@ namespace net {
 				// Also how the server ends things after creating an account.
 				NOTICE_LOG(Log::sceNet, "RPCN auth connection lost (read returned %d, connected=%d)", ret, (int)connected);
 				Disconnect();
+				__NpMatching2ServerLost(ret == MBEDTLS_ERR_NET_CONN_RESET ? NP_SERVER_LOST_RESET : NP_SERVER_LOST_CLOSED);
 				return;
 			}
 
@@ -3551,6 +3589,9 @@ namespace net {
 				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
 			}
 			info.roomMemberDataInternal = ToHost(update_info->roomMemberDataInternal());
+			// Why the member left, as the server says it (np_matching2.prx 0x164bc). A member
+			// that joined has no cause: the firmware never fills it in (0x15d3c).
+			info.eventCause = (u8)update_info->eventCause();
 			info.optData = ToHost(update_info->optData());
 			const NpRoomMemberDataInternal& member = info.roomMemberDataInternal;
 
@@ -3563,6 +3604,40 @@ namespace net {
 			}
 			auto n = GetI18NCategory(I18NCat::NETWORKING);
 			g_OSD.Show(OSDType::MESSAGE_ERROR, std::string(n->T("SH: Player Leaving")) + std::string(" [") + std::string(member.userInfo.npId.ToString()) + std::string("]"), 0.0f, "userleaveroom");
+
+			// NOT HANDLED BY RPCN: a room whose owner leaves is kept and handed to another
+			// member (the succession list, else one at random), whatever its flags, and the
+			// others only hear this UserLeftRoom (room_manager.rs leave_room). PSN did that for
+			// a room created OWNER_AUTO_GRANT. Any other room ended with its owner, and its
+			// members heard RoomDestroyed. PSP2i makes its lobby rooms the first way and its
+			// party rooms the second, and takes RoomDestroyed as the way back to where a member
+			// came from (matching2_room_event_cbfunc 08cb3410); without it the member waits
+			// for a timeout and lands in the game's error handling.
+			NpRoomDataInternal left;
+			const bool ownerLeft = (member.flagAttr & SCE_NP_MATCHING2_ROOMMEMBER_FLAG_ATTR_OWNER) != 0 || member.memberId == cache.GetOwnerId(info.roomId);
+			if (ownerLeft && cache.GetRoom(info.roomId, &left) && (left.flagAttr & SCE_NP_MATCHING2_ROOM_FLAG_ATTR_OWNER_AUTO_GRANT) == 0) {
+				NOTICE_LOG(Log::Signaling, "NOTI UserLeftRoom The owner left room(%llu), which was not to be passed on: the room is over", (unsigned long long)info.roomId);
+				sigServer->DisconnectUsers(info.roomId);
+				NpRoomUpdateInfo gone;
+				gone.roomId = info.roomId;
+				gone.eventCause = info.eventCause;
+				gone.optData = info.optData;
+				int result = __NpMatching2ReceiveNotification(NpNotificationType::RoomDestroyed, &gone);
+
+				// The server still has us in the room, maybe as its new owner. The reply finds
+				// no request waiting and takes the room out of the cache.
+				np2::Builder builder;
+				const u8 none[16]{};
+				np2::Ref<np2_structs_PresenceOptionData> optdata = CreatePresenceOptionData(builder, builder.CreateVector(none, 16), 0);
+				builder.Finish(CreateLeaveRoomRequest(builder, info.roomId, optdata));
+				Packet packet;
+				packet.AddCommId(builder.Serialize(), this->GetCommHeader().data());
+				packet.Pack(CommandType::LeaveRoom, generate_uid(0, __NpMatching2SignalingRequestId()));
+				if (!Send(&packet, 5.0, &cancelled)) {
+					ERROR_LOG(Log::Matching, "Could not leave room %llu after its owner", (unsigned long long)info.roomId);
+				}
+				return result;
+			}
 
 			// Enqueue the room MemberLeft event BEFORE tearing down signaling.
 			int result = __NpMatching2ReceiveNotification(NpNotificationType::UserLeftRoom, &info);
@@ -3588,6 +3663,9 @@ namespace net {
 				ERROR_LOG(Log::Signaling, "NOTI Malformed RoomDestroyed notification");
 				return SCE_NP_SIGNALING_ERROR_PARSER_FAILED;
 			}
+			// The server's cause, and no error code: that is only set when the firmware ends the
+			// room itself (np_matching2.prx 0x16890).
+			info.eventCause = (u8)update_info->eventCause();
 			info.optData = ToHost(update_info->optData());
 
 			NOTICE_LOG(Log::Signaling, "NOTI RoomDestroyed Received notification that room(%d) was destroyed", info.roomId);

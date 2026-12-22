@@ -184,6 +184,14 @@ enum class NpNotificationType {
 // the event is queued. Anything else a server's notification calls for is that backend's job.
 int __NpMatching2ReceiveNotification(NpNotificationType type, const void *object);
 
+// The server connection ended without our asking. What np_matching2.prx does then (0x1e314,
+// 0x20e3c): every request still waiting gets the connection's error, and every joined room a
+// RoomDestroyed with cause 7 and that same error. The two errors a connection ends with here:
+// the server closed it (0x1e8f4), or the raw inet error of a reset.
+static const s32 NP_SERVER_LOST_CLOSED = 0x80550c0f;
+static const s32 NP_SERVER_LOST_RESET = 0x80010068;
+void __NpMatching2ServerLost(s32 errorCode);
+
 // A whole room in PSP memory, for a reply where the backend has one to hand over.
 // Returns the address of the SceNpMatching2RoomDataInternal, or 0 if the context is unknown.
 u32 __NpMatching2CopyRoomData(SceNpMatching2ContextId ctxId, const NpRoomDataInternal &room);

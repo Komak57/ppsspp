@@ -63,6 +63,8 @@ public:
 
 	virtual int Update(int animSpeed) = 0;
 	virtual int Shutdown(bool force = false);
+	// For the emulator stopping the game: see __UtilityShutdown().
+	void ForceClose();
 	virtual void DoState(PointerWrap &p);
 	virtual pspUtilityDialogCommon *GetCommonParam() {
 		// This is returned properly by the derived classes (or should be...).

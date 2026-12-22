@@ -171,7 +171,20 @@ void __Np2Shutdown() {
 }
 
 
+// Rooms whose RoomDestroyed the game has been handed. The firmware ends the room after that
+// callback returns (np_matching2.prx 0x16890), so it is still there for the Local calls made
+// from inside it, and gone by the next event.
+static std::vector<SceNpMatching2RoomId> npRoomsDestroyed;
+
 int InvokeAsyncCallbacks() {
+	if (!npRoomsDestroyed.empty()) {
+		if (npServer) {
+			for (SceNpMatching2RoomId roomId : npRoomsDestroyed) {
+				npServer->cache.RemoveRoom(roomId);
+			}
+		}
+		npRoomsDestroyed.clear();
+	}
 
 	if (npMatching2Events.empty()) {
 		return SCE_NP_MATCHING2_ERROR_REQUEST_NOT_FOUND;
@@ -194,6 +207,9 @@ int InvokeAsyncCallbacks() {
 	case SCE_NP_MATCHING2_ROOM_EVENT:
 		NOTICE_LOG(Log::sceNp2, "SceNpMatching2RoomEventCallback - %s_%08x(ctxId: %d, roomId: %llu, requestEvent: %08x, dataPtr: %08x, argPtr: %08x)", EventToString(event.event_type).c_str(), event.handler.cb.ptr,
 			event.args[0], ((u64)event.args[2] | ((u64)event.args[3] << 32)), event.args[4], event.args[5], event.args[6]);
+		if (event.args[4] == SCE_NP_MATCHING2_ROOM_EVENT_RoomDestroyed) {
+			npRoomsDestroyed.push_back((u64)event.args[2] | ((u64)event.args[3] << 32));
+		}
 		break;
 	case SCE_NP_MATCHING2_ROOM_MSG_EVENT:
 		NOTICE_LOG(Log::sceNp2, "SceNpMatching2RoomMessageCallback - %s_%08x(ctxId: %d, roomId: %llu, param_4: %d, memberId: %d, event: %08x, dataPtr: %08x, argPtr: %08x)", EventToString(event.event_type).c_str(), event.handler.cb.ptr,
@@ -520,6 +536,34 @@ static void NpMatching2FailPending(int ctxId, s32 errorCode) {
 	}
 	for (const auto &[reqId, event] : waiting) {
 		notifyRequestHandler(ctxId, reqId, event, errorCode, 0);
+	}
+}
+
+void __NpMatching2ServerLost(s32 errorCode) {
+	if (!npMatching2Inited || !npServer) {
+		return;
+	}
+	std::lock_guard<std::recursive_mutex> npMatching2Guard(npMatching2EvtMtx);
+	WARN_LOG(Log::sceNp2, "The matching server is gone (%08x): failing what waits on it and ending the rooms", errorCode);
+
+	std::vector<std::pair<SceNpMatching2RequestId, NpMatching2Handler>> waiting;
+	for (const auto &[reqId, handler] : npMatching2Handlers) {
+		if (handler.event_type == SCE_NP_MATCHING2_REQUEST_EVENT)
+			waiting.emplace_back(reqId, handler);
+	}
+	for (const auto &[reqId, handler] : waiting) {
+		notifyRequestHandler(handler.ctx_id, reqId, handler.event, errorCode, 0);
+	}
+
+	for (SceNpMatching2RoomId roomId : npServer->cache.RoomIds()) {
+		if (sigServer) {
+			sigServer->DisconnectUsers(roomId);
+		}
+		NpRoomUpdateInfo gone;
+		gone.roomId = roomId;
+		gone.eventCause = 7;
+		gone.errorCode = errorCode;
+		__NpMatching2ReceiveNotification(NpNotificationType::RoomDestroyed, &gone);
 	}
 }
 
@@ -1384,8 +1428,6 @@ static int sceNpMatching2DestroyContext(int ctxId)
 
 static int sceNpMatching2GetMemoryStat(u32 memStatPtr)
 {
-	ERROR_LOG(Log::sceNp2, "UNIMPL %s(%08x) at %08x", __FUNCTION__, memStatPtr, currentMIPS->pc);
-
 	int v = hleCall(ThreadManForUser, int, sceKernelCheckThreadStack);
 	if (0xfef >= v)
 		return hleLogError(Log::sceNp2, SCE_NP_ERROR_INVALID_THREAD, "Invalid Thread Stack?");

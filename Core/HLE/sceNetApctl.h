@@ -59,6 +59,21 @@ std::vector<NetApctlConfig> NetApctlEnumerateHostConfigs();
 // adapter as of now. With nothing saved, one unsaved entry from the Auto pick.
 void NetApctlGenerateConfigs();
 
+// The adapterId of the entry made for the host's route address when no listed adapter has it.
+// It names a route, which can move to another network, so a connection on it is never DHCP.
+extern const char *const NET_ADAPTER_DEFAULT_ROUTE;
+
+struct NetConnectionConfig;
+
+// Links a saved connection to a host adapter and takes the adapter's current address.
+void NetApctlSetConnectionAdapter(const NetApctlConfig &host, NetConnectionConfig *conn);
+
+// Removes g_Config.vNetConnections[index], keeping the latest id on the connection it named.
+void NetApctlDeleteSavedConnection(int index);
+
+// An IPv4 address string for showing on screen (a public address is masked).
+std::string NetApctlDisplayAddress(const std::string &address);
+
 int NetApctlConfCount();
 
 // confIds are 1-based like the netparam registry categories; 0 resolves to the

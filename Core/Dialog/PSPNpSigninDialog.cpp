@@ -1290,6 +1290,10 @@ int PSPNpSigninDialog::Shutdown(bool force) {
 	PSPDialog::Shutdown(force);
 	if (!force) {
 		ChangeStatusShutdown(NP_SHUTDOWN_DELAY_US);
+	} else if (request.common.result == SCE_UTILITY_DIALOG_RESULT_ABORT && server) {
+		// Stopped while open: let go of the server, as the stage does when the user exits.
+		Transition(SigninStage::SHUTDOWN, true);
+		request.npSigninStatus = NP_SIGNIN_STATUS_FAILED;
 	}
 
 	// FIXME: This should probably be done within FinishShutdown to prevent some games (ie. UNO) from progressing further while the Dialog is still being faded-out, since we can't override non-virtual method... so here is the closes one to FinishShutdown.
