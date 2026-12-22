@@ -1468,6 +1468,10 @@ namespace net {
 			sigServer->reject_sig(conn_id);
 		return result;
 	}
+	// The room of each LeaveRoom request that is waiting for its answer.
+	static std::mutex g_leavingLock;
+	static std::unordered_map<SceNpMatching2RequestId, SceNpMatching2RoomId> g_leaving;
+
 	int RPCN::Matching::LeaveRoom(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, PSPPointer<SceNpMatching2LeaveRoomRequest> req) {
 		np2::Builder builder;
 		np2::Ref<np2_structs_PresenceOptionData> final_optdata = CreatePresenceOptionData(builder, builder.CreateVector(req->optData.data, 16), req->optData.length);
@@ -1482,22 +1486,40 @@ namespace net {
 
 		INFO_LOG(Log::Matching, "Leaving Room #%d", req->roomId);
 
-		// Send Finished, RPSC3 triggers this in sceNpSignalingTerminateConnection
-		//auto connId = sigServer->get_always_conn_id(*NpGetNpId());
-		//sigServer->stop_sig_nl(connId, false);
-
-		// Execute signaling callback to update users
-		sigServer->DisconnectUsers(req->roomId);
+		// The room's connections end when the server has answered, as on the firmware
+		// (np_matching2.prx 0x1504c -> 0x37d0, then the reconcile). Ending them takes the
+		// members out of the peer registry, which resets every stream to them (pspnet_inet
+		// FUN_00027a9c). Done before the request went out, that reset reached a member in the
+		// same instant as the FIN of the stream the game had just closed, and PSP2i takes a
+		// reset for an error where a close is the party ending (TSocketStream::Receive 08d9b34c).
+		{
+			std::lock_guard<std::mutex> guard(g_leavingLock);
+			g_leaving[reqId] = req->roomId;
+		}
 
 		bool flushed = Send(&packet, 5.0, &cancelled);
 		if (!flushed) {
 			ERROR_LOG(Log::Matching, "Unable to Send, returning Empty");
+			sigServer->DisconnectUsers(req->roomId);
 			return notifyRequestHandler(ctxId, reqId, SCE_NP_MATCHING2_REQUEST_EVENT_LeaveRoom, SCE_NP_MATCHING2_SERVER_ERROR_SERVICE_UNAVAILABLE, 0);
 		}
 		
 		return SCE_NP_MATCHING2_OKAY;
 	}
 	int RPCN::Matching::LeaveRoom_Reply(SceNpMatching2ContextId ctxId, SceNpMatching2RequestId reqId, RPCNResponse resp) {
+		// Whatever the server says, the room's connections are over for us.
+		{
+			SceNpMatching2RoomId leaving = 0;
+			{
+				std::lock_guard<std::mutex> guard(g_leavingLock);
+				if (auto it = g_leaving.find(reqId); it != g_leaving.end()) {
+					leaving = it->second;
+					g_leaving.erase(it);
+				}
+			}
+			if (leaving != 0)
+				sigServer->DisconnectUsers(leaving);
+		}
 		switch ((ErrorType)resp.error) {
 		case ErrorType::NoError:
 			break;
