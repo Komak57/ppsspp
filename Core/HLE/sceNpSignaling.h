@@ -283,7 +283,8 @@ namespace net {
 		void EnterProbing(std::shared_ptr<SceSignalingPeer>& si);
 		void Select(std::shared_ptr<SceSignalingPeer>& si, const NpSigCandidate &cand);
 		void Establish(std::shared_ptr<SceSignalingPeer>& si);
-		void Die(std::shared_ptr<SceSignalingPeer>& si, s32 error_code);
+		void Die(std::shared_ptr<SceSignalingPeer>& si, s32 error_code, bool quiet = false);
+		void Drop(std::shared_ptr<SceSignalingPeer>& si);
 		void HandleAck(const NpSigRelay &msg);
 		void HandleRelay(const NpRoomMessageInfo &info);
 		void HandlePacket(const UdpPacket &udp);
